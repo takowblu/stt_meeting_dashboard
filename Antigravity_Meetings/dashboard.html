@@ -218,6 +218,18 @@
     .agent-result-import-status[data-state="success"] { color: var(--badge-confirmed-text); }
     .agent-result-import-status[data-state="error"] { color: var(--badge-due-text); }
     .agent-result-import-status[hidden] { display: none; }
+    .agent-recovery-notice {
+      flex: 1 1 100%;
+      min-width: 0;
+      padding: 7px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--badge-due-bg);
+      color: var(--badge-due-text);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .agent-recovery-notice[hidden] { display: none; }
 
     /* 按鈕系統 */
     .btn {
@@ -1207,6 +1219,7 @@
         🧠 匯入 Agent 結果
       </button>
       <span id="agentResultImportStatus" class="agent-result-import-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
+      <div id="agentRecoveryNotice" class="agent-recovery-notice" role="status" aria-live="polite" aria-atomic="true" hidden></div>
       <button id="btnToggleArchive" class="btn btn-archive" onclick="toggleArchiveSession()">
         🔒 封存場次
       </button>
@@ -2189,22 +2202,29 @@
       const canSelectDirectory = "showDirectoryPicker" in window;
       const preferredMode = await loadWorkspaceModeFromIDB();
       const savedHandle = canSelectDirectory && preferredMode !== "temporary" ? await loadDirectoryHandleFromIDB() : null;
+      let savedHandleNeedsReauthorization = false;
       if (savedHandle) {
         try {
           const perm = await savedHandle.queryPermission({ mode: "readwrite" });
           if (perm === "granted") {
             rootDirHandle = savedHandle;
+            setAgentRecoveryNotice("");
             await onDirectoryGranted();
             showToast("📂 已自動偵測並恢復工作區目錄連結！");
             return;
           }
+          savedHandleNeedsReauthorization = true;
         } catch(e) {
           console.warn("檢測既有目錄權限失敗:", e);
+          savedHandleNeedsReauthorization = true;
         }
       }
       try {
         rootDirHandle = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
         await onDirectoryGranted();
+        setAgentRecoveryNotice(savedHandleNeedsReauthorization
+          ? "上次連結的本機資料夾需要重新授權；其中未完成的 Agent 發布尚未檢查。請重新選取原資料夾以恢復。此期間仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。"
+          : "");
         const status = document.getElementById("syncText");
         if (status) status.textContent = savedHandle
           ? "本機工作區需要重新授權；目前改用瀏覽器暫存工作區"
@@ -2351,6 +2371,7 @@
         
         const preferenceSaved = await saveDirectoryHandleToIDB(rootDirHandle);
         await onDirectoryGranted();
+        setAgentRecoveryNotice("");
         showToast(preferenceSaved
           ? "📂 已連結本機工作區；資料會保存至指定資料夾。"
           : "📂 本頁已連結本機工作區，但無法記住此偏好；重新載入後可能改用瀏覽器暫存區。", preferenceSaved ? "success" : "warning");
@@ -8321,6 +8342,13 @@
       status.dataset.state = state;
       status.setAttribute("aria-live", state === "error" ? "assertive" : "polite");
       status.hidden = !message;
+    }
+
+    function setAgentRecoveryNotice(message) {
+      const notice = document.getElementById("agentRecoveryNotice");
+      if (!notice) return;
+      notice.textContent = message;
+      notice.hidden = !message;
     }
 
     async function recoverBrowserAgentCommitOnLoad(captured) {
