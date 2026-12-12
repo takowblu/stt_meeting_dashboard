@@ -523,6 +523,9 @@
       // pm_state.json or dashboard_data.js, and the files are not a cross-file atomic transaction.
       const pending = await getJournal(session);
       if (pending) {
+        if (typeof options.onPendingCommit === "function") {
+          await options.onPendingCommit({ journalId: pending.journal_id, topicSlug, sessionId });
+        }
         const segments = await session.getDirectoryHandle("segments", { create: true });
         const recovered = await recoverJournal(session, segments, topicSlug, sessionId);
         return {
@@ -602,6 +605,9 @@
         fail("PM 狀態在 Agent 結果提交前已改變；拒絕寫入舊狀態，請重新操作。");
       }
       const segments = await session.getDirectoryHandle("segments", { create: true });
+      if (typeof options.onPendingCommit === "function") {
+        await options.onPendingCommit({ journalId: journal.journal_id, topicSlug, sessionId });
+      }
       await writeJson(session, JOURNAL_NAME, journal, false);
       await writeImmutableJson(segments, snapshotName, snapshot, snapshotSha256);
       journal.stage = "snapshot_written";

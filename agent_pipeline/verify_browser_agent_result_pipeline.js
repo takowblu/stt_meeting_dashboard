@@ -123,14 +123,38 @@ async function main() {
   const sessionData = { topic_slug: "synthetic-topic", session_id: "session_synthetic" };
   const resultFile = { name: "seg_synthetic.r1.json", text: async () => JSON.stringify(fixture.result) };
 
+  let importRecoveryTarget = null;
   const committed = await importAgentResult({
-    rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile, sessionData
+    rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile, sessionData,
+    onPendingCommit: async target => {
+      assert.equal(fixture.session.files.has(".browser_agent_result_commit.json"), false,
+        "the recovery target is persisted before the commit journal is created");
+      importRecoveryTarget = target;
+    }
   });
   assert.equal(committed.recovered, false);
+  assert.deepEqual(importRecoveryTarget, {
+    journalId: committed.journalId, topicSlug: "synthetic-topic", sessionId: "session_synthetic"
+  }, "the recovery marker receives the exact journal and session identity");
   assert.equal(committed.workerState.version, 2);
   assert.equal(committed.workerState.analysis_revisions[0].snapshot_file, "segments/seg_synthetic.r1.json");
   assert.equal(committed.workerState.pending_items[0].analysis_source, "agent_session_result");
   assert.equal(fixture.inbox.files.has("seg_synthetic.webm"), true, "audio stays in inbox until projection is acknowledged");
+
+  const priorJournalText = await (await (await fixture.session.getFileHandle(".browser_agent_result_commit.json")).getFile()).text();
+  let retryRecoveryTarget = null;
+  const retried = await importAgentResult({
+    rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile, sessionData,
+    onPendingCommit: async target => {
+      assert.equal(await (await (await fixture.session.getFileHandle(".browser_agent_result_commit.json")).getFile()).text(), priorJournalText,
+        "an existing journal is marked before recovery mutates it");
+      retryRecoveryTarget = target;
+    }
+  });
+  assert.equal(retried.recovered, true, "retrying while a journal exists resumes the existing commit");
+  assert.deepEqual(retryRecoveryTarget, {
+    journalId: committed.journalId, topicSlug: "synthetic-topic", sessionId: "session_synthetic"
+  }, "retry recovery retains the original commit identity");
 
   const recovered = await recoverPendingCommit({ rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic" });
   assert.equal(recovered.recovered, true);
@@ -177,13 +201,17 @@ async function main() {
   const interruptedStateHandle = await interruptedFixture.session.getFileHandle("session_state.json");
   const interruptedStateBefore = await (await interruptedStateHandle.getFile()).text();
   interruptedStateHandle.failNextClose = true;
+  let interruptedRecoveryTarget = null;
   await assert.rejects(() => importAgentResult({
     rootHandle: interruptedFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic",
-    resultFile, sessionData
+    resultFile, sessionData,
+    onPendingCommit: async target => { interruptedRecoveryTarget = target; }
   }), /synthetic interrupted write: session_state\.json/);
   assert.equal(await (await interruptedStateHandle.getFile()).text(), interruptedStateBefore,
     "interrupted Worker-state write leaves the previous valid state intact");
   const interruptedJournal = JSON.parse(await (await (await interruptedFixture.session.getFileHandle(".browser_agent_result_commit.json")).getFile()).text());
+  assert.equal(interruptedRecoveryTarget.journalId, interruptedJournal.journal_id,
+    "the persistent recovery target matches the exact journal left by the interrupted commit");
   assert.equal(interruptedJournal.stage, "snapshot_written", "journal records the exact recoverable commit boundary");
   assert.equal(interruptedFixture.inbox.files.has("seg_synthetic.webm"), true, "interrupted commit keeps the source audio in inbox");
   const interruptedRecovery = await recoverPendingCommit({
