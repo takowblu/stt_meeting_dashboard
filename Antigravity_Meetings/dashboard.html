@@ -4608,7 +4608,7 @@
           if (!window.LocalSttTraditional?.ready) throw new Error("繁體中文轉換器未載入；為避免產生簡體逐字稿，本次不啟動 STT。");
           localSttStreamingMode = true;
           if (!currentTopicSlug || !currentSessionId || !isCurrentSessionModelReady()) throw new Error("請先選擇並載入有效場次；串流 run 會綁定目前場次。");
-          if (!window.isSecureContext) throw new Error("目前來源不是瀏覽器安全環境；請在 Chrome 實測 file:// 的 WebGPU/WASM 支援，這次不會改用本機服務。");
+          if (!window.isSecureContext) throw new Error("目前來源不是瀏覽器安全環境；請從 HTTPS 部署網址開啟網站。這次不會改用本機服務。");
           if (!window.Worker || !window.AudioContext || !crypto?.subtle) throw new Error("此瀏覽器缺少 Worker、音訊解碼或 SHA-256 支援。");
           if (!localSttStreamingMode) await loadLocalSttState();
           localSttEnabled = true;
