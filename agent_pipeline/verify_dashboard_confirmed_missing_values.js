@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 
 const html = fs.readFileSync(path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html"), "utf8");
 const start = html.indexOf("    function renderConfirmedList(");
-const end = html.indexOf("\n    async function editPendingOwnerDue(", start);
+const end = html.indexOf("\n    function editPendingOwnerDue(", start);
 assert.notEqual(start, -1, "confirmed list renderer exists");
 assert.notEqual(end, -1, "confirmed list renderer has a boundary");
 
@@ -25,12 +25,19 @@ const data = { confirmed_items: [
   { id: "C-NULL", title: "空值欄位", owner: null, due: null },
   { id: "C-WHITESPACE", title: "空白欄位", owner: "   ", due: "   " }
 ] };
+const currentTopicSlug = "confirmed-topic";
+const currentCaseState = { topic_slug: currentTopicSlug, case_tasks: [] };
+const currentCaseStateIdentity = currentTopicSlug;
+const isCurrentCaseStateReady = () => !!currentCaseState && currentCaseStateIdentity === currentTopicSlug &&
+  currentCaseState.topic_slug === currentTopicSlug;
 const original = JSON.parse(JSON.stringify(data));
 const source = html.slice(start, end);
 const renderConfirmedList = new Function(
   "document", "currentSessionData", "sourceAttributionHtml", "escapeHtml", "isArchivedSession", "escapeJsArgument",
+  "isConfirmedItemLinkedToCase", "isCurrentCaseStateReady", "currentCaseState", "currentCaseStateIdentity", "currentTopicSlug",
   `${source}\nreturn renderConfirmedList;`
-)(documentStub, data, () => "", escapeHtml, () => false, value => JSON.stringify(String(value)));
+)(documentStub, data, () => "", escapeHtml, () => false, value => JSON.stringify(String(value)), () => false,
+  isCurrentCaseStateReady, currentCaseState, currentCaseStateIdentity, currentTopicSlug);
 
 renderConfirmedList();
 assert.equal(container.children.length, data.confirmed_items.length);

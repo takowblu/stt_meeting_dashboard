@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 
 const html = fs.readFileSync(path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html"), "utf8");
 const start = html.indexOf("    function chunkNumberFromName(");
-const end = html.indexOf("\n    async function promptManualTranscript", start);
+const end = html.indexOf("\n    function promptManualTranscript", start);
 assert.ok(start >= 0 && end > start, "audio import helpers exist");
 const code = html.slice(start, end);
 
