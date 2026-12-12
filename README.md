@@ -18,18 +18,18 @@ Mac 開發環境與跨平台驗證方式請見[Mac 開發指南](docs/MACOS_DEVE
 flowchart TD
     subgraph Browser ["Dashboard（dashboard.html）"]
         Mic["真實麥克風收音 (Web Audio / MediaRecorder)"] -->|定時自動切檔 (WebM Opus)| Chunking["音訊分段 (seg_001.webm, seg_002.webm...)"]
-        Chunking -->|File System Access API 自動靜默寫入| Inbox["audio/inbox/"]
+        Chunking -->|預設寫入 OPFS；已授權時同步保存| Inbox["audio/inbox/"]
         Inbox -->|PM 從 Dashboard 啟用| LocalSTT["瀏覽器 Worker：Transformers.js / ONNX Runtime Web"]
         LocalSTT -->|本機音訊辨識| Transcript["stt/transcripts/*.json"]
         Transcript -->|文字與 revision，不含音訊 bytes| Handoff["transcript_handoff/*.json"]
         Handoff -->|Agent 輸出結構化 JSON| AgentJson["瀏覽器匯入 Agent JSON"]
         AgentJson --> Validate["網站 JavaScript 驗證 schema／來源／revision"]
         Validate -->|合併場次處理狀態，不覆寫 PM 狀態| Publish["網站 JavaScript 保存與發布"]
-        UI["四分區即時看板"] <-->|從已授權工作區讀取及更新| WorkspaceData["workspace_index.json / dashboard_data.json"]
-        UI -->|PM 決議、講者鎖定、封存狀態| PmWrite["File System Access API 寫入 pm_state.json"]
+        UI["四分區即時看板"] <-->|從 OPFS 暫存區或選用的本機工作區讀取及更新| WorkspaceData["workspace_index.json / dashboard_data.json"]
+        UI -->|PM 決議、講者鎖定、封存狀態| PmWrite["網站端 JavaScript 寫入 pm_state.json"]
     end
 
-    subgraph Storage ["瀏覽器 OPFS 暫存區或使用者選取的工作區"]
+    subgraph Storage ["預設：瀏覽器 OPFS 暫存區；選用：使用者授權的本機資料夾"]
         Inbox
         Processed["audio/processed/"]
         Transcript
@@ -70,7 +70,7 @@ https://<deployed-site>/
 3. 系統將在背景定時將分段音檔（`seg_001.webm`, `seg_002.webm`）自動寫入 `audio/inbox/`。
 4. 點擊音訊控制區 **`[啟用本機 STT]`**。模型固定 revision，首次啟用時才下載至瀏覽器快取；辨識音訊留在本機。逐字稿 JSON 是主資料，SRT 是匯出。若本機推論或模型載入錯誤，Dashboard 顯示錯誤，不會改用雲端音訊辨識或要求安裝服務。
 
-### 步驟 2：在網站匯入 Agent 結果（#39 遷移中）
+### 步驟 2：在網站匯入 Agent 結果（#39 瀏覽器實機驗收中）
 未選本機目錄時，網站從 OPFS 的瀏覽器暫存工作區載入及保存索引、場次資料、PM 狀態、逐字稿與音訊；重新整理後可繼續同一瀏覽器來源下的工作。使用者也可改選本機資料夾。第一次使用任一工作區時會建立 `workspace_index.json`；舊 `workspace_index.js` 和 `dashboard_data.js` 可由瀏覽器以受限解析方式相容讀取，不會當成網頁程式執行。場次重載、背景刷新、Agent 發布與看板呈現都走目前工作區，不從網站部署來源讀取使用者會議資料。瀏覽器暫存資料可能在使用者清除網站資料或瀏覽器回收儲存空間時消失；重要資料應選本機工作區並另行備份。
 
 本機 STT 產生 `transcript_handoff/<segment>.r<n>.json`，內容包含逐字文字及來源中繼資料，不含音訊 bytes。Agent 結果第一階段以結構化 JSON 交由使用者在瀏覽器匯入；網站 JavaScript 驗證來源、識別值、revision 和引用，再更新場次處理狀態、合併最新 PM 狀態、發布看板並在成功後歸檔音檔。這條使用者流程不啟動 PowerShell Worker，也不要求安裝 Node.js。合成流程 verifier 已覆蓋提交、恢復、雜湊歸檔及重複匯入拒絕；尚未完成已授權 FSA 工作區的 Chrome 實機驗收。雲端 Agent API 整合延後另行決策。

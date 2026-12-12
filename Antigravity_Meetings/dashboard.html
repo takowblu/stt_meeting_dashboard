@@ -2325,7 +2325,7 @@
 
     async function requestWorkspaceDirectory() {
       if (!('showDirectoryPicker' in window)) {
-        alert("目前瀏覽器不支援 File System Access API。音訊切檔將以自動下載方式儲存。建議使用 Google Chrome 或 Microsoft Edge！");
+        alert("目前瀏覽器不支援選取本機資料夾。會議資料仍會保存在此網站的瀏覽器暫存區；不會自動下載音訊。可繼續使用暫存工作區，或改用 Chrome／Edge 連結本機資料夾。");
         return false;
       }
       cancelPendingRecordingStart("工作區目錄正在變更；待啟動錄音已取消。選擇完成後，請重新按錄音。");
@@ -4870,7 +4870,7 @@
       backgroundRefreshGeneration += 1;
       backgroundRefreshInFlight = false;
       if (!rootDirHandle) {
-        setSessionLoadState("error", "請先選取工作區資料夾，再載入會議資料。", generation);
+        setSessionLoadState("error", "目前沒有可用的工作區。請重新載入以初始化瀏覽器暫存區，或選用本機工作區資料夾。", generation);
         return;
       }
       const capturedRoot = rootDirHandle;
