@@ -142,16 +142,37 @@
     return rootHandle.getDirectoryHandle("Antigravity_Meetings", create ? { create: true } : { create: false });
   }
 
+  async function ensureTemporaryWorkspacePersistence(storage) {
+    if (!storage || typeof storage.persisted !== "function") {
+      return { status: "unsupported", persisted: null, requested: false };
+    }
+    let requested = false;
+    try {
+      const isPersisted = await storage.persisted();
+      if (isPersisted) return { status: "granted", persisted: true, requested: false };
+      if (typeof storage.persist !== "function") {
+        return { status: "unsupported", persisted: false, requested: false };
+      }
+      requested = true;
+      const granted = await storage.persist();
+      return { status: granted === true ? "granted" : "denied", persisted: granted === true, requested };
+    } catch (_) {
+      return { status: "error", persisted: null, requested };
+    }
+  }
+
   async function createTemporaryRootHandle(storage = typeof navigator !== "undefined" ? navigator.storage : null) {
     if (!storage || typeof storage.getDirectory !== "function") {
       throw new Error("此 Chrome 不支援 OPFS 瀏覽器暫存空間；可選取本機工作區資料夾繼續使用。");
     }
     const originRoot = await storage.getDirectory();
     const temporaryDirectory = await originRoot.getDirectoryHandle("meeting-dashboard-temporary", { create: true });
+    const persistence = await ensureTemporaryWorkspacePersistence(storage);
     return {
       name: "Browser Temporary Workspace",
       kind: "directory",
       isTemporaryWorkspace: true,
+      persistenceStatus: persistence.status,
       getDirectoryHandle: (name, options) => temporaryDirectory.getDirectoryHandle(name, options),
       getFileHandle: (name, options) => temporaryDirectory.getFileHandle(name, options),
       queryPermission: async () => "granted",

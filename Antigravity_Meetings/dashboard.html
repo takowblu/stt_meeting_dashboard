@@ -2301,6 +2301,13 @@
       try { return await left.isSameEntry(right); } catch (_) { return false; }
     }
 
+    function browserTemporaryWorkspaceStatus(rootHandle) {
+      if (rootHandle?.persistenceStatus === "granted") {
+        return "瀏覽器已授予暫存工作區持久儲存；清除網站資料仍會移除。";
+      }
+      return "瀏覽器管理暫存工作區，空間不足時可能清除；清除網站資料也會移除。";
+    }
+
     // 主動偵測與恢復目錄授權
     async function detectAndPromptDirectoryAuthorization() {
       const canSelectDirectory = "showDirectoryPicker" in window;
@@ -2331,10 +2338,15 @@
           setAgentRecoveryNotice("上次連結的本機資料夾需要重新授權；若有未完成的 Agent 發布，請重新選取原資料夾與對應場次檢查。此期間仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。");
         }
         const status = document.getElementById("syncText");
-        if (status) status.textContent = savedHandle
-          ? "本機工作區需要重新授權；目前改用瀏覽器暫存工作區"
-          : "目前使用瀏覽器暫存工作區；可隨時連結本機資料夾";
-        if (!canSelectDirectory && status) status.textContent = "此瀏覽器不支援資料夾選取；目前使用瀏覽器暫存工作區";
+        if (status) {
+          const persistenceNotice = browserTemporaryWorkspaceStatus(rootDirHandle);
+          status.textContent = savedHandle
+            ? `本機工作區需要重新授權；目前改用瀏覽器暫存工作區。${persistenceNotice}`
+            : `目前使用瀏覽器暫存工作區；可隨時連結本機資料夾。${persistenceNotice}`;
+          if (!canSelectDirectory) {
+            status.textContent = `此瀏覽器不支援資料夾選取；目前使用瀏覽器暫存工作區。${persistenceNotice}`;
+          }
+        }
       } catch (error) {
         console.warn("初始化瀏覽器暫存工作區失敗:", error);
         setSessionLoadState("error", error.message || "無法建立瀏覽器暫存工作區。", sessionLoadGeneration);
@@ -2406,7 +2418,7 @@
       const usingTemporaryWorkspace = !!grantedRoot.isTemporaryWorkspace;
       btnAuth.innerHTML = usingTemporaryWorkspace ? "📂 選擇本機工作區" : "✅ 已連結本機工作區";
       document.getElementById("syncText").textContent = usingTemporaryWorkspace
-        ? "瀏覽器暫存工作區；資料保存在此 Chrome 的網站儲存空間"
+        ? browserTemporaryWorkspaceStatus(grantedRoot)
         : `本機工作區已連結 (${rootDirHandle.name})`;
       document.getElementById("syncDot").style.background = "var(--badge-confirmed-text)";
       const routeStatus = document.getElementById("recordingRouteStatus");
