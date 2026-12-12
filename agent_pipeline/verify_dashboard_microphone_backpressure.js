@@ -35,6 +35,9 @@ assert.match(toggleSource, /if\s*\(!workspacePermission\)[\s\S]*?未啟動麥克
 assert.match(toggleSource, /localSttEnabled\s*&&\s*localSttStreamingMode[\s\S]*?startStreamingMicrophone\(startupGeneration,\s*recordingTarget\)/,
   "the live microphone uses the streaming path for either OPFS or a selected workspace");
 assert.match(source, /pause_reason:\s*String\(error\.message\s*\|\|\s*error\)/, "a microphone-start failure leaves a paused OPFS checkpoint instead of an active empty run");
+assert.doesNotMatch(source, /await\s+workspaceArchiveStop/, "an optional workspace archive write cannot gate the bounded OPFS microphone finalization response");
+assert.match(source, /sourceStartFrame:\s*durableCursorFrames/, "the pending interval starts at the confirmed durable cursor, including queued PCM blocks");
+assert.match(source, /opfsFinalizationStatus\s*=\s*"pending"/, "a workspace archive result preserves the distinct unknown OPFS finalization state");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const end = source.indexOf("\n    let localSttPumpActive", start);
@@ -369,4 +372,49 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   console.log("LIMIT: synthetic AudioWorklet, OPFS, and inference adapters; real desktop Chrome microphone behavior remains a separate acceptance step.");
 }
 
-verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference().catch(error => { console.error(error); process.exitCode = 1; });
+async function verifyBoundedPendingFinalizationResponse() {
+  const append = deferred();
+  const messages = [];
+  let capture;
+  let markerSnapshot = null;
+  let finishCalls = 0;
+  capture = Capture.createPcmCoordinator({
+    appendPcm: () => append.promise,
+    inferencePump: {
+      inferenceCursorFrames: 0,
+      publishSavedCursor() {},
+      async waitUntilCaughtUp() {}
+    },
+    postToWorklet(message) {
+      messages.push(message);
+      if (message.type === "ack") capture.handleMessage({ type: "drained" });
+    },
+    onFinalizationPending(snapshot) { markerSnapshot = snapshot; return Promise.resolve({ saved: true }); },
+    async finish() { finishCalls += 1; return { finalized: true }; }
+  });
+  capture.handleMessage({
+    type: "pcm", sourceStartFrame: 0, sourceEndFrame: 4, sampleRate: 4,
+    samples: Float32Array.from([0.1, 0.2, 0.3, 0.4]).buffer
+  });
+  capture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 4 });
+  const outcome = await capture.finishDrainWithin(5);
+  assert.equal(outcome.status, "finalization_pending", "the caller receives a bounded response while OPFS append is unresolved");
+  assert.equal(capture.state.finalizationPending, true, "a timeout is represented as an ongoing pending state");
+  assert.equal(outcome.endpointFrames, 4, "the endpoint comes from stop-confirm, independently of append completion");
+  assert.deepEqual(outcome.pendingRange, { sourceStartFrame: 0, sourceEndFrame: 4 });
+  assert.equal(finishCalls, 0, "timeout does not finalize or discard the run");
+  assert.equal(messages.some(message => message.type === "ack"), false, "the in-flight append is never acknowledged before persistence settles");
+  assert.ok(markerSnapshot, "the pending persistence marker is started at the bounded response deadline");
+
+  append.resolve(4);
+  await capture.state.finishPromise;
+  assert.equal(capture.state.finalizationPending, false, "late successful finalization clears the pending state");
+  assert.equal(capture.state.savedCursorFrames, 4, "a late successful append advances the cursor only when it settles");
+  assert.equal(finishCalls, 1, "late persistence resumes finalization exactly once");
+  assert.equal(messages.filter(message => message.type === "ack").length, 1, "the block is acknowledged after the late durable write");
+  console.log("PASS: a hung append returns `finalization_pending` on the deadline without acking or advancing cursors; late success resumes finalization once.");
+}
+
+verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference()
+  .then(verifyBoundedPendingFinalizationResponse)
+  .catch(error => { console.error(error); process.exitCode = 1; });

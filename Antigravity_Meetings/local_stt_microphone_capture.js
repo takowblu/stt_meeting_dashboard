@@ -4,6 +4,7 @@
   if (root) root.LocalSttMicrophoneCapture = api;
 })(typeof window !== "undefined" ? window : globalThis, function () {
   "use strict";
+  const DEFAULT_FINALIZATION_RESPONSE_MS = 30000;
 
   function createPcmCoordinator(options) {
     if (!options || typeof options.appendPcm !== "function" || !options.inferencePump || typeof options.postToWorklet !== "function") {
@@ -15,7 +16,12 @@
       lostRange: null,
       error: null,
       finishPromise: null,
-      endpointFrames: null
+      endpointFrames: null,
+      inFlightRange: null,
+      finalizationPending: false,
+      finalizationMarkerSaved: false,
+      finalizationMarkerError: null,
+      finishResponsePromise: null
     };
     const safeCursor = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -30,10 +36,62 @@
       return state.finishPromise;
     }
 
+    function finishDrainWithin(timeoutMs = DEFAULT_FINALIZATION_RESPONSE_MS) {
+      const deadline = Number(timeoutMs);
+      if (!Number.isFinite(deadline) || deadline < 0) throw new TypeError("finalization response timeout must be a non-negative finite number.");
+      if (state.finishResponsePromise) return state.finishResponsePromise;
+      state.finishResponsePromise = new Promise(resolve => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          state.finalizationPending = true;
+          const snapshot = {
+            ...state,
+            pendingRange: {
+              sourceStartFrame: safeCursor(state.inFlightRange?.sourceStartFrame) ? state.inFlightRange.sourceStartFrame : state.savedCursorFrames,
+              sourceEndFrame: safeCursor(state.endpointFrames) ? state.endpointFrames : null
+            }
+          };
+          try {
+            const marker = options.onFinalizationPending?.(snapshot);
+            if (marker && typeof marker.then === "function") {
+              Promise.resolve(marker).then(
+                () => { state.finalizationMarkerSaved = true; },
+                error => { state.finalizationMarkerError = error; }
+              );
+            } else if (options.onFinalizationPending) {
+              state.finalizationMarkerSaved = true;
+            }
+          } catch (error) {
+            state.finalizationMarkerError = error;
+          }
+          resolve({ status: "finalization_pending", ...snapshot });
+        }, deadline);
+        finishDrain().then(value => {
+          state.finalizationPending = false;
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ status: "finished", value });
+        }, error => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ status: "finish_error", error });
+        });
+      });
+      return state.finishResponsePromise;
+    }
+
     function handleMessage(message = {}) {
       if (message.type === "pcm") {
         const samples = new Float32Array(message.samples);
         let persisted = false;
+        state.inFlightRange = {
+          sourceStartFrame: safeCursor(message.sourceStartFrame) ? message.sourceStartFrame : state.savedCursorFrames,
+          sourceEndFrame: safeCursor(message.sourceEndFrame) ? message.sourceEndFrame : null
+        };
         state.chain = state.chain.then(async () => {
           if (safeCursor(message.sourceStartFrame) && message.sourceStartFrame !== state.savedCursorFrames) {
             throw new Error(`麥克風來源序號不連續；OPFS 已保存至 ${state.savedCursorFrames} frame，收到區塊從 ${message.sourceStartFrame} frame 開始。`);
@@ -50,6 +108,7 @@
             throw new Error("錄音期間場次已切換；來源仍保留於原 run，不會寫入目前場次。");
           }
           options.postToWorklet({ type: "ack" });
+          state.inFlightRange = null;
         }).catch(error => {
           state.error = error;
           const blockSaved = persisted || error.audioSaved === true;
@@ -68,6 +127,7 @@
             options.onSavedBlockError?.(error, state);
           }
           options.onStop?.(error);
+          state.inFlightRange = null;
         });
       } else if (message.type === "error") {
         state.error = new Error(`${message.message || "麥克風串流發生錯誤。"} 已保存游標將於排空後確認。`);
@@ -81,6 +141,9 @@
         void finishDrain();
       } else if (message.type === "endpoint-confirmed") {
         if (safeCursor(message.sourceEndFrame)) state.endpointFrames = message.sourceEndFrame;
+        if (state.lostRange && state.lostRange.sourceEndFrame == null && safeCursor(state.endpointFrames)) {
+          state.lostRange.sourceEndFrame = state.endpointFrames;
+        }
       }
     }
 
@@ -88,6 +151,7 @@
       state,
       handleMessage,
       finishDrain,
+      finishDrainWithin,
       setError(error) { state.error = error || state.error; },
       get savedCursorFrames() { return state.savedCursorFrames; },
       get inferenceCursorFrames() { return options.inferencePump.inferenceCursorFrames; },
@@ -95,5 +159,5 @@
     };
   }
 
-  return Object.freeze({ createPcmCoordinator });
+  return Object.freeze({ DEFAULT_FINALIZATION_RESPONSE_MS, createPcmCoordinator });
 });
