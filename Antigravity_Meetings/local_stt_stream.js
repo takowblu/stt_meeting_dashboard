@@ -680,6 +680,24 @@
     const maxWindowRetries = Math.min(3, Math.max(0, Math.trunc(Number(options.maxWindowRetries ?? 3))));
     if (!Number.isFinite(maxWindowRetries)) throw new TypeError("maxWindowRetries must be between zero and three.");
 
+    function validateWindowTranscriptRows(rows, audioDurationMs) {
+      if (!Array.isArray(rows)) {
+        const error = new TypeError("模型回傳的逐字稿格式無效；來源音訊仍保留，未保存此視窗字幕。");
+        error.retryable = false;
+        throw error;
+      }
+      for (const row of rows) {
+        const startMs = Number(row?.start_ms);
+        const endMs = Number(row?.end_ms);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs || endMs > audioDurationMs) {
+          const error = new Error(`模型回傳無效或超出音訊視窗的時間戳；此視窗來源長 ${audioDurationMs} ms，來源音訊仍保留且未保存字幕。`);
+          error.retryable = false;
+          throw error;
+        }
+      }
+      return rows;
+    }
+
     async function commitWindow(window) {
       const audio = resampleMonoLinear(window.samples, lastInputRate, 16000);
       const request = {
@@ -695,23 +713,30 @@
       };
       let result = null;
       let failure = null;
+      let attemptsMade = 0;
+      const audioDurationMs = Math.max(1, Math.round(audio.length * 1000 / request.sampleRate));
       for (let attempt = 1; attempt <= maxWindowRetries + 1; attempt++) {
+        attemptsMade = attempt;
         try {
           // A worker adapter may transfer/detach the sample buffer. Give every retry
           // a fresh copy so one failed attempt cannot poison later attempts.
-          result = await options.transcribeWindow({ ...request, samples: audio.slice() });
+          const candidate = await options.transcribeWindow({ ...request, samples: audio.slice() });
+          const candidateRows = Array.isArray(candidate) ? candidate : candidate?.segments;
+          validateWindowTranscriptRows(candidateRows, audioDurationMs);
+          result = candidate;
           failure = null;
           break;
         } catch (error) {
           if (error?.name === "AbortError") throw error;
           failure = error;
+          if (error?.retryable === false) break;
           if (attempt <= maxWindowRetries && typeof options.onWindowRetry === "function") {
             options.onWindowRetry({ recordingId, windowSeq: window.window_seq, attempt, retriesRemaining: maxWindowRetries - attempt + 1, error });
           }
         }
       }
       const rows = failure ? [] : (Array.isArray(result) ? result : result?.segments);
-      const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts: maxWindowRetries + 1, error: failure?.message || failure } : null);
+      const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts: attemptsMade, error: failure?.message || failure } : null);
       await options.store.saveTranscript(recordingId, snapshot);
       await options.store.saveCheckpoint(recordingId, {
         recording_id: recordingId,
