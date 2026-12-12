@@ -1,0 +1,115 @@
+{
+  "topic_slug": "browser-qa-agent",
+  "session_id": "browser_agent_qa_20261212",
+  "segment_id": "seg_browser_qa",
+  "audio_bytes": "Synthetic browser acceptance bytes; not playable audio.",
+  "audio_sha256": "148658eb72136be044c1424d74eb0e85b1f684618f37886102c72813d4b152bf",
+  "source_audio": {
+    "schema_version": 1,
+    "segment_id": "seg_browser_qa",
+    "file_name": "seg_browser_qa.webm",
+    "source_file_name": "synthetic-source.m4a",
+    "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "source_start_ms": 0,
+    "source_end_ms": 10000,
+    "source_duration_ms": 10000
+  },
+  "handoff": {
+    "schema_version": 1,
+    "adapter": "local-stt-transcript",
+    "segment_id": "seg_browser_qa",
+    "audio_sha256": "148658eb72136be044c1424d74eb0e85b1f684618f37886102c72813d4b152bf",
+    "transcript_id": "seg_browser_qa-transcript-r1",
+    "transcript_revision": 1,
+    "source_audio": {
+      "schema_version": 1,
+      "segment_id": "seg_browser_qa",
+      "file_name": "seg_browser_qa.webm",
+      "source_file_name": "synthetic-source.m4a",
+      "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_start_ms": 0,
+      "source_end_ms": 10000,
+      "source_duration_ms": 10000
+    },
+    "instruction": "Analyze transcript text only. Do not request or transmit audio bytes.",
+    "transcript_text": [
+      {
+        "transcript_id": "t001",
+        "start_ms": 1000,
+        "end_ms": 2400,
+        "speaker_id": "speaker_01",
+        "text": "Synthetic browser import citation."
+      }
+    ],
+    "case_task_context": {
+      "schema_version": 1,
+      "status": "ready",
+      "topic_slug": "browser-qa-agent",
+      "case_state_revision": 1,
+      "open_tasks": []
+    }
+  },
+  "worker_state": {
+    "schema_version": 2,
+    "topic_slug": "browser-qa-agent",
+    "session_id": "browser_agent_qa_20261212",
+    "title": "Agent JSON 瀏覽器匯入",
+    "version": 1,
+    "status": "active",
+    "processed_files": [],
+    "analysis_revisions": [],
+    "superseded_agent_candidate_ids": [],
+    "pending_items": [],
+    "confirmed_items": []
+  },
+  "pm_state": {
+    "schema_version": 1,
+    "revision": 0,
+    "topic_slug": "browser-qa-agent",
+    "session_id": "browser_agent_qa_20261212",
+    "status": "active",
+    "archived_at": null,
+    "pending_items": [],
+    "confirmed_items": [],
+    "speakers": [],
+    "locked_speakers": {},
+    "formal_risks": [],
+    "escalations": [],
+    "pm_audit_history": []
+  },
+  "dashboard_data": {
+    "version": 1,
+    "pm_state_revision": 0,
+    "session_id": "browser_agent_qa_20261212",
+    "topic_slug": "browser-qa-agent",
+    "topic_name": "合成 Agent 匯入驗收",
+    "title": "Agent JSON 瀏覽器匯入",
+    "status": "active",
+    "updated_at": "2026-12-12T00:00:00.000Z",
+    "speakers": [],
+    "pending_items": [],
+    "confirmed_items": [],
+    "live_transcripts": [],
+    "key_summaries": [],
+    "case_progress_updates": [],
+    "case_task_closure_updates": []
+  },
+  "workspace_index": {
+    "version": "1.0.0",
+    "workspace_name": "Browser Temporary Workspace",
+    "topics": [
+      {
+        "topic_slug": "browser-qa-agent",
+        "topic_name": "合成 Agent 匯入驗收",
+        "sessions": [
+          {
+            "session_id": "browser_agent_qa_20261212",
+            "title": "Agent JSON 瀏覽器匯入",
+            "date": "2026-12-12",
+            "status": "active"
+          }
+        ]
+      }
+    ]
+  }
+}
