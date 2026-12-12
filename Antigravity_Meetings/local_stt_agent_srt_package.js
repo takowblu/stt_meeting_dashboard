@@ -76,6 +76,10 @@
     for (const field of ["runtime_version", "model_id", "model_revision", "diarization_model_id", "diarization_model_revision", "device", "recognition_language"]) {
       requiredText(transcript[field], field);
     }
+    if (transcript.recognition_timestamp_frame_scale !== undefined && transcript.recognition_timestamp_frame_scale !== null &&
+        (!Number.isFinite(transcript.recognition_timestamp_frame_scale) || transcript.recognition_timestamp_frame_scale <= 0)) {
+      throw new Error("recognition_timestamp_frame_scale 必須為正有限數值或 null");
+    }
     if (!Array.isArray(transcript.segments) || transcript.segments.length === 0) throw new Error("canonical transcript 必須至少有一列 segments");
     const rowIds = new Set();
     const rows = transcript.segments.map((row, index) => {
@@ -202,7 +206,8 @@
         diarization_model_id: transcript.diarization_model_id,
         diarization_model_revision: transcript.diarization_model_revision,
         device: transcript.device,
-        recognition_language: transcript.recognition_language
+        recognition_language: transcript.recognition_language,
+        recognition_timestamp_frame_scale: transcript.recognition_timestamp_frame_scale ?? null
       },
       time_basis: timeBasis,
       srt_origin: srtOrigin,

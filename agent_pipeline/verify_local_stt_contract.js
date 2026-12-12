@@ -138,6 +138,7 @@ async function verifyActivationRollback(failureMode) {
   const context = {
     rootDirHandle: {}, currentTopicSlug: "synthetic-topic", currentSessionId: "synthetic-session",
     localSttEnabled: false, localSttWorker: null, localSttPumpActive: true, localSttInitializationPromise: null,
+    isCurrentSessionModelReady() { return true; },
     window: { isSecureContext: true, Worker: FailingWorker, AudioContext: function AudioContext() {}, LocalSttTraditional: { ready: true } },
     Worker: FailingWorker, AudioContext: function AudioContext() {}, URL,
     crypto: { subtle: {} },
