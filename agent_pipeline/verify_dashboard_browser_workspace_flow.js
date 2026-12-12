@@ -41,6 +41,10 @@ const importHandlerStart = html.indexOf("    async function handleAgentResultFil
 const importHandlerEnd = html.indexOf("\n    function setAgentResultImportStatus", importHandlerStart);
 assert.ok(importHandlerStart >= 0 && importHandlerEnd > importHandlerStart, "Agent import handler resolves");
 const importHandler = html.slice(importHandlerStart, importHandlerEnd);
+assert.match(importHandler, /onPendingCommit: async \(\{ journalId, topicSlug, sessionId \}\)/,
+  "the browser persists the exact recovery target immediately before a commit journal is written");
+assert.match(importHandler, /if \(captured\.rootHandle\?\.isTemporaryWorkspace\) return/,
+  "the implicit OPFS workspace does not require a serialized folder-handle recovery marker");
 assert.match(importHandler, /button\.setAttribute\("aria-busy", "true"\)/,
   "Agent import marks the action as busy while the page processes the result");
 assert.match(importHandler, /setAgentResultImportStatus\("正在匯入並驗證 Agent JSON；請保持此頁開啟直到發布完成。", "working"\)/,
@@ -51,10 +55,17 @@ assert.match(importHandler, /setAgentResultImportStatus\(errorMessage, "error"\)
   "failed Agent import leaves a visible error status");
 assert.match(html, /rootDirHandle\?\.isTemporaryWorkspace[\s\S]{0,150}瀏覽器暫存工作區；資料保存在此 Chrome 的網站儲存空間/,
   "session readiness does not label the implicit OPFS workspace as a linked local directory");
-assert.match(html, /const RECOVERY_DIRECTORY_KEY = "workspaceRecoveryDir"/,
-  "the original folder handle for interrupted-publication recovery has its own persistent IndexedDB key");
-assert.match(html, /async function saveRecoveryDirectoryHandleToIDB\([\s\S]{0,450}RECOVERY_DIRECTORY_KEY/,
-  "a permission-denied folder is retained as the recovery target");
+assert.match(html, /const RECOVERY_MARKER_PREFIX = "agentRecovery:"/,
+  "Agent recovery targets have dedicated persistent IndexedDB records");
+assert.match(html, /async function saveAgentRecoveryMarkerToIDB\(rootHandle, topicSlug, sessionId, journalId\)[\s\S]{0,470}rootHandle, topicSlug, sessionId, journalId/,
+  "recovery markers bind the actual root, topic, session, and commit journal");
+const markerLoadStart = html.indexOf("    async function loadAgentRecoveryMarkersFromIDB()");
+const markerLoadEnd = html.indexOf("\n    async function saveAgentRecoveryMarkerToIDB", markerLoadStart);
+assert.ok(markerLoadStart >= 0 && markerLoadEnd > markerLoadStart, "Agent recovery marker reader resolves");
+assert.match(html.slice(markerLoadStart, markerLoadEnd), /catch\(error\)[\s\S]{0,150}return null/,
+  "IndexedDB read errors remain distinct from a successfully empty recovery marker list");
+assert.match(html, /if \(!Array\.isArray\(markers\)\)[\s\S]{0,180}無法讀取 Agent 發布恢復記錄/,
+  "recovery marker read failures remain visible to the user");
 assert.match(html, /async function areSameDirectoryHandles\([\s\S]{0,260}isSameEntry/,
   "recovery state is cleared only after the original folder is selected");
 const recoveryStart = html.indexOf("    async function recoverBrowserAgentCommitOnLoad(captured)");
@@ -63,8 +74,10 @@ assert.ok(recoveryStart >= 0 && recoveryEnd > recoveryStart, "Agent commit recov
 const recoveryHandler = html.slice(recoveryStart, recoveryEnd);
 assert.match(recoveryHandler, /setAgentRecoveryNotice\(`本機工作區已重新連結，但 Agent 發布仍待恢復：/,
   "failed recovery leaves a persistent user-facing status");
-assert.match(recoveryHandler, /if \(!imported\)[\s\S]{0,180}clearRecoveryDirectoryHandleFromIDB/,
-  "recovery marker is cleared only after the original folder was checked and no journal remains");
+assert.match(recoveryHandler, /getAgentRecoveryMarkers\(captured\.rootHandle, captured\.topicSlug, captured\.sessionId\)/,
+  "recovery checks are scoped to the exact original workspace and session");
+assert.match(recoveryHandler, /clearAgentRecoveryMarkersFromIDB\(targetMarkerKeys\)/,
+  "only markers observed for the checked workspace and session are cleared");
 
 const uploadStart = html.indexOf("    async function handleAudioFileUpload(files) {");
 const uploadEnd = html.indexOf("\n    function promptManualTranscript()", uploadStart);

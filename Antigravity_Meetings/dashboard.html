@@ -2137,7 +2137,7 @@
     // =========================================================================
     const DB_NAME = "AntigravityMeetingsDB";
     const STORE_NAME = "handles";
-    const RECOVERY_DIRECTORY_KEY = "workspaceRecoveryDir";
+    const RECOVERY_MARKER_PREFIX = "agentRecovery:";
 
     function openIDB() {
       return new Promise((resolve, reject) => {
@@ -2218,42 +2218,63 @@
       }
     }
 
-    async function loadRecoveryDirectoryHandleFromIDB() {
+    async function loadAgentRecoveryMarkersFromIDB() {
       try {
         const db = await openIDB();
         const tx = db.transaction(STORE_NAME, "readonly");
-        const req = tx.objectStore(STORE_NAME).get(RECOVERY_DIRECTORY_KEY);
-        return new Promise(resolve => {
-          req.onsuccess = () => resolve(req.result || null);
-          req.onerror = () => resolve(null);
+        const store = tx.objectStore(STORE_NAME);
+        const keysRequest = store.getAllKeys();
+        const valuesRequest = store.getAll();
+        return await new Promise((resolve, reject) => {
+          let keys = null, values = null;
+          const finish = () => {
+            if (!keys || !values) return;
+            resolve(keys.map((key, index) => ({ key, value: values[index] }))
+              .filter(entry => String(entry.key).startsWith(RECOVERY_MARKER_PREFIX) &&
+                entry.value?.kind === "agent-result-recovery-v1"));
+          };
+          keysRequest.onsuccess = () => { keys = keysRequest.result || []; finish(); };
+          valuesRequest.onsuccess = () => { values = valuesRequest.result || []; finish(); };
+          keysRequest.onerror = () => reject(keysRequest.error);
+          valuesRequest.onerror = () => reject(valuesRequest.error);
+          tx.onerror = () => reject(tx.error);
         });
       } catch(error) {
+        console.warn("讀取 Agent 發布恢復標記失敗:", error);
         return null;
       }
     }
 
-    async function saveRecoveryDirectoryHandleToIDB(handle) {
+    async function saveAgentRecoveryMarkerToIDB(rootHandle, topicSlug, sessionId, journalId) {
       try {
         const db = await openIDB();
         const tx = db.transaction(STORE_NAME, "readwrite");
-        tx.objectStore(STORE_NAME).put(handle, RECOVERY_DIRECTORY_KEY);
+        const key = `${RECOVERY_MARKER_PREFIX}${crypto.randomUUID()}`;
+        tx.objectStore(STORE_NAME).put({
+          kind: "agent-result-recovery-v1", rootHandle, topicSlug, sessionId, journalId,
+          createdAt: new Date().toISOString()
+        }, key);
         await new Promise((resolve, reject) => {
           tx.oncomplete = resolve;
           tx.onerror = () => reject(tx.error);
           tx.onabort = () => reject(tx.error || new Error("恢復工作區偏好保存已取消。"));
         });
-        return true;
+        return key;
       } catch(error) {
-        console.warn("無法保存待恢復的工作區目錄:", error);
-        return false;
+        console.warn("無法保存 Agent 發布恢復標記:", error);
+        return null;
       }
     }
 
-    async function clearRecoveryDirectoryHandleFromIDB() {
+    async function clearAgentRecoveryMarkersFromIDB(keys) {
+      if (!Array.isArray(keys) || !keys.length) return true;
       try {
         const db = await openIDB();
         const tx = db.transaction(STORE_NAME, "readwrite");
-        tx.objectStore(STORE_NAME).delete(RECOVERY_DIRECTORY_KEY);
+        const store = tx.objectStore(STORE_NAME);
+        for (const key of keys) {
+          if (String(key).startsWith(RECOVERY_MARKER_PREFIX)) store.delete(key);
+        }
         await new Promise((resolve, reject) => {
           tx.oncomplete = resolve;
           tx.onerror = () => reject(tx.error);
@@ -2261,9 +2282,36 @@
         });
         return true;
       } catch(error) {
-        console.warn("無法清除待恢復的工作區目錄:", error);
+        console.warn("無法清除 Agent 發布恢復標記:", error);
         return false;
       }
+    }
+
+    async function getAgentRecoveryMarkers(rootHandle, topicSlug = null, sessionId = null) {
+      const markers = await loadAgentRecoveryMarkersFromIDB();
+      if (!Array.isArray(markers)) return null;
+      const matching = [];
+      for (const entry of markers) {
+        if ((topicSlug && entry.value.topicSlug !== topicSlug) ||
+            (sessionId && entry.value.sessionId !== sessionId)) continue;
+        if (await areSameDirectoryHandles(entry.value.rootHandle, rootHandle)) matching.push(entry);
+      }
+      return matching;
+    }
+
+    async function refreshAgentRecoveryNotice() {
+      const markers = await loadAgentRecoveryMarkersFromIDB();
+      if (!Array.isArray(markers)) {
+        setAgentRecoveryNotice("無法讀取 Agent 發布恢復記錄；請重新連結原本工作區並檢查待處理發布。瀏覽器暫存工作區仍可使用。");
+        return;
+      }
+      if (!markers.length) {
+        setAgentRecoveryNotice("");
+        return;
+      }
+      const targets = [...new Set(markers.map(entry =>
+        `${entry.value.rootHandle?.name || "本機資料夾"}/${entry.value.topicSlug}/${entry.value.sessionId}`))];
+      setAgentRecoveryNotice(`Agent 發布尚待恢復或確認：${targets.join("、")}。請重新選取原資料夾並切換至列出的場次；目前仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。`);
     }
 
     async function areSameDirectoryHandles(left, right) {
@@ -2277,7 +2325,6 @@
     async function detectAndPromptDirectoryAuthorization() {
       const canSelectDirectory = "showDirectoryPicker" in window;
       const preferredMode = await loadWorkspaceModeFromIDB();
-      const recoveryHandle = await loadRecoveryDirectoryHandleFromIDB();
       const savedHandle = canSelectDirectory && preferredMode !== "temporary" ? await loadDirectoryHandleFromIDB() : null;
       let savedHandleNeedsReauthorization = false;
       if (savedHandle) {
@@ -2285,12 +2332,7 @@
           const perm = await savedHandle.queryPermission({ mode: "readwrite" });
           if (perm === "granted") {
             rootDirHandle = savedHandle;
-            const sameRecoveryHandle = await areSameDirectoryHandles(recoveryHandle, savedHandle);
-            setAgentRecoveryNotice(recoveryHandle
-              ? sameRecoveryHandle
-                ? "本機工作區已重新授權，正在檢查是否有未完成的 Agent 發布。"
-                : "另一個曾連結的本機資料夾仍有待檢查的 Agent 發布。請重新選取原資料夾以恢復；目前工作區不會與它自動合併。"
-              : "");
+            await refreshAgentRecoveryNotice();
             await onDirectoryGranted();
             showToast("📂 已自動偵測並恢復工作區目錄連結！");
             return;
@@ -2301,14 +2343,13 @@
           savedHandleNeedsReauthorization = true;
         }
       }
-      if (savedHandleNeedsReauthorization) await saveRecoveryDirectoryHandleToIDB(savedHandle);
       try {
         rootDirHandle = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
         await onDirectoryGranted();
-        const pendingRecoveryHandle = await loadRecoveryDirectoryHandleFromIDB();
-        setAgentRecoveryNotice(pendingRecoveryHandle
-          ? "上次連結的本機資料夾需要重新授權；其中未完成的 Agent 發布尚未檢查。請重新選取原資料夾以恢復。此期間仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。"
-          : "");
+        await refreshAgentRecoveryNotice();
+        if (savedHandleNeedsReauthorization && !document.getElementById("agentRecoveryNotice")?.textContent) {
+          setAgentRecoveryNotice("上次連結的本機資料夾需要重新授權；若有未完成的 Agent 發布，請重新選取原資料夾與對應場次檢查。此期間仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。");
+        }
         const status = document.getElementById("syncText");
         if (status) status.textContent = savedHandle
           ? "本機工作區需要重新授權；目前改用瀏覽器暫存工作區"
@@ -2455,6 +2496,7 @@
         
         const preferenceSaved = await saveDirectoryHandleToIDB(rootDirHandle);
         await onDirectoryGranted();
+        await refreshAgentRecoveryNotice();
         showToast(preferenceSaved
           ? "📂 已連結本機工作區；資料會保存至指定資料夾。"
           : "📂 本頁已連結本機工作區，但無法記住此偏好；重新載入後可能改用瀏覽器暫存區。", preferenceSaved ? "success" : "warning");
@@ -8419,13 +8461,26 @@
       setAgentResultImportStatus("正在匯入並驗證 Agent JSON；請保持此頁開啟直到發布完成。", "working");
       try {
         if (!await ensureDirectoryAuthorized()) throw new Error("尚未取得工作區讀寫授權。");
+        const priorRecoveryMarkers = captured.rootHandle?.isTemporaryWorkspace
+          ? []
+          : await getAgentRecoveryMarkers(captured.rootHandle, captured.topicSlug, captured.sessionId);
+        if (!Array.isArray(priorRecoveryMarkers)) throw new Error("無法讀取既有 Agent 發布恢復記錄；結果尚未提交，請檢查瀏覽器儲存空間後重試。");
+        let pendingMarkerKey = null;
         const selectedResult = JSON.parse(await file.text());
         const imported = await window.BrowserAgentResultPipeline.importAgentResult({
           rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
-          resultFile: file, sessionData: captured.sessionData
+          resultFile: file, sessionData: captured.sessionData,
+          onPendingCommit: async ({ journalId, topicSlug, sessionId }) => {
+            if (captured.rootHandle?.isTemporaryWorkspace) return;
+            pendingMarkerKey = await saveAgentRecoveryMarkerToIDB(captured.rootHandle, topicSlug, sessionId, journalId);
+            if (!pendingMarkerKey) throw new Error("無法保存 Agent 發布恢復記錄；結果尚未提交，請檢查瀏覽器儲存空間後重試。");
+          }
         });
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(true);
+        const completedMarkerKeys = [...priorRecoveryMarkers.map(entry => entry.key), pendingMarkerKey].filter(Boolean);
+        if (completedMarkerKeys.length) await clearAgentRecoveryMarkersFromIDB(completedMarkerKeys);
+        await refreshAgentRecoveryNotice();
         const selectedRevisionId = `${selectedResult.segment_id}:r${selectedResult.transcript_revision}`;
         const successMessage = imported.recovered && imported.journalId !== selectedRevisionId
           ? `✅ 已恢復先前未完成的發布：${imported.segmentId} r${imported.transcriptRevision}。請再次匯入目前選取的 Agent JSON。`
@@ -8462,29 +8517,41 @@
 
     async function recoverBrowserAgentCommitOnLoad(captured) {
       if (!captured.rootHandle || !window.BrowserAgentResultPipeline?.recoverPendingCommit) return false;
-      const recoveryHandle = await loadRecoveryDirectoryHandleFromIDB();
-      const isRecoveryHandle = await areSameDirectoryHandles(recoveryHandle, captured.rootHandle);
+      const targetMarkers = captured.rootHandle?.isTemporaryWorkspace
+        ? []
+        : await getAgentRecoveryMarkers(captured.rootHandle, captured.topicSlug, captured.sessionId);
+      if (!Array.isArray(targetMarkers)) {
+        setAgentRecoveryNotice("無法讀取 Agent 發布恢復記錄；此場次的恢復尚未執行，請重試或重新連結工作區。");
+        return false;
+      }
+      const targetMarkerKeys = targetMarkers.map(entry => entry.key);
       try {
         const permission = await captured.rootHandle.queryPermission({ mode: "readwrite" });
         if (permission !== "granted") {
-          if (isRecoveryHandle) setAgentRecoveryNotice("原本的本機工作區仍需要重新授權；待恢復的 Agent 發布尚未檢查。請重新選取原資料夾。");
+          if (targetMarkers.length) await refreshAgentRecoveryNotice();
           return false;
         }
         const imported = await window.BrowserAgentResultPipeline.recoverPendingCommit({
           rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId
         });
         if (!imported) {
-          if (isRecoveryHandle && await clearRecoveryDirectoryHandleFromIDB()) setAgentRecoveryNotice("");
+          if (targetMarkerKeys.length) {
+            await clearAgentRecoveryMarkersFromIDB(targetMarkerKeys);
+            await refreshAgentRecoveryNotice();
+          }
           return false;
         }
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(false);
-        if (isRecoveryHandle && await clearRecoveryDirectoryHandleFromIDB()) setAgentRecoveryNotice("");
+        if (targetMarkerKeys.length) {
+          await clearAgentRecoveryMarkersFromIDB(targetMarkerKeys);
+          await refreshAgentRecoveryNotice();
+        }
         showToast(`✅ 已恢復前次中斷的 Agent 發布：${imported.segmentId} r${imported.transcriptRevision}。`);
         return true;
       } catch (error) {
         console.warn("瀏覽器 Agent 發布恢復待處理：", error);
-        if (isRecoveryHandle) setAgentRecoveryNotice(`本機工作區已重新連結，但 Agent 發布仍待恢復：${error.message || error}`);
+        if (targetMarkers.length) setAgentRecoveryNotice(`本機工作區已重新連結，但 Agent 發布仍待恢復：${error.message || error}`);
         showToast(`⚠️ Agent 發布尚待恢復：${error.message || error}`, "warning");
         return false;
       }
