@@ -84,6 +84,35 @@ assert.throws(() => scheduler.push(new Float32Array(1), sampleRate), /closed/);
 const bounded = Stream.createWindowScheduler({ maxBufferedMs: 2 });
 assert.throws(() => bounded.push(new Float32Array(3), 1000), /backpressure/);
 assert.deepEqual(Stream.resampleMonoLinear(new Float32Array([0, 1]), 2, 4), new Float32Array([0, 0.5, 1, 1]));
+function sineWave(sampleRate, frequency, seconds = 1) {
+  const samples = new Float32Array(sampleRate * seconds);
+  for (let index = 0; index < samples.length; index++) {
+    samples[index] = Math.sin(2 * Math.PI * frequency * index / sampleRate);
+  }
+  return samples;
+}
+function rms(samples, trim = 256) {
+  let sum = 0;
+  for (let index = trim; index < samples.length - trim; index++) sum += samples[index] * samples[index];
+  return Math.sqrt(sum / (samples.length - trim * 2));
+}
+const sourceSampleRate = 48000;
+const inBandTone = Stream.resampleMonoLinear(sineWave(sourceSampleRate, 4000), sourceSampleRate, 16000);
+assert.equal(inBandTone.length, 16000, "48 kHz to 16 kHz preserves the exact one-second output length");
+assert.ok(Math.abs(rms(inBandTone) - Math.SQRT1_2) < 0.01, "4 kHz in-band speech energy is preserved");
+for (const [frequency, aliasedFrequency] of [[10000, 6000], [12000, 4000]]) {
+  const output = Stream.resampleMonoLinear(sineWave(sourceSampleRate, frequency), sourceSampleRate, 16000);
+  assert.equal(output.length, 16000, `${frequency} Hz input preserves output sample count`);
+  assert.ok(rms(output) < 0.01, `${frequency} Hz out-of-band energy is strongly attenuated before it aliases to ${aliasedFrequency} Hz`);
+}
+const impulse = new Float32Array(sourceSampleRate);
+impulse[4800] = 1;
+const resampledImpulse = Stream.resampleMonoLinear(impulse, sourceSampleRate, 16000);
+let impulsePeakIndex = 0;
+for (let index = 1; index < resampledImpulse.length; index++) {
+  if (Math.abs(resampledImpulse[index]) > Math.abs(resampledImpulse[impulsePeakIndex])) impulsePeakIndex = index;
+}
+assert.equal(impulsePeakIndex, 1600, "symmetric low-pass filtering preserves zero-phase sample alignment");
 const resumedScheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", startBufferMs: 1000, startCursorMs: 3000, startWindowSeq: 4 });
 const resumedWindows = resumedScheduler.push(new Float32Array(7500), 1000);
 assert.equal(resumedWindows[0].window_seq, 5, "resumed window numbering continues from the durable checkpoint");

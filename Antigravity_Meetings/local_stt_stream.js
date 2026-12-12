@@ -360,6 +360,48 @@
     const length = Math.max(1, Math.round(input.length * targetRate / sourceRate));
     const output = new Float32Array(length);
     const ratio = sourceRate / targetRate;
+    if (targetRate < sourceRate) {
+      // A symmetric, windowed-sinc low-pass filter prevents frequencies above
+      // the destination Nyquist limit from folding into speech during decimation.
+      // Center each kernel on the source position so filtering adds no time shift.
+      const cutoff = (targetRate / sourceRate) * 0.94;
+      const radius = Math.ceil(24 / cutoff);
+      const firstOffset = -radius;
+      const tapCount = radius * 2 + 1;
+      const phaseKernels = new Map();
+      const sinc = value => value === 0 ? 1 : Math.sin(Math.PI * value) / (Math.PI * value);
+      function getKernel(fraction) {
+        const phaseKey = Math.round(fraction * 1e12);
+        if (phaseKernels.has(phaseKey)) return phaseKernels.get(phaseKey);
+        const weights = new Float64Array(tapCount);
+        for (let tap = 0; tap < tapCount; tap++) {
+          const distance = firstOffset + tap - fraction;
+          const normalizedDistance = distance / radius;
+          const window = 0.42 + 0.5 * Math.cos(Math.PI * normalizedDistance) + 0.08 * Math.cos(2 * Math.PI * normalizedDistance);
+          const weight = Math.abs(normalizedDistance) <= 1 ? cutoff * sinc(cutoff * distance) * window : 0;
+          weights[tap] = weight;
+        }
+        const kernel = { weights };
+        phaseKernels.set(phaseKey, kernel);
+        return kernel;
+      }
+      for (let index = 0; index < length; index++) {
+        const sourcePosition = index * ratio;
+        const base = Math.floor(sourcePosition);
+        const kernel = getKernel(sourcePosition - base);
+        let weighted = 0;
+        let weightSum = 0;
+        for (let tap = 0; tap < tapCount; tap++) {
+          const sourceIndex = base + firstOffset + tap;
+          if (sourceIndex < 0 || sourceIndex >= input.length) continue;
+          const weight = kernel.weights[tap];
+          weighted += input[sourceIndex] * weight;
+          weightSum += weight;
+        }
+        output[index] = weightSum ? weighted / weightSum : 0;
+      }
+      return output;
+    }
     for (let index = 0; index < length; index++) {
       const sourcePosition = index * ratio;
       const left = Math.min(input.length - 1, Math.floor(sourcePosition));

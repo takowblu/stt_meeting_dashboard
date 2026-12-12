@@ -3786,15 +3786,8 @@
 
     function resampleTo16k(buffer) {
       const source = buffer.getChannelData(0);
-      if (buffer.sampleRate === 16000) return source.slice();
-      const length = Math.max(1, Math.round(source.length * 16000 / buffer.sampleRate));
-      const output = new Float32Array(length);
-      const ratio = buffer.sampleRate / 16000;
-      for (let i = 0; i < length; i++) {
-        const from = i * ratio, left = Math.floor(from), right = Math.min(source.length - 1, left + 1), t = from - left;
-        output[i] = source[left] * (1 - t) + source[right] * t;
-      }
-      return output;
+      if (!window.LocalSttStream?.resampleMonoLinear) throw new Error("本機音訊重採樣模組尚未載入。");
+      return window.LocalSttStream.resampleMonoLinear(source, buffer.sampleRate, 16000);
     }
 
     async function persistTranscriptRevision(job, segments, inference, target = null) {
