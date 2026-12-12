@@ -43,8 +43,8 @@
       --badge-confirmed-text: #3B5E46;
 
       /* 字型與圓角規格 */
-      --font-sans: 'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-mono: 'JetBrains Mono', monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Heiti TC', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans CJK TC', 'Noto Sans TC', system-ui, sans-serif;
+      --font-mono: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
       --radius-card: 14px;
       --radius-control: 8px;
       --radius-pill: 999px;
@@ -3824,6 +3824,23 @@
       return transcript;
     }
 
+    async function persistNoSpeechOutcome(job, inference, target = null) {
+      const captured = resolveLocalSttTarget(target);
+      const sessionState = getLocalSttSessionState(captured);
+      const timestamp = new Date().toISOString();
+      job.status = "done";
+      job.completed_at = timestamp;
+      job.recognition_duration_ms = Number(inference.durationMs) || 0;
+      job.transcript_revision = 0;
+      job.outcome = "no_speech";
+      job.outcome_reason = inference.skipReason || "digital_silence";
+      delete job.error;
+      delete job.last_error;
+      delete job.recovery_error;
+      if (sessionState.queue.segments[job.segment_id]) sessionState.queue.segments[job.segment_id] = job;
+      await persistLocalSttQueue(captured);
+    }
+
     async function recoverLocalSttTranscriptCommits(target, dirs, queueState) {
       const sessionState = getLocalSttSessionState(target);
       let recovered = 0;
@@ -4522,6 +4539,13 @@
           window.LocalSttQueuePolicy.failAttempt(pending.job, "辨識完成時 PM 已切換場次；結果未寫入，需重新辨識。");
           persistLocalSttQueue(pending.target).then(() => {
             setLocalSttStatus(`${message.segmentId} 完成時場次已切換；逐字稿未寫入目前場次，舊場佇列已保存待續跑。`);
+            pending.resolve();
+          }).catch(pending.reject);
+          return;
+        }
+        if (message.noSpeech === true) {
+          persistNoSpeechOutcome(pending.job, message, pending.target).then(() => {
+            setLocalSttStatus(`${message.segmentId} 未偵測到語音；靜音片段已記錄，未建立逐字稿。`);
             pending.resolve();
           }).catch(pending.reject);
           return;
