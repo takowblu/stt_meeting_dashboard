@@ -1097,6 +1097,39 @@
         max-width: 100%;
         overflow-wrap: anywhere;
       }
+      #authPromptModal.active {
+        align-items: flex-start;
+        overflow-y: auto;
+        padding: 12px;
+      }
+      #authPromptModal .modal-card {
+        width: 100%;
+        max-width: 500px;
+        max-height: none;
+        margin: 0;
+        overflow: visible;
+      }
+      #authPromptModal .modal-card > div:last-child {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      #authPromptModal .modal-card > div:last-child .btn {
+        width: 100%;
+        white-space: normal;
+      }
+    }
+
+    @media (max-height: 560px) {
+      #authPromptModal.active {
+        align-items: flex-start;
+        overflow-y: auto;
+        padding: 12px;
+      }
+      #authPromptModal .modal-card {
+        max-height: none;
+        margin: 0;
+        overflow: visible;
+      }
     }
 
     @keyframes fadeIn {
@@ -2076,10 +2109,50 @@
       try {
         const db = await openIDB();
         const tx = db.transaction(STORE_NAME, "readwrite");
-        tx.objectStore(STORE_NAME).put(handle, "workspaceDir");
-        return new Promise(r => { tx.oncomplete = r; });
+        const store = tx.objectStore(STORE_NAME);
+        store.put(handle, "workspaceDir");
+        store.put("directory", "workspaceMode");
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("工作區偏好保存已取消。"));
+        });
+        return true;
       } catch(e) {
         console.warn("無法儲存 handle 至 IndexedDB:", e);
+        return false;
+      }
+    }
+
+    async function saveWorkspaceModeToIDB(mode) {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(mode, "workspaceMode");
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("工作區偏好保存已取消。"));
+        });
+        return true;
+      } catch(error) {
+        console.warn("無法儲存工作區偏好:", error);
+        return false;
+      }
+    }
+
+    async function loadWorkspaceModeFromIDB() {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const request = tx.objectStore(STORE_NAME).get("workspaceMode");
+        return await new Promise(resolve => {
+          request.onsuccess = () => resolve(request.result === "temporary" ? "temporary" : "directory");
+          request.onerror = () => resolve("directory");
+        });
+      } catch(error) {
+        console.warn("讀取工作區偏好失敗:", error);
+        return "directory";
       }
     }
 
@@ -2100,7 +2173,8 @@
     // 主動偵測與恢復目錄授權
     async function detectAndPromptDirectoryAuthorization() {
       const canSelectDirectory = "showDirectoryPicker" in window;
-      const savedHandle = canSelectDirectory ? await loadDirectoryHandleFromIDB() : null;
+      const preferredMode = await loadWorkspaceModeFromIDB();
+      const savedHandle = canSelectDirectory && preferredMode !== "temporary" ? await loadDirectoryHandleFromIDB() : null;
       if (savedHandle) {
         try {
           const perm = await savedHandle.queryPermission({ mode: "readwrite" });
@@ -2153,17 +2227,23 @@
         return;
       }
       if (rootDirHandle?.isTemporaryWorkspace) {
+        const preferenceSaved = await saveWorkspaceModeToIDB("temporary");
         closeAuthPromptModal();
+        if (!preferenceSaved) showToast("本頁會繼續使用瀏覽器暫存區，但無法記住此偏好。", "warning");
         return;
       }
       const previousRoot = rootDirHandle;
       try {
         const temporaryRoot = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
+        const preferenceSaved = await saveWorkspaceModeToIDB("temporary");
         rootDirHandle = temporaryRoot;
         await onDirectoryGranted();
-        showToast("已切換至瀏覽器暫存工作區；本機資料夾中的資料不會自動複製。", "success");
+        showToast(preferenceSaved
+          ? "已切換至瀏覽器暫存工作區；本機資料夾中的資料不會自動複製。"
+          : "本頁已切換至瀏覽器暫存區，但無法記住偏好；重新載入時可能恢復先前的本機資料夾。", preferenceSaved ? "success" : "warning");
       } catch (error) {
         rootDirHandle = previousRoot;
+        await saveWorkspaceModeToIDB(previousRoot?.isTemporaryWorkspace ? "temporary" : "directory");
         showToast(`無法使用瀏覽器暫存工作區：${error.message || error}`, "error");
       }
     }
@@ -2176,8 +2256,9 @@
       }
       const loadedWorkspace = await workspaceStore.loadWorkspaceIndex(grantedRoot);
       if (rootDirHandle !== grantedRoot) return;
+      if (!loadedWorkspace.exists) await workspaceStore.saveWorkspaceIndex(grantedRoot, loadedWorkspace.index);
+      if (rootDirHandle !== grantedRoot) return;
       currentWorkspaceIndex = loadedWorkspace.index;
-      if (!loadedWorkspace.exists) await workspaceStore.saveWorkspaceIndex(grantedRoot, currentWorkspaceIndex);
       renderTopicAndSessionSelectors();
       closeAuthPromptModal();
 
@@ -2254,9 +2335,11 @@
           mode: "readwrite"
         });
         
-        await saveDirectoryHandleToIDB(rootDirHandle);
+        const preferenceSaved = await saveDirectoryHandleToIDB(rootDirHandle);
         await onDirectoryGranted();
-        showToast("📂 已成功獲得工作區目錄授權！音檔與會議資料將自動落盤。");
+        showToast(preferenceSaved
+          ? "📂 已連結本機工作區；資料會保存至指定資料夾。"
+          : "📂 本頁已連結本機工作區，但無法記住此偏好；重新載入後可能改用瀏覽器暫存區。", preferenceSaved ? "success" : "warning");
         return true;
       } catch (err) {
         if (err.name !== 'AbortError') {
