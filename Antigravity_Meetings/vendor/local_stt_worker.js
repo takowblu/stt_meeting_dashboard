@@ -203,6 +203,14 @@ self.onmessage = async event => {
     if (message.type !== "transcribe" && message.type !== "transcribe_window") return;
     if (!recognizer) await initialize({ streaming: message.type === "transcribe_window" });
     const started = performance.now();
+    const expectedSampleRate = Number(recognizer?.processor?.feature_extractor?.config?.sampling_rate);
+    const inputSampleRate = Number(message.sampleRate);
+    if (!Number.isSafeInteger(expectedSampleRate) || expectedSampleRate <= 0) {
+      throw new Error("無法確認本機語音模型要求的音訊取樣率；已停止辨識以避免時間軸錯誤。");
+    }
+    if (!Number.isSafeInteger(inputSampleRate) || inputSampleRate !== expectedSampleRate) {
+      throw new Error(`音訊取樣率 ${Number.isFinite(inputSampleRate) ? inputSampleRate : "未提供"} Hz 與模型要求的 ${expectedSampleRate} Hz 不符；請先重採樣後再辨識。`);
+    }
     const audio = new Float32Array(message.audio);
     const isStreamWindow = message.type === "transcribe_window";
     const segmentId = message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`;

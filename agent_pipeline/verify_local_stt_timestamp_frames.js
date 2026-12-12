@@ -14,6 +14,7 @@ async function runScenario(adapter) {
   const generateCalls = [];
   const promptReference = { token: "unchanged" };
   const tokens = [11, 29, 31];
+  let recognitionCalls = 0;
   const model = {
     config: { model_type: "whisper", max_source_positions: 1500 },
     async generate(options) {
@@ -22,6 +23,7 @@ async function runScenario(adapter) {
     }
   };
   const recognizer = async (_audio, options) => {
+    recognitionCalls += 1;
     assert.equal(options.return_timestamps, "word", "word timing remains enabled for transcript provenance");
     const partial = await model.generate({ num_frames: 1457, inputs: promptReference });
     const full = await model.generate({ num_frames: 3000, inputs: promptReference });
@@ -56,6 +58,14 @@ async function runScenario(adapter) {
   await self.onmessage({ data: { type: "init", streaming: true } });
   await self.onmessage({ data: {
     type: "transcribe_window", recordingId: `synthetic-${adapter}`, windowSeq: 1,
+    sampleRate: 48000, audio: Float32Array.from({ length: 48000 }, () => 0.25).buffer
+  } });
+  const sampleRateError = messages.find(message => message.type === "error");
+  assert.match(sampleRateError?.message || "", /48000 Hz.*16000 Hz.*重採樣/);
+  assert.equal(recognitionCalls, 0, "sample-rate mismatch is rejected before model inference");
+  messages.length = 0;
+  await self.onmessage({ data: {
+    type: "transcribe_window", recordingId: `synthetic-${adapter}`, windowSeq: 1,
     sampleRate: 16000, audio: Float32Array.from({ length: 16000 }, () => 0.25).buffer
   } });
 
@@ -74,6 +84,6 @@ Promise.all([runScenario("whisper"), runScenario("breeze")]).then(([whisper, bre
   assert.equal(whisper.revision, WHISPER_REVISION);
   assert.equal(breeze.recognitionTimestampFrameScale, 1);
   assert.equal(breeze.revision, BREEZE_REVISION);
-  console.log("PASS: pinned Whisper timestamp alignment receives encoder-frame counts; token IDs and output times stay unchanged, and the unverified Breeze adapter is untouched.");
+  console.log("PASS: pinned Whisper timestamp alignment receives encoder-frame counts; mismatched input sample rates fail before inference.");
   console.log("LIMIT: deterministic fake recognizer only; real model timestamp and transcription quality still require target-browser validation.");
 }).catch(error => { console.error(error); process.exitCode = 1; });
