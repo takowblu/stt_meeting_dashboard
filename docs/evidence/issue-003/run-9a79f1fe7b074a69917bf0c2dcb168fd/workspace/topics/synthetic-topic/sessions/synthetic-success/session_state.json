@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "session_id": "synthetic-success",
+  "topic_slug": "synthetic-topic",
+  "title": "ISSUE-003 synthetic-success",
+  "status": "active",
+  "version": 1,
+  "processed_files": [
+    {
+      "segment_id": "seg_001",
+      "snapshot_sha256": "9e3755df484b017e5c7b8ae721fb388850da80772a354cb9a16d613679bdc540",
+      "file_sha256": "59db6dfb709393b7aab8efcc2b395df4def43f1c976d8b157bb9009dbacdc0ec",
+      "file_name": "seg_001.wav",
+      "processed_at": "2026-11-24T16:15:29.9087294+08:00"
+    }
+  ],
+  "pending_items": [
+    {
+      "due": "未定",
+      "source_speaker_id": "SPK_01",
+      "source_segment_id": "seg_001",
+      "source_quote": "這個期限還沒確認，先列為待辦請 PM 補齊。",
+      "source_transcript_id": "transcript-001",
+      "status": "pending",
+      "source_time": "00:00:01",
+      "id": "AI-seg_001-PEND_01",
+      "issue_reasons": [
+        "MISSING_OWNER",
+        "VAGUE_DEADLINE"
+      ],
+      "owner": "未定",
+      "title": "補齊待辦期限",
+      "prompt": "PM 確認：請補齊這項待辦的負責人與期限。",
+      "analysis_source": "mock_agent_fixture"
+    }
+  ],
+  "confirmed_items": []
+}

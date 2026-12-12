@@ -1,0 +1,54 @@
+{
+  "segment_id": "seg_001",
+  "audio_file": "合成逐字稿，沒有對應音檔",
+  "created_at": "2026-11-24T09:10:00+08:00",
+  "duration_seconds": 0,
+  "transcripts": [
+    {
+      "time": "09:03:10",
+      "speaker_id": "SPK_02",
+      "speaker_name": "陳柏宇",
+      "text": "我會在十二月三日前提交試營運檢查表。"
+    },
+    {
+      "time": "09:04:30",
+      "speaker_id": "SPK_03",
+      "speaker_name": "周雅婷",
+      "text": "如果法務同意新條款，找個人下週再看一下資料保留期限。"
+    },
+    {
+      "time": "09:06:12",
+      "speaker_id": "SPK_02",
+      "speaker_name": "陳柏宇",
+      "text": "測試環境偶爾逾時，可能影響試營運準備。"
+    }
+  ],
+  "classification_source": "預置合成測試資料；非真實 AI 分析",
+  "extracted_actions": [
+    {
+      "type": "CONFIRMED",
+      "id": "CONF-SYN-01",
+      "title": "提交試營運檢查表",
+      "owner": "陳柏宇",
+      "due": "2026-12-03",
+      "source_time": "09:03:10"
+    },
+    {
+      "type": "PENDING",
+      "id": "PEND-SYN-02",
+      "title": "確認資料保留期限是否需要調整",
+      "owner": "未定",
+      "due": "未定",
+      "reasons": ["CONDITIONAL_COMMITMENT", "MISSING_OWNER", "VAGUE_DEADLINE"],
+      "source_time": "09:04:30"
+    }
+  ],
+  "risk_prompts": [
+    {
+      "id": "RISK-SYN-01",
+      "title": "試營運前的測試環境可能仍有間歇性逾時",
+      "status": "AI 風險提示／待 PM 確認",
+      "source_time": "09:06:12"
+    }
+  ]
+}

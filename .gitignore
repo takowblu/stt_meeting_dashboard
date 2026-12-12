@@ -1,0 +1,51 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+
+# Node / Dependencies (if added later)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Google Drive sync & conflict patterns
+*conflict*
+*(1)*
+*(2)*
+*(3)*
+*.tmp
+_conflicts/
+.worker.lock
+.workspace-agent-worker.lock
+
+# Audio files (Raw large media files in local sessions)
+錄音測試檔/
+test_workspace/runs/
+test_workspace/profiles/
+/_mvp_audio_validation_workspace/
+*.wav
+*.mp3
+*.m4a
+*.webm
+*.ogg
+!topics/**/audio/inbox/.gitkeep
+!topics/**/audio/processed/.gitkeep
+!docs/evidence/issue-003/**/*.wav
+
+# Extracted temporary files
+extracted_spec.txt
+
+# Local archives, worktree snapshots, and QA run outputs
+_archive_references/
+.codex-base/
+.codex_worktrees/
+test_workspace/_qa_runs/
+test_workspace/Antigravity_Meetings/

@@ -1,0 +1,49 @@
+{
+  "segment_id": "seg_001",
+  "audio_file": "audio/processed/seg_001.wav",
+  "created_at": "2026-11-24T09:05:30+08:00",
+  "duration_seconds": 300,
+  "time_range": {
+    "start": "09:00:00",
+    "end": "09:05:00"
+  },
+  "transcript": [
+    {
+      "time": "09:00:15",
+      "speaker_id": "SPK_01",
+      "speaker_name": "林奕辰",
+      "text": "大家早，今天我們確認智慧會議看板的專案規格與實作細節，請各模組負責人同步進度。"
+    },
+    {
+      "time": "09:01:20",
+      "speaker_id": "SPK_02",
+      "speaker_name": "周子晴",
+      "text": "我們將儲存架構定為本機掛載 Google Drive 的單一 Antigravity 工作區，並加入衝突副檔名隔離機制。"
+    },
+    {
+      "time": "09:02:15",
+      "speaker_id": "SPK_03",
+      "speaker_name": "陳柏翰",
+      "text": "針對看板刷新，為了保證本機錄音不中斷與捲動位置平穩，我們採取動態 script 載入，禁止整頁 reload。"
+    },
+    {
+      "time": "09:03:40",
+      "speaker_id": "SPK_04",
+      "speaker_name": "張雅筑",
+      "text": "角色庫依照主題層級隔離，跨場次共用聲紋，中場休息時分析節點自動進入低頻待機。"
+    }
+  ],
+  "extracted_actions": [
+    {
+      "type": "PENDING",
+      "id": "PEND-01",
+      "title": "完成 AI 協作工具評測並選定主模型端點",
+      "reasons": ["MISSING_OWNER", "VAGUE_DEADLINE"]
+    },
+    {
+      "type": "CONFIRMED",
+      "id": "CONF-01",
+      "title": "全系統收斂於單一 Antigravity 工作區並採用本機掛載 Google Drive"
+    }
+  ]
+}

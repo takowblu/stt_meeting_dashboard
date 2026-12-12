@@ -1,0 +1,2837 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>策展式智慧會議即時看板 — 雙向定位與即時釐清工作台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    :root {
+      /* 核心暖色調色盤 (Curated Palette) */
+      --bg-canvas: #FAF7F2;
+      --bg-sidebar: #F2ECE3;
+      --bg-card: #FDFBF8;
+      --bg-hover: #F6F1E9;
+      --bg-active-segment: #F8EFE7;
+      --bg-highlight-flash: #FCE8DF;
+
+      /* 文字層級 */
+      --text-primary: #2E2723;
+      --text-secondary: #756B63;
+      --text-muted: #968B82;
+
+      /* 線條與邊框 */
+      --border-hairline: #EDE7DE;
+      --border-subtle: #E3DBD0;
+
+      /* 主強調色（陶土橘） */
+      --accent: #C86D51;
+      --accent-hover: #B35C41;
+      --accent-soft: rgba(200, 109, 81, 0.12);
+      --accent-border: rgba(200, 109, 81, 0.32);
+
+      /* 柔和狀態標籤 */
+      --badge-owner-bg: #F8E5DC;
+      --badge-owner-text: #9E472A;
+
+      --badge-due-bg: #F9EED6;
+      --badge-due-text: #8F5E14;
+
+      --badge-vague-bg: #ECE8F3;
+      --badge-vague-text: #584B6E;
+
+      --badge-confirmed-bg: #E5EFE8;
+      --badge-confirmed-text: #3B5E46;
+
+      /* 字型與圓角規格 */
+      --font-sans: 'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --radius-card: 14px;
+      --radius-control: 8px;
+      --radius-pill: 999px;
+      --shadow-subtle: 0 2px 10px rgba(46, 39, 35, 0.04);
+      --shadow-popover: 0 8px 24px rgba(46, 39, 35, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    body.is-resizing {
+      user-select: none !important;
+      cursor: col-resize;
+    }
+    body.is-resizing-v {
+      user-select: none !important;
+      cursor: row-resize;
+    }
+
+    /* 自訂柔和捲動軸 */
+    .custom-scroll {
+      scrollbar-width: thin;
+      scrollbar-color: #D8CEC2 transparent;
+    }
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background-color: #D8CEC2;
+      border-radius: var(--radius-pill);
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background-color: #C2B5A5;
+    }
+
+    /* 頂部固定全域導航列 */
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background-color: var(--bg-card);
+      border-bottom: 1px solid var(--border-hairline);
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: var(--shadow-subtle);
+    }
+
+    .brand-section {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: 0.3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .brand-title span.prefix {
+      color: var(--accent);
+      font-family: var(--font-mono);
+      background: var(--accent-soft);
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid var(--accent-border);
+    }
+
+    .nav-selectors {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .select-pill {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      padding: 5px 12px;
+      border-radius: var(--radius-control);
+      font-size: 12.5px;
+      outline: none;
+      cursor: pointer;
+      font-weight: 500;
+      transition: all 0.15s ease;
+    }
+    .select-pill:focus {
+      border-color: var(--accent);
+      background: #fff;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .badge-active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+    }
+    .badge-archived {
+      background: #EDEAE5;
+      color: var(--text-muted);
+      border: 1px solid var(--border-subtle);
+    }
+    .badge-carryover {
+      background: var(--badge-due-bg);
+      color: var(--badge-due-text);
+      border: 1px solid rgba(143, 94, 20, 0.25);
+    }
+
+    .sync-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+    }
+    .sync-status .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--badge-confirmed-text);
+      display: inline-block;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    /* 按鈕系統 */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) {
+      background-color: var(--bg-hover);
+      border-color: #D5CBBF;
+      color: var(--text-primary);
+    }
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: #FDFBF8;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background-color: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: #fff;
+    }
+    .btn-soft {
+      background-color: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .btn-soft:hover:not(:disabled) {
+      background-color: var(--accent);
+      color: #FDFBF8;
+    }
+    .btn-manage {
+      background: #F4ECE1;
+      border-color: #E2D3BE;
+      color: #7D512D;
+      font-weight: 600;
+    }
+    .btn-manage:hover:not(:disabled) {
+      background: #E8DAC6;
+      color: #5E391A;
+    }
+    .btn-archive {
+      background: #EAE5DE;
+      border-color: #D6CEC3;
+      color: var(--text-primary);
+    }
+    .btn-archive:hover:not(:disabled) {
+      background: #DFD8CE;
+    }
+    .btn-granted {
+      background: var(--badge-confirmed-bg);
+      border-color: rgba(59, 94, 70, 0.3);
+      color: var(--badge-confirmed-text);
+      font-weight: 600;
+    }
+    .btn-pulse {
+      animation: pulseBtn 2s infinite;
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+      font-weight: 600;
+    }
+    @keyframes pulseBtn {
+      0% { box-shadow: 0 0 0 0 rgba(200, 109, 81, 0.4); }
+      70% { box-shadow: 0 0 0 8px rgba(200, 109, 81, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(200, 109, 81, 0); }
+    }
+
+    /* 主動提示授權橫幅 */
+    .auth-prompt-banner {
+      background: linear-gradient(90deg, #FDF5EE 0%, #FAF0E6 100%);
+      border-bottom: 1px solid #EAD8C7;
+      padding: 10px 20px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      animation: slideDown 0.3s ease;
+    }
+    @keyframes slideDown {
+      from { transform: translateY(-100%); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .auth-prompt-content {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .auth-prompt-icon { font-size: 20px; }
+    .auth-prompt-text { font-size: 13px; color: #7D4832; }
+    .auth-prompt-text b { color: #9E472A; }
+    .auth-prompt-actions { display: flex; align-items: center; gap: 8px; }
+
+    /* =========================================================================
+       可拖曳分隔條系統 (Splitter Gutter System)
+       ========================================================================= */
+    main.dashboard-container {
+      display: flex;
+      flex-direction: row;
+      align-items: stretch;
+      padding: 10px 14px;
+      height: calc(100vh - 58px);
+      max-width: 1740px;
+      margin: 0 auto;
+      width: 100%;
+      gap: 0;
+      box-sizing: border-box;
+      overflow: hidden;
+    }
+
+    /* 中間主垂直分隔線 */
+    .gutter-vertical {
+      width: 10px;
+      min-width: 10px;
+      cursor: col-resize;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      transition: background 0.15s ease;
+      z-index: 10;
+    }
+    .gutter-vertical:hover, .gutter-vertical.is-dragging {
+      background: var(--accent-soft);
+    }
+    .gutter-vertical .gutter-handle {
+      width: 3.5px;
+      height: 38px;
+      border-radius: var(--radius-pill);
+      background: var(--border-subtle);
+      transition: all 0.15s ease;
+    }
+    .gutter-vertical:hover .gutter-handle, .gutter-vertical.is-dragging .gutter-handle {
+      background: var(--accent);
+      height: 48px;
+      width: 4px;
+    }
+
+    /* 上下水平分隔線 */
+    .gutter-horizontal {
+      height: 10px;
+      min-height: 10px;
+      cursor: row-resize;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      transition: background 0.15s ease;
+      z-index: 10;
+    }
+    .gutter-horizontal:hover, .gutter-horizontal.is-dragging {
+      background: var(--accent-soft);
+    }
+    .gutter-horizontal .gutter-handle {
+      height: 3.5px;
+      width: 38px;
+      border-radius: var(--radius-pill);
+      background: var(--border-subtle);
+      transition: all 0.15s ease;
+    }
+    .gutter-horizontal:hover .gutter-handle, .gutter-horizontal.is-dragging .gutter-handle {
+      background: var(--accent);
+      width: 48px;
+      height: 4px;
+    }
+
+    /* 左欄與右欄佈局 */
+    .left-column {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-width: 300px;
+      max-width: 75%;
+      width: 45%;
+      overflow: hidden;
+    }
+
+    .right-column {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      flex: 1;
+      min-width: 340px;
+      overflow: hidden;
+    }
+
+    /* 卡片通用 */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-card);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-width: 0;
+      min-height: 120px;
+      box-shadow: var(--shadow-subtle);
+    }
+
+    .card-header {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-hairline);
+      background: var(--bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .card-title small {
+      color: var(--text-muted);
+      font-weight: normal;
+      font-size: 11.5px;
+    }
+
+    .filter-bar {
+      padding: 6px 16px;
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .search-input {
+      background: #fff;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      padding: 4px 10px;
+      border-radius: var(--radius-control);
+      font-size: 12px;
+      width: 160px;
+    }
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .scroll-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-height: 0;
+    }
+
+    /* 待確認卡片樣式 */
+    .pending-item {
+      background: #FFFFFF;
+      border: 1px solid var(--border-hairline);
+      border-left: 3.5px solid var(--accent);
+      border-radius: 10px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 1px 4px rgba(46, 39, 35, 0.02);
+      transition: all 0.15s ease;
+    }
+    .pending-item:hover {
+      border-color: #D5CBBF;
+      border-left-color: var(--accent-hover);
+      box-shadow: 0 3px 10px rgba(46, 39, 35, 0.06);
+    }
+    .pending-row-top {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      justify-content: space-between;
+    }
+    .pending-checkbox-wrap {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      flex: 1;
+    }
+    .item-checkbox {
+      cursor: pointer;
+      width: 17px;
+      height: 17px;
+      accent-color: var(--accent);
+      margin-top: 3px;
+    }
+    .item-seq {
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 600;
+      margin-top: 3px;
+    }
+    .item-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.45;
+    }
+
+    .badge-tag {
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-weight: 600;
+      display: inline-block;
+      line-height: 1.4;
+    }
+    .tag-missing-owner { background: var(--badge-owner-bg); color: var(--badge-owner-text); }
+    .tag-vague-deadline { background: var(--badge-due-bg); color: var(--badge-due-text); }
+    .tag-ambiguous { background: var(--badge-vague-bg); color: var(--badge-vague-text); }
+
+    .prompt-box {
+      background: var(--bg-canvas);
+      border: 1px dashed var(--border-subtle);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 11.5px;
+      color: #8F5E14;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .prompt-text {
+      flex: 1;
+      font-family: var(--font-mono), var(--font-sans);
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .btn-copy {
+      background: #FFFFFF;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      padding: 3px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .btn-copy:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+      border-color: #C2B5A5;
+    }
+
+    /* 已確認清單 */
+    .confirmed-item {
+      background: #FFFFFF;
+      border: 1px solid var(--border-hairline);
+      border-left: 3.5px solid var(--badge-confirmed-text);
+      border-radius: 8px;
+      padding: 9px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .confirmed-info { display: flex; flex-direction: column; gap: 3px; }
+    .confirmed-title { font-size: 12.5px; color: var(--text-primary); font-weight: 500; }
+    .confirmed-meta {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      display: flex;
+      gap: 12px;
+      font-family: var(--font-mono);
+    }
+
+    /* 右欄：操作區 (Control Zone) */
+    .control-zone {
+      background: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-card);
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-subtle);
+      min-height: 140px;
+      max-height: 60%;
+      height: 220px;
+      overflow: hidden;
+    }
+    .control-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .control-header h3 {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .audio-controls-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: var(--bg-canvas);
+      padding: 7px 11px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-hairline);
+      flex-shrink: 0;
+    }
+    .rec-indicator {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      min-width: 125px;
+    }
+    .rec-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      display: none;
+    }
+    .rec-dot.active {
+      display: inline-block;
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.3; transform: scale(0.9); }
+      100% { opacity: 1; transform: scale(1); }
+    }
+
+    .speaker-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+      overflow-y: auto;
+      min-height: 0;
+    }
+    .speaker-drawer-title {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .speaker-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .speaker-chip {
+      background: #FFFFFF;
+      border: 1px solid var(--border-subtle);
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      color: var(--text-secondary);
+      transition: all 0.15s ease;
+    }
+    .speaker-chip:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+    .speaker-chip.locked {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* 內容呈現區 */
+    .content-zone {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+      position: relative;
+      box-shadow: var(--shadow-subtle);
+      min-height: 160px;
+    }
+    .tab-nav {
+      display: flex;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border-hairline);
+      padding: 6px 12px 0 12px;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      padding: 8px 16px;
+      background: none;
+      border: 1px solid transparent;
+      border-bottom: none;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      border-radius: 8px 8px 0 0;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { background-color: var(--bg-hover); color: var(--text-primary); }
+    .tab-btn.active {
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-border);
+      font-weight: 600;
+    }
+
+    .tab-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: none;
+      background: #FFFFFF;
+      min-height: 0;
+    }
+    .tab-content.active { display: block; }
+
+    /* 逐字稿 */
+    .transcript-feed { display: flex; flex-direction: column; gap: 14px; }
+    .transcript-item {
+      display: flex;
+      gap: 12px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      padding: 6px 8px;
+      border-radius: 6px;
+      transition: background 0.15s ease;
+    }
+    .transcript-item:hover { background: var(--bg-canvas); }
+    .transcript-time {
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      min-width: 46px;
+      padding-top: 2px;
+    }
+    .transcript-speaker {
+      font-weight: 700;
+      color: var(--accent);
+      min-width: 62px;
+    }
+    .transcript-body { flex: 1; color: var(--text-primary); }
+    .transcript-tag {
+      color: #8F5E14;
+      font-size: 11px;
+      margin-left: 6px;
+      background: var(--badge-due-bg);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .scroll-anchor-tip {
+      position: absolute;
+      bottom: 18px;
+      right: 22px;
+      background: var(--accent);
+      color: #fff;
+      padding: 7px 16px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(200, 109, 81, 0.4);
+      display: none;
+      align-items: center;
+      gap: 6px;
+      z-index: 10;
+      animation: bounce 1.5s infinite;
+    }
+    @keyframes bounce {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-4px); }
+    }
+
+    .summary-stage {
+      background: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: 8px;
+      padding: 13px 15px;
+      margin-bottom: 12px;
+    }
+    .summary-stage-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    .summary-bullets {
+      padding-left: 18px;
+      color: var(--text-primary);
+      line-height: 1.65;
+    }
+
+    /* 管理 Modal */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(46, 39, 35, 0.55);
+      z-index: 500;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      backdrop-filter: blur(4px);
+    }
+    .modal-overlay.active { display: flex; }
+    .modal-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      width: 90%;
+      max-width: 650px;
+      max-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-popover);
+      overflow: hidden;
+    }
+    .modal-header {
+      padding: 14px 18px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-header h2 { font-size: 14.5px; font-weight: 700; color: var(--text-primary); }
+    .modal-close {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 20px;
+      cursor: pointer;
+    }
+    .modal-close:hover { color: var(--text-primary); }
+    .modal-tabs {
+      display: flex;
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-hairline);
+      padding: 0 12px;
+      gap: 4px;
+    }
+    .modal-tab-btn {
+      padding: 10px 16px;
+      background: none;
+      border: none;
+      border-bottom: 2.5px solid transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .modal-tab-btn.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+      background: transparent;
+    }
+    .modal-body {
+      padding: 18px;
+      overflow-y: auto;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      background: #FFFFFF;
+    }
+    .form-group { display: flex; flex-direction: column; gap: 5px; }
+    .form-group label { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+    .form-control {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      padding: 7px 11px;
+      border-radius: var(--radius-control);
+      font-size: 13px;
+    }
+    .form-control:focus { outline: none; border-color: var(--accent); background: #fff; }
+
+    .history-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+    .history-table th, .history-table td { padding: 9px; text-align: left; border-bottom: 1px solid var(--border-hairline); }
+    .history-table th { color: var(--text-secondary); font-size: 11.5px; font-weight: 600; }
+    .history-table tr:hover { background: var(--bg-canvas); }
+
+    .toast-container {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      z-index: 999;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toast {
+      background: var(--text-primary);
+      color: #FAF7F2;
+      padding: 9px 16px;
+      border-radius: var(--radius-control);
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-popover);
+      animation: fadeIn 0.2s ease;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body class="custom-scroll">
+
+  <!-- 1. 頂部全域導航列 (固定不隨拖曳移動) -->
+  <header class="topbar">
+    <div class="brand-section">
+      <div class="brand-title">
+        <span class="prefix">Antigravity</span>
+        <span>智慧會議即時看板與待確認追蹤系統</span>
+      </div>
+    </div>
+
+    <div class="nav-selectors">
+      <label style="color:var(--text-secondary);font-size:11.5px;font-weight:600;">專案主題:</label>
+      <select id="topicSelector" class="select-pill" onchange="switchTopic(this.value)"></select>
+
+      <label style="color:var(--text-secondary);font-size:11.5px;font-weight:600;margin-left:4px;">場次:</label>
+      <select id="sessionSelector" class="select-pill" onchange="switchSession(this.value)"></select>
+
+      <div id="sessionStatusBadge" class="status-badge badge-active">
+        ● 進行中 (Active)
+      </div>
+
+      <div id="carryOverBadge" class="status-badge badge-carryover">
+        承接提醒: 0 待確認
+      </div>
+    </div>
+
+    <div class="sync-status">
+      <span class="dot" id="syncDot"></span>
+      <span id="syncText">本地模式 (未授權)</span>
+    </div>
+
+    <div class="nav-actions">
+      <button class="btn btn-manage" onclick="openManagementModal('session')" title="建立新會議場次、建立新專案主題或管理歷史場次">
+        ⚙️ 專案與會議管理
+      </button>
+      <button id="btnAuthDir" class="btn btn-pulse" onclick="requestWorkspaceDirectory()" title="授權工作區目錄，啟用自動音訊切檔存入 inbox 與 PM 狀態直接回寫">
+        📂 目錄授權
+      </button>
+      <button class="btn" onclick="resetSplitterLayout()" title="一鍵重設所有區塊至官方預設比例">
+        📐 重設版面
+      </button>
+      <button class="btn" onclick="refreshDashboardData(true)" title="動態載入最新 dashboard_data.js">
+        🔄 局部刷新
+      </button>
+      <button class="btn" onclick="exportSummaryMarkdown()" title="匯出 Markdown 會議紀要">
+        📄 匯出紀要
+      </button>
+      <button id="btnToggleArchive" class="btn btn-archive" onclick="toggleArchiveSession()">
+        🔒 封存場次
+      </button>
+    </div>
+  </header>
+
+  <!-- 系統主動偵測：尚未連結本地工作區目錄 Pop-up 彈窗 -->
+  <div id="authPromptModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 500px; padding: 24px; text-align: center; gap: 16px;">
+      <div style="width: 56px; height: 56px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 26px; margin: 0 auto; border: 1px solid var(--accent-border);">
+        📂
+      </div>
+      <div>
+        <h2 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">
+          系統主動偵測：尚未連結本地工作區目錄
+        </h2>
+        <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6;">
+          檢測到您尚未選取並授權本地的 <b>Antigravity_Meetings</b> 工作區資料夾。<br />
+          授權完成後，系統將具備以下本地直寫能力：
+        </p>
+        <div style="background: var(--bg-canvas); border: 1px solid var(--border-hairline); border-radius: 8px; padding: 10px 14px; margin-top: 12px; text-align: left; font-size: 12px; color: var(--text-primary); line-height: 1.8;">
+          <div>✅ <b>音訊切檔直接落盤</b>：錄音或上傳音檔直接靜默寫入 <code>audio/inbox/</code></div>
+          <div>✅ <b>PM 狀態直接回寫</b>：拍板確認與講者改名直接更新 <code>session_state.json</code></div>
+          <div>✅ <b>專案與會議即時同步</b>：建立新主題或場次自動建立完整目錄階層</div>
+        </div>
+      </div>
+      <div style="display: flex; gap: 10px; justify-content: center; margin-top: 4px;">
+        <button class="btn btn-primary" style="padding: 9px 20px; font-size: 13px; font-weight: 600;" onclick="handleAuthModalConfirm()">
+          📂 立即選取工作區資料夾授權
+        </button>
+        <button class="btn" style="padding: 9px 16px;" onclick="closeAuthPromptModal()">
+          稍後提醒
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主儀表板視圖 (包含可拖曳三向分隔條) -->
+  <main class="dashboard-container" id="dashboardMain">
+
+    <!-- 3. 左欄：追蹤與待辦區 -->
+    <div class="left-column" id="leftCol">
+
+      <!-- 上半部：嚴格預設「待確認」工作台 -->
+      <section class="card" id="pendingSection">
+        <div class="card-header">
+          <div class="card-title">
+            <span>嚴格預設「待確認」工作台</span>
+            <small>(Strict-by-Default Pending Workshop)</small>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="btn btn-soft" style="padding:2px 8px;font-size:11px;" onclick="promptNewPendingItem()" title="手動新增一筆待確認追蹤事項">
+              ➕ 補增待確認
+            </button>
+            <span id="pendingCountBadge" class="badge-tag tag-missing-owner">0 項待確認</span>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="pendingFilter" class="select-pill" style="padding:2px 8px;font-size:11px;" onchange="renderPendingWorkshop()">
+              <option value="all">篩選: 全部</option>
+              <option value="carried_over">僅前次承接</option>
+              <option value="new_this_session">僅本次新增</option>
+              <option value="missing_owner">缺負責人</option>
+              <option value="vague_deadline">缺截止日</option>
+            </select>
+          </div>
+          <input type="text" id="pendingSearch" class="search-input" placeholder="搜尋待確認工作..." oninput="renderPendingWorkshop()" />
+        </div>
+
+        <div id="pendingListContainer" class="scroll-body custom-scroll"></div>
+      </section>
+
+      <!-- 左欄水平分隔線 -->
+      <div class="gutter-horizontal" id="leftGutter" title="拖曳調整待確認與已確認高度比例，雙擊恢復預設比例">
+        <div class="gutter-handle"></div>
+      </div>
+
+      <!-- 下半部：已確認清單 -->
+      <section class="card" id="confirmedSection">
+        <div class="card-header">
+          <div class="card-title">
+            <span>已確認清單</span>
+            <small>(Confirmed List)</small>
+          </div>
+          <span id="confirmedCountBadge" class="badge-tag" style="background:var(--badge-confirmed-bg);color:var(--badge-confirmed-text);">0 項已拍板</span>
+        </div>
+
+        <div class="filter-bar">
+          <input type="text" id="confirmedSearch" class="search-input" style="width:100%;" placeholder="搜尋已拍板項目、負責人..." oninput="renderConfirmedList()" />
+        </div>
+
+        <div id="confirmedListContainer" class="scroll-body custom-scroll"></div>
+      </section>
+
+    </div>
+
+    <!-- 中間垂直主分隔線 -->
+    <div class="gutter-vertical" id="mainVerticalGutter" title="拖曳調整左右兩欄寬度比例，雙擊恢復預設比例">
+      <div class="gutter-handle"></div>
+    </div>
+
+    <!-- 右欄：操作區 (右上) + 內容呈現區 (右中下) -->
+    <div class="right-column" id="rightCol">
+
+      <!-- 操作區 (Control Zone) -->
+      <section id="controlZone" class="control-zone">
+        <div class="control-header">
+          <h3>
+            <span>🎙️ 音訊輸入與切檔管線</span>
+            <small style="color:var(--text-muted);font-weight:normal;">(支援麥克風 / 本機音檔上傳 / 快速發言)</small>
+          </h3>
+          <span style="font-size:11.5px;color:var(--text-secondary);font-family:var(--font-mono);" id="chunkCountText">已切檔: 0 段</span>
+        </div>
+
+        <div class="audio-controls-row">
+          <div class="rec-indicator" id="recIndicator">
+            <span class="rec-dot" id="recDot"></span>
+            <span id="recTimerText">待命 (Ready)</span>
+          </div>
+
+          <select id="micSelector" class="select-pill" style="font-size:11.5px;max-width:140px;">
+            <option value="">預設麥克風</option>
+          </select>
+
+          <span style="font-size:11.5px;color:var(--text-secondary);">切檔:</span>
+          <select id="chunkInterval" class="select-pill" style="font-size:11.5px;" onchange="updateChunkInterval(this.value)">
+            <option value="30">30 秒</option>
+            <option value="60" selected>60 秒</option>
+            <option value="120">120 秒</option>
+          </select>
+
+          <button id="btnRecToggle" class="btn btn-primary" onclick="toggleRecording()">
+            ▶️ 開始錄音
+          </button>
+          <button id="btnCutManual" class="btn" onclick="triggerManualChunk()" disabled>
+            ✂️ 立即切檔
+          </button>
+
+          <!-- 無麥克風友善備援功能 -->
+          <input type="file" id="audioFileInput" accept="audio/*,.webm,.wav,.mp3,.m4a" style="display:none;" onchange="handleAudioFileUpload(this.files)" />
+          <button class="btn" onclick="document.getElementById('audioFileInput').click()" title="無麥克風時，可直接選取本機現有音檔寫入 audio/inbox/">
+            📁 上傳音檔切檔
+          </button>
+          <button class="btn" onclick="promptManualTranscript()" title="無麥克風時，手動輸入發言追加至即時逐字稿">
+            📝 快速發言模擬
+          </button>
+        </div>
+
+        <!-- 跨時段發言者快速校正抽屜 -->
+        <div class="speaker-drawer">
+          <div class="speaker-drawer-title">
+            <span>發言者校正與 PM 改名鎖定 (點擊修改即時回寫):</span>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-soft" style="padding:1px 7px;font-size:10.5px;" onclick="promptAddSpeaker()">➕ 新增成員</button>
+              <small style="color:var(--text-muted);">同主題多場次共用聲紋庫</small>
+            </div>
+          </div>
+          <div id="speakerChipsContainer" class="speaker-chips"></div>
+        </div>
+      </section>
+
+      <!-- 右欄水平分隔線 -->
+      <div class="gutter-horizontal" id="rightGutter" title="拖曳調整操作區與逐字稿高度比例，雙擊恢復預設比例">
+        <div class="gutter-handle"></div>
+      </div>
+
+      <!-- 內容呈現區 (Content Zone) -->
+      <section id="contentZone" class="content-zone">
+        <nav class="tab-nav">
+          <button class="tab-btn active" onclick="switchContentTab('transcript', this)">
+            分段即時轉錄 (Live Transcript)
+          </button>
+          <button class="tab-btn" onclick="switchContentTab('summary', this)">
+            階段重點摘要 (Key Summaries)
+          </button>
+          <button class="tab-btn" onclick="switchContentTab('references', this)">
+            前次會議參照 (Carry-over References)
+          </button>
+        </nav>
+
+        <!-- 分頁 1: 分段即時轉錄 -->
+        <div id="tabTranscript" class="tab-content active custom-scroll" onscroll="handleTranscriptScroll(this)">
+          <div id="transcriptFeed" class="transcript-feed"></div>
+        </div>
+
+        <!-- 分頁 2: 階段重點摘要 -->
+        <div id="tabSummary" class="tab-content custom-scroll">
+          <div id="summaryFeed"></div>
+        </div>
+
+        <!-- 分頁 3: 前次會議參照 -->
+        <div id="tabReferences" class="tab-content custom-scroll">
+          <div id="referencesFeed"></div>
+        </div>
+
+        <!-- 防跳動更新浮動按鈕 -->
+        <div id="scrollAnchorTip" class="scroll-anchor-tip" onclick="scrollToTranscriptBottom()">
+          ↓ 有新分段更新 (點擊前往最新)
+        </div>
+      </section>
+
+    </div>
+
+  </main>
+
+  <!-- 專案與場次管理彈窗 -->
+  <div id="managementModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>⚙️ 專案主題與會議場次管理中心</h2>
+        <button class="modal-close" onclick="closeManagementModal()">&times;</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button id="modalTabSessionBtn" class="modal-tab-btn active" onclick="switchModalTab('session')">
+          ➕ 建立新會議場次
+        </button>
+        <button id="modalTabTopicBtn" class="modal-tab-btn" onclick="switchModalTab('topic')">
+          📁 建立新專案/主題
+        </button>
+        <button id="modalTabListBtn" class="modal-tab-btn" onclick="switchModalTab('list')">
+          📜 歷史場次總覽與封存管理
+        </button>
+      </div>
+
+      <!-- 分頁 A: 建立新會議場次 -->
+      <div id="modalTabSession" class="modal-body custom-scroll">
+        <div class="form-group">
+          <label>所屬專案/主題 (Topic):</label>
+          <select id="newSessionTopic" class="form-control"></select>
+        </div>
+
+        <div class="form-group">
+          <label>會議場次代號 (Session ID，英數底線):</label>
+          <input type="text" id="newSessionId" class="form-control" placeholder="例：2026-11-25_sprint-review" />
+        </div>
+
+        <div class="form-group">
+          <label>會議主題/名稱 (Title):</label>
+          <input type="text" id="newSessionTitle" class="form-control" placeholder="例：Sprint 48 成果評審與架構對齊會議" />
+        </div>
+
+        <div class="form-group">
+          <label>開會日期 (Date):</label>
+          <input type="date" id="newSessionDate" class="form-control" />
+        </div>
+
+        <div style="background:var(--bg-canvas);border:1px solid var(--border-hairline);padding:11px;border-radius:8px;margin-top:4px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--accent);font-weight:600;">
+            <input type="checkbox" id="newSessionCarryOver" checked style="accent-color:var(--accent);width:16px;height:16px;" />
+            <span>自動從同專案前次會議承接未結案的「待確認」項目 (Strict-by-Default Carry-Over)</span>
+          </label>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;padding-left:24px;">
+            系統將自動檢索同主題歷史場次中尚未拍板的待確認清單，以唯讀快照複製進新場次初始清單，防止追蹤中斷。
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+          <button class="btn btn-primary" onclick="submitCreateSession()">
+            🚀 建立新會議場次並立即切換
+          </button>
+        </div>
+      </div>
+
+      <!-- 分頁 B: 建立新專案/主題 -->
+      <div id="modalTabTopic" class="modal-body custom-scroll" style="display:none;">
+        <div class="form-group">
+          <label>專案英文代號 (Topic Slug，英數橫線):</label>
+          <input type="text" id="newTopicSlug" class="form-control" placeholder="例：security-architecture" />
+        </div>
+
+        <div class="form-group">
+          <label>專案/主題名稱 (Topic Name):</label>
+          <input type="text" id="newTopicName" class="form-control" placeholder="例：資安架構合規與身分驗證研討" />
+        </div>
+
+        <div class="form-group">
+          <label>專案描述 (Description):</label>
+          <textarea id="newTopicDesc" class="form-control" rows="3" placeholder="描述此主題的討論範疇與目標..."></textarea>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+          <button class="btn btn-primary" onclick="submitCreateTopic()">
+            📁 建立新專案主題
+          </button>
+        </div>
+      </div>
+
+      <!-- 分頁 C: 歷史場次總覽與封存管理 -->
+      <div id="modalTabList" class="modal-body custom-scroll" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;color:var(--text-secondary);">當前主題的所有歷史會議：</span>
+          <button class="btn btn-soft" style="padding:2px 8px;font-size:11px;" onclick="renderHistoryTable()">🔄 重新整理</button>
+        </div>
+
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th>開會日期</th>
+              <th>場次代號 / 名稱</th>
+              <th>狀態</th>
+              <th>待確認</th>
+              <th>已拍板</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="historyTableBody"></tbody>
+        </table>
+      </div>
+
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- 全域核心狀態、拖曳分隔系統與業務邏輯 -->
+  <script>
+    let currentWorkspaceIndex = null;
+    let currentSessionData = null;
+    let currentTopicSlug = "product-strategy";
+    let currentSessionId = "2026-11-24_kickoff";
+    let isUserScrolledUp = false;
+    let lastKnownVersion = 0;
+
+    let rootDirHandle = null;
+    let currentInboxHandle = null;
+
+    let mediaStream = null;
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isRecordingActive = false;
+    let recordingStartTime = 0;
+    let timerIntervalId = null;
+    let chunkIntervalSec = 60;
+    let chunkCounter = 0;
+    let autoChunkTimerId = null;
+
+    // =========================================================================
+    // 可拖曳分隔條系統 (Splitter Layout Engine)
+    // =========================================================================
+    const SPLITTER_STORAGE_KEY = "antigravity_splitter_layout";
+
+    function initSplitterSystem() {
+      const container = document.getElementById("dashboardMain");
+      const leftCol = document.getElementById("leftCol");
+      const mainVerticalGutter = document.getElementById("mainVerticalGutter");
+
+      const pendingSection = document.getElementById("pendingSection");
+      const leftGutter = document.getElementById("leftGutter");
+      const confirmedSection = document.getElementById("confirmedSection");
+
+      const controlZone = document.getElementById("controlZone");
+      const rightGutter = document.getElementById("rightGutter");
+      const contentZone = document.getElementById("contentZone");
+
+      // 1. 載入先前儲存的自訂比例
+      loadSavedSplitterLayout();
+
+      // 2. 中間垂直主分隔線拖曳 (左右寬度)
+      let isDraggingMain = false;
+      mainVerticalGutter.addEventListener("mousedown", (e) => {
+        isDraggingMain = true;
+        mainVerticalGutter.classList.add("is-dragging");
+        document.body.classList.add("is-resizing");
+        e.preventDefault();
+      });
+
+      // 3. 左欄水平分隔線拖曳 (待確認 vs 已確認)
+      let isDraggingLeft = false;
+      leftGutter.addEventListener("mousedown", (e) => {
+        isDraggingLeft = true;
+        leftGutter.classList.add("is-dragging");
+        document.body.classList.add("is-resizing-v");
+        e.preventDefault();
+      });
+
+      // 4. 右欄水平分隔線拖曳 (操作區 vs 內容區)
+      let isDraggingRight = false;
+      rightGutter.addEventListener("mousedown", (e) => {
+        isDraggingRight = true;
+        rightGutter.classList.add("is-dragging");
+        document.body.classList.add("is-resizing-v");
+        e.preventDefault();
+      });
+
+      // 全域滑鼠移動監聽
+      window.addEventListener("mousemove", (e) => {
+        // A. 左右寬度拖曳
+        if (isDraggingMain) {
+          const containerRect = container.getBoundingClientRect();
+          let newLeftWidth = e.clientX - containerRect.left;
+          const minLeft = 300;
+          const maxLeft = containerRect.width - 340;
+          if (newLeftWidth < minLeft) newLeftWidth = minLeft;
+          if (newLeftWidth > maxLeft) newLeftWidth = maxLeft;
+          const leftPercent = (newLeftWidth / containerRect.width) * 100;
+          leftCol.style.width = `${leftPercent}%`;
+        }
+
+        // B. 左欄上下高度拖曳
+        if (isDraggingLeft) {
+          const leftRect = leftCol.getBoundingClientRect();
+          let newPendingHeight = e.clientY - leftRect.top;
+          const minH = 120;
+          const maxH = leftRect.height - 120;
+          if (newPendingHeight < minH) newPendingHeight = minH;
+          if (newPendingHeight > maxH) newPendingHeight = maxH;
+          const topPercent = (newPendingHeight / leftRect.height) * 100;
+          pendingSection.style.flex = "none";
+          pendingSection.style.height = `${topPercent}%`;
+          confirmedSection.style.flex = "1";
+        }
+
+        // C. 右欄上下高度拖曳
+        if (isDraggingRight) {
+          const rightRect = document.getElementById("rightCol").getBoundingClientRect();
+          let newControlHeight = e.clientY - rightRect.top;
+          const minH = 140;
+          const maxH = rightRect.height - 140;
+          if (newControlHeight < minH) newControlHeight = minH;
+          if (newControlHeight > maxH) newControlHeight = maxH;
+          controlZone.style.height = `${newControlHeight}px`;
+        }
+      });
+
+      // 全域放開滑鼠
+      window.addEventListener("mouseup", () => {
+        if (isDraggingMain || isDraggingLeft || isDraggingRight) {
+          isDraggingMain = false;
+          isDraggingLeft = false;
+          isDraggingRight = false;
+          mainVerticalGutter.classList.remove("is-dragging");
+          leftGutter.classList.remove("is-dragging");
+          rightGutter.classList.remove("is-dragging");
+          document.body.classList.remove("is-resizing");
+          document.body.classList.remove("is-resizing-v");
+          saveSplitterLayout();
+        }
+      });
+
+      // 雙擊還原至黃金預設比例
+      mainVerticalGutter.addEventListener("dblclick", () => {
+        leftCol.style.width = "45%";
+        saveSplitterLayout();
+        showToast("📐 已重設左右兩欄寬度至黃金比例 (45%:55%)");
+      });
+
+      leftGutter.addEventListener("dblclick", () => {
+        pendingSection.style.flex = "6";
+        pendingSection.style.height = "";
+        confirmedSection.style.flex = "4";
+        saveSplitterLayout();
+        showToast("📐 已重設左欄追蹤區至預設比例 (60%:40%)");
+      });
+
+      rightGutter.addEventListener("dblclick", () => {
+        controlZone.style.height = "220px";
+        saveSplitterLayout();
+        showToast("📐 已重設右欄至預設高度比例");
+      });
+    }
+
+    function saveSplitterLayout() {
+      const leftCol = document.getElementById("leftCol");
+      const pendingSection = document.getElementById("pendingSection");
+      const controlZone = document.getElementById("controlZone");
+
+      const layout = {
+        leftColWidth: leftCol.style.width || "45%",
+        pendingHeight: pendingSection.style.height || "",
+        controlHeight: controlZone.style.height || "220px"
+      };
+      localStorage.setItem(SPLITTER_STORAGE_KEY, JSON.stringify(layout));
+    }
+
+    function loadSavedSplitterLayout() {
+      try {
+        const raw = localStorage.getItem(SPLITTER_STORAGE_KEY);
+        if (!raw) return;
+        const layout = JSON.parse(raw);
+        if (layout.leftColWidth) {
+          document.getElementById("leftCol").style.width = layout.leftColWidth;
+        }
+        if (layout.pendingHeight) {
+          const p = document.getElementById("pendingSection");
+          p.style.flex = "none";
+          p.style.height = layout.pendingHeight;
+          document.getElementById("confirmedSection").style.flex = "1";
+        }
+        if (layout.controlHeight) {
+          document.getElementById("controlZone").style.height = layout.controlHeight;
+        }
+      } catch (e) {
+        console.warn("載入自訂版面設定失敗:", e);
+      }
+    }
+
+    function resetSplitterLayout() {
+      localStorage.removeItem(SPLITTER_STORAGE_KEY);
+      const leftCol = document.getElementById("leftCol");
+      const pendingSection = document.getElementById("pendingSection");
+      const confirmedSection = document.getElementById("confirmedSection");
+      const controlZone = document.getElementById("controlZone");
+
+      leftCol.style.width = "45%";
+      pendingSection.style.flex = "6";
+      pendingSection.style.height = "";
+      confirmedSection.style.flex = "4";
+      controlZone.style.height = "220px";
+
+      showToast("📐 已全面還原所有區塊至官方預設黃金比例！");
+    }
+
+    // =========================================================================
+    // IndexedDB 工具：持久化儲存 DirectoryHandle
+    // =========================================================================
+    const DB_NAME = "AntigravityMeetingsDB";
+    const STORE_NAME = "handles";
+
+    function openIDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveDirectoryHandleToIDB(handle) {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(handle, "workspaceDir");
+        return new Promise(r => { tx.oncomplete = r; });
+      } catch(e) {
+        console.warn("無法儲存 handle 至 IndexedDB:", e);
+      }
+    }
+
+    async function loadDirectoryHandleFromIDB() {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const req = tx.objectStore(STORE_NAME).get("workspaceDir");
+        return new Promise((resolve) => {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        });
+      } catch(e) {
+        return null;
+      }
+    }
+
+    // 主動偵測與恢復目錄授權
+    async function detectAndPromptDirectoryAuthorization() {
+      if (!('showDirectoryPicker' in window)) {
+        document.getElementById("syncText").textContent = "此瀏覽器不支援目錄直寫 (採下載備援)";
+        return;
+      }
+
+      const savedHandle = await loadDirectoryHandleFromIDB();
+      if (savedHandle) {
+        try {
+          const perm = await savedHandle.queryPermission({ mode: "readwrite" });
+          if (perm === "granted") {
+            rootDirHandle = savedHandle;
+            await onDirectoryGranted();
+            showToast("📂 已自動偵測並恢復工作區目錄連結！");
+            return;
+          }
+        } catch(e) {
+          console.warn("檢測既有目錄權限失敗:", e);
+        }
+      }
+
+      // 2. 若尚未授權，延遲 300ms 主動彈出 Pop-up 提示彈窗
+      setTimeout(() => {
+        openAuthPromptModal();
+      }, 350);
+    }
+
+    function openAuthPromptModal() {
+      const modal = document.getElementById("authPromptModal");
+      if (modal) modal.classList.add("active");
+      const btnAuth = document.getElementById("btnAuthDir");
+      if (btnAuth && !rootDirHandle) {
+        btnAuth.className = "btn btn-pulse";
+      }
+    }
+
+    function closeAuthPromptModal() {
+      const modal = document.getElementById("authPromptModal");
+      if (modal) modal.classList.remove("active");
+    }
+
+    async function handleAuthModalConfirm() {
+      closeAuthPromptModal();
+      await requestWorkspaceDirectory();
+    }
+
+    async function onDirectoryGranted() {
+      await resolveCurrentSessionInboxHandle();
+      closeAuthPromptModal();
+
+      const btnAuth = document.getElementById("btnAuthDir");
+      btnAuth.className = "btn btn-granted";
+      btnAuth.innerHTML = "✅ 已連結工作區";
+      document.getElementById("syncText").textContent = `目錄直寫已啟用 (${rootDirHandle.name})`;
+      document.getElementById("syncDot").style.background = "var(--badge-confirmed-text)";
+    }
+
+    async function initDashboard() {
+      initSplitterSystem();
+      enumerateAudioInputs();
+      loadScriptDynamically("workspace_index.js", () => {
+        if (window.__WORKSPACE_INDEX) {
+          currentWorkspaceIndex = window.__WORKSPACE_INDEX;
+          renderTopicAndSessionSelectors();
+          loadCurrentSession();
+        } else {
+          showToast("⚠️ 未能載入 workspace_index.js，請確認本機目錄結構。");
+        }
+      });
+
+      detectAndPromptDirectoryAuthorization();
+
+      setInterval(() => {
+        if (!isArchivedSession()) {
+          loadCurrentSession(false);
+        }
+      }, 4000);
+    }
+
+    function isArchivedSession() {
+      return currentSessionData && currentSessionData.status === "archived";
+    }
+
+    async function enumerateAudioInputs() {
+      const micSelect = document.getElementById("micSelector");
+      micSelect.innerHTML = "";
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+          micSelect.innerHTML = "<option value=''>預設麥克風</option>";
+          return;
+        }
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const audioInputs = devices.filter(d => d.kind === "audioinput");
+        if (audioInputs.length === 0) {
+          micSelect.innerHTML = "<option value=''>無麥克風 (可用音檔上傳/發言)</option>";
+        } else {
+          audioInputs.forEach((d, idx) => {
+            const opt = document.createElement("option");
+            opt.value = d.deviceId;
+            opt.textContent = d.label || `麥克風 ${idx + 1}`;
+            micSelect.appendChild(opt);
+          });
+        }
+      } catch (e) {
+        micSelect.innerHTML = "<option value=''>無偵測到麥克風</option>";
+      }
+    }
+
+    async function requestWorkspaceDirectory() {
+      if (!('showDirectoryPicker' in window)) {
+        alert("目前瀏覽器不支援 File System Access API。音訊切檔將以自動下載方式儲存。建議使用 Google Chrome 或 Microsoft Edge！");
+        return false;
+      }
+      try {
+        rootDirHandle = await window.showDirectoryPicker({
+          id: "antigravity_workspace",
+          mode: "readwrite"
+        });
+
+        await saveDirectoryHandleToIDB(rootDirHandle);
+        await onDirectoryGranted();
+        showToast("📂 已成功獲得工作區目錄授權！音檔與會議資料將自動落盤。");
+        return true;
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          console.warn("目錄授權失敗:", err);
+          showToast("⚠️ 目錄授權未完成：" + err.message);
+        }
+        return false;
+      }
+    }
+
+    async function ensureDirectoryAuthorized() {
+      if (rootDirHandle) {
+        try {
+          const perm = await rootDirHandle.queryPermission({ mode: "readwrite" });
+          if (perm === "granted") return true;
+          const req = await rootDirHandle.requestPermission({ mode: "readwrite" });
+          if (req === "granted") return true;
+        } catch(e) {}
+      }
+
+      openAuthPromptModal();
+      return false;
+    }
+
+    async function resolveCurrentSessionInboxHandle() {
+      if (!rootDirHandle) return null;
+      try {
+        let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+        const topicsHandle = await base.getDirectoryHandle("topics", { create: true });
+        const topicHandle = await topicsHandle.getDirectoryHandle(currentTopicSlug, { create: true });
+        const sessionsHandle = await topicHandle.getDirectoryHandle("sessions", { create: true });
+        const sessionHandle = await sessionsHandle.getDirectoryHandle(currentSessionId, { create: true });
+        const audioHandle = await sessionHandle.getDirectoryHandle("audio", { create: true });
+        currentInboxHandle = await audioHandle.getDirectoryHandle("inbox", { create: true });
+        return currentInboxHandle;
+      } catch (err) {
+        console.warn("解析 inbox 目錄 handle 失敗:", err);
+        return null;
+      }
+    }
+
+    async function toggleRecording() {
+      const btn = document.getElementById("btnRecToggle");
+      const btnCut = document.getElementById("btnCutManual");
+      const recDot = document.getElementById("recDot");
+
+      if (!isRecordingActive) {
+        if (!rootDirHandle) {
+          await ensureDirectoryAuthorized();
+        }
+
+        try {
+          const deviceId = document.getElementById("micSelector").value;
+          const constraints = { audio: deviceId ? { deviceId: { exact: deviceId } } : true };
+          mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+          enumerateAudioInputs();
+
+          isRecordingActive = true;
+          recordingStartTime = Date.now();
+          chunkCounter = 0;
+
+          recDot.className = "rec-dot active";
+          btn.className = "btn btn-archive";
+          btn.innerHTML = "⏹️ 停止錄音";
+          btnCut.disabled = false;
+
+          timerIntervalId = setInterval(updateRecTimerUI, 1000);
+          showToast("🎙️ 麥克風已啟動，開始會議錄音！");
+          startNextChunkRecorder();
+        } catch (err) {
+          alert("無法存取麥克風設備（目前本機可能無麥克風）。\n\n您可以點擊「📁 上傳音檔切檔」或「📝 快速發言模擬」，無麥克風亦可完整操作！\n錯誤：" + err.message);
+        }
+      } else {
+        stopAllRecording();
+      }
+    }
+
+    function stopAllRecording() {
+      isRecordingActive = false;
+      clearTimeout(autoChunkTimerId);
+      clearInterval(timerIntervalId);
+
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      }
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(track => track.stop());
+        mediaStream = null;
+      }
+
+      document.getElementById("recDot").className = "rec-dot";
+      document.getElementById("btnRecToggle").className = "btn btn-primary";
+      document.getElementById("btnRecToggle").innerHTML = "▶️ 開始錄音";
+      document.getElementById("btnCutManual").disabled = true;
+      document.getElementById("recTimerText").textContent = "已停止 (Stopped)";
+      showToast("⏹️ 錄音已結束。");
+    }
+
+    function startNextChunkRecorder() {
+      if (!isRecordingActive || !mediaStream) return;
+
+      audioChunks = [];
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
+
+      try {
+        mediaRecorder = new MediaRecorder(mediaStream, mimeType ? { mimeType } : undefined);
+      } catch (e) {
+        mediaRecorder = new MediaRecorder(mediaStream);
+      }
+
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) audioChunks.push(event.data);
+      };
+
+      mediaRecorder.onstop = async () => {
+        if (audioChunks.length > 0) {
+          const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+          chunkCounter++;
+          await saveChunkToInbox(blob, chunkCounter);
+        }
+        if (isRecordingActive) startNextChunkRecorder();
+      };
+
+      mediaRecorder.start();
+      scheduleAutoChunk();
+    }
+
+    function scheduleAutoChunk() {
+      clearTimeout(autoChunkTimerId);
+      autoChunkTimerId = setTimeout(() => {
+        if (isRecordingActive && mediaRecorder && mediaRecorder.state === "recording") {
+          mediaRecorder.stop();
+        }
+      }, chunkIntervalSec * 1000);
+    }
+
+    function triggerManualChunk() {
+      if (isRecordingActive && mediaRecorder && mediaRecorder.state === "recording") {
+        clearTimeout(autoChunkTimerId);
+        mediaRecorder.stop();
+        showToast("✂️ 已手動觸發立即切檔！");
+      }
+    }
+
+    function updateChunkInterval(val) {
+      chunkIntervalSec = parseInt(val, 10) || 60;
+      showToast(`切檔間隔已更新為 ${chunkIntervalSec} 秒`);
+      if (isRecordingActive) scheduleAutoChunk();
+    }
+
+    function updateRecTimerUI() {
+      if (!isRecordingActive) return;
+      const elapsedMs = Date.now() - recordingStartTime;
+      const totalSec = Math.floor(elapsedMs / 1000);
+      const hrs = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+      const secs = String(totalSec % 60).padStart(2, '0');
+      document.getElementById("recTimerText").textContent = `Rec (${hrs}:${mins}:${secs})`;
+    }
+
+    async function saveChunkToInbox(blob, seqNumber) {
+      const fileName = `seg_${String(seqNumber).padStart(3, '0')}.webm`;
+      document.getElementById("chunkCountText").textContent = `已切檔: ${seqNumber} 段`;
+
+      if (!currentInboxHandle) await resolveCurrentSessionInboxHandle();
+
+      if (currentInboxHandle) {
+        try {
+          const fileHandle = await currentInboxHandle.getFileHandle(fileName, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          showToast(`📦 [分段 ${fileName}] 已自動寫入 audio/inbox/ 供 Agent 分析！`);
+          return;
+        } catch (err) {
+          console.warn("寫入檔案失敗，降級為自動下載:", err);
+        }
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`💾 [分段 ${fileName}] 已下載至本機 Downloads`);
+    }
+
+    async function handleAudioFileUpload(files) {
+      if (!files || files.length === 0) return;
+      if (!rootDirHandle) await ensureDirectoryAuthorized();
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        chunkCounter++;
+        await saveChunkToInbox(file, chunkCounter);
+      }
+      document.getElementById("audioFileInput").value = "";
+    }
+
+    async function promptManualTranscript() {
+      const speaker = prompt("請輸入發言者姓名（例如：林奕辰、周子晴、PM）：", (currentSessionData.speakers && currentSessionData.speakers[0]) ? currentSessionData.speakers[0].name : "PM");
+      if (!speaker) return;
+      const text = prompt(`請輸入 [${speaker}] 的發言內容：`, "");
+      if (!text || !text.trim()) return;
+
+      const now = new Date();
+      const timeStr = String(now.getHours()).padStart(2, '0') + ":" + String(now.getMinutes()).padStart(2, '0');
+
+      if (!currentSessionData.live_transcripts) currentSessionData.live_transcripts = [];
+      currentSessionData.live_transcripts.push({
+        time: timeStr,
+        speaker: speaker.trim(),
+        text: text.trim(),
+        tags: ["手動補充"]
+      });
+
+      renderTranscripts();
+      scrollToTranscriptBottom();
+      showToast(`📝 已追加 [${speaker}] 的即時發言！`);
+      await writeBackSessionState();
+    }
+
+    async function promptNewPendingItem() {
+      const title = prompt("請輸入待確認事項名稱：", "");
+      if (!title || !title.trim()) return;
+      const owner = prompt("負責人（若未確定請填 未定）：", "未定") || "未定";
+      const due = prompt("截止日（若未確定請填 未定，格式 YYYY-MM-DD）：", "未定") || "未定";
+
+      const reasons = [];
+      if (owner === "未定") reasons.push("MISSING_OWNER");
+      if (due === "未定") reasons.push("VAGUE_DEADLINE");
+      if (reasons.length === 0) reasons.push("AMBIGUOUS_SCOPE");
+
+      const promptText = `PM 確認：［${reasons.join("/")}］請確認『${title.trim()}』由誰負責並於何時完成？`;
+
+      if (!currentSessionData.pending_items) currentSessionData.pending_items = [];
+      currentSessionData.pending_items.unshift({
+        id: "PEND-" + Date.now(),
+        title: title.trim(),
+        owner: owner,
+        due: due,
+        issue_reasons: reasons,
+        is_carried_over: false,
+        source_session: currentSessionId,
+        source_time: new Date().toLocaleTimeString(),
+        prompt: promptText
+      });
+
+      currentSessionData.version = (currentSessionData.version || 1) + 1;
+      lastKnownVersion = currentSessionData.version;
+
+      renderPendingWorkshop();
+      showToast(`➕ 已新增待確認追蹤事項：「${title.trim()}」`);
+      await writeBackSessionState();
+    }
+
+    function loadScriptDynamically(src, callback) {
+      const id = "dynamic-loader-" + src.replace(/[^a-zA-Z0-9]/g, "_");
+      const oldScript = document.getElementById(id);
+      if (oldScript) oldScript.remove();
+
+      const script = document.createElement("script");
+      script.id = id;
+      script.src = src + "?t=" + Date.now();
+      script.onload = () => { if (callback) callback(); };
+      script.onerror = () => { console.warn("載入腳本失敗: " + src); };
+      document.body.appendChild(script);
+    }
+
+    function loadCurrentSession(isManualRefresh = false) {
+      const dataPath = `topics/${currentTopicSlug}/sessions/${currentSessionId}/dashboard_data.js`;
+      loadScriptDynamically(dataPath, () => {
+        if (window.__SESSION_DATA) {
+          currentSessionData = window.__SESSION_DATA;
+          if (currentSessionData.version !== lastKnownVersion) {
+            lastKnownVersion = currentSessionData.version;
+            renderAllViews();
+            if (isManualRefresh) {
+              showToast("✅ 已成功局部刷新最新資料 (v" + currentSessionData.version + ")");
+            }
+          }
+        }
+      });
+    }
+
+    function refreshDashboardData(isManual = false) {
+      lastKnownVersion = 0;
+      loadCurrentSession(isManual);
+    }
+
+    function renderTopicAndSessionSelectors() {
+      if (!currentWorkspaceIndex || !currentWorkspaceIndex.topics) return;
+      const topicSelect = document.getElementById("topicSelector");
+      topicSelect.innerHTML = "";
+      currentWorkspaceIndex.topics.forEach(t => {
+        const opt = document.createElement("option");
+        opt.value = t.topic_slug;
+        opt.textContent = t.topic_name;
+        opt.selected = (t.topic_slug === currentTopicSlug);
+        topicSelect.appendChild(opt);
+      });
+      renderSessionSelector();
+    }
+
+    function renderSessionSelector() {
+      const topic = currentWorkspaceIndex.topics.find(t => t.topic_slug === currentTopicSlug);
+      const sessionSelect = document.getElementById("sessionSelector");
+      sessionSelect.innerHTML = "";
+      if (!topic || !topic.sessions) return;
+
+      topic.sessions.forEach(s => {
+        const opt = document.createElement("option");
+        opt.value = s.session_id;
+        opt.textContent = `${s.date} - ${s.title}`;
+        opt.selected = (s.session_id === currentSessionId);
+        sessionSelect.appendChild(opt);
+      });
+    }
+
+    function switchTopic(newSlug) {
+      currentTopicSlug = newSlug;
+      const topic = currentWorkspaceIndex.topics.find(t => t.topic_slug === newSlug);
+      if (topic && topic.sessions.length > 0) {
+        currentSessionId = topic.sessions[0].session_id;
+      }
+      currentInboxHandle = null;
+      resolveCurrentSessionInboxHandle();
+      renderSessionSelector();
+      refreshDashboardData(true);
+    }
+
+    function switchSession(newSessionId) {
+      currentSessionId = newSessionId;
+      currentInboxHandle = null;
+      resolveCurrentSessionInboxHandle();
+      refreshDashboardData(true);
+    }
+
+    function renderAllViews() {
+      if (!currentSessionData) return;
+
+      const statusBadge = document.getElementById("sessionStatusBadge");
+      const btnArchive = document.getElementById("btnToggleArchive");
+      const isArchived = (currentSessionData.status === "archived");
+
+      if (isArchived) {
+        statusBadge.className = "status-badge badge-archived";
+        statusBadge.innerHTML = "🔒 已封存 (Archived)";
+        btnArchive.className = "btn";
+        btnArchive.innerHTML = "🔓 解除封存";
+        document.getElementById("controlZone").style.opacity = "0.55";
+        document.getElementById("btnRecToggle").disabled = true;
+      } else {
+        statusBadge.className = "status-badge badge-active";
+        statusBadge.innerHTML = "● 進行中 (Active)";
+        btnArchive.className = "btn btn-archive";
+        btnArchive.innerHTML = "🔒 封存場次";
+        document.getElementById("controlZone").style.opacity = "1";
+        document.getElementById("btnRecToggle").disabled = false;
+      }
+
+      const carryCount = (currentSessionData.pending_items || []).filter(i => i.is_carried_over).length;
+      document.getElementById("carryOverBadge").innerHTML = `承接提醒: ${carryCount} 待確認`;
+
+      renderPendingWorkshop();
+      renderConfirmedList();
+      renderSpeakerChips();
+      renderTranscripts();
+      renderSummaries();
+      renderReferences();
+    }
+
+    function renderPendingWorkshop() {
+      const container = document.getElementById("pendingListContainer");
+      if (!currentSessionData || !currentSessionData.pending_items) return;
+
+      const filter = document.getElementById("pendingFilter").value;
+      const keyword = (document.getElementById("pendingSearch").value || "").trim().toLowerCase();
+
+      let items = currentSessionData.pending_items.filter(item => {
+        if (filter === "carried_over" && !item.is_carried_over) return false;
+        if (filter === "new_this_session" && item.is_carried_over) return false;
+        if (filter === "missing_owner" && !(item.issue_reasons||[]).includes("MISSING_OWNER")) return false;
+        if (filter === "vague_deadline" && !(item.issue_reasons||[]).includes("VAGUE_DEADLINE")) return false;
+        if (keyword) {
+          const matchTitle = (item.title || "").toLowerCase().includes(keyword);
+          const matchPrompt = (item.prompt || "").toLowerCase().includes(keyword);
+          if (!matchTitle && !matchPrompt) return false;
+        }
+        return true;
+      });
+
+      document.getElementById("pendingCountBadge").textContent = `${items.length} 項待確認`;
+      container.innerHTML = "";
+
+      if (items.length === 0) {
+        container.innerHTML = `<div style="text-align:center;padding:28px;color:var(--text-muted);font-size:12.5px;">無符合篩選條件的待確認項目</div>`;
+        return;
+      }
+
+      items.forEach((item, idx) => {
+        const div = document.createElement("div");
+        div.className = "pending-item";
+
+        let tagsHtml = "";
+        const reasons = item.issue_reasons || [];
+        if (reasons.includes("MISSING_OWNER")) tagsHtml += `<span class="badge-tag tag-missing-owner">缺負責人</span> `;
+        if (reasons.includes("VAGUE_DEADLINE")) tagsHtml += `<span class="badge-tag tag-vague-deadline">缺截止日</span> `;
+        if (reasons.includes("AMBIGUOUS_SCOPE")) tagsHtml += `<span class="badge-tag tag-ambiguous">語意模糊</span> `;
+        if (item.is_carried_over) {
+          tagsHtml += `<span class="badge-tag" style="background:#EDEAE5;color:var(--text-secondary);">前次承接 (${item.source_session || "上場"})</span> `;
+        }
+
+        const isArchived = isArchivedSession();
+
+        div.innerHTML = `
+          <div class="pending-row-top">
+            <div class="pending-checkbox-wrap">
+              <input type="checkbox" class="item-checkbox" ${isArchived ? "disabled" : ""} onchange="confirmPendingItem('${item.id}')" title="PM 拍板確認並歸入已確認清單" />
+              <span class="item-seq">${idx + 1}.</span>
+              <div style="flex:1;">
+                <div style="margin-bottom:4px;">${tagsHtml}</div>
+                <div class="item-title">${escapeHtml(item.title)}</div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;font-family:var(--font-mono);">
+                  負責人: <b style="color:var(--text-primary);">${escapeHtml(item.owner || "未定")}</b> |
+                  截止日: <b style="color:var(--text-primary);">${escapeHtml(item.due || "未定")}</b>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="prompt-box">
+            <span class="prompt-text">${escapeHtml(item.prompt)}</span>
+            <button class="btn-copy" onclick="copyPrompt('${escapeJs(item.prompt)}')">📋 複製問句</button>
+          </div>
+        `;
+        container.appendChild(div);
+      });
+    }
+
+    function renderConfirmedList() {
+      const container = document.getElementById("confirmedListContainer");
+      if (!currentSessionData || !currentSessionData.confirmed_items) return;
+
+      const keyword = (document.getElementById("confirmedSearch").value || "").trim().toLowerCase();
+      let items = currentSessionData.confirmed_items.filter(item => {
+        if (!keyword) return true;
+        return (item.title || "").toLowerCase().includes(keyword) || (item.owner && item.owner.toLowerCase().includes(keyword));
+      });
+
+      document.getElementById("confirmedCountBadge").textContent = `${items.length} 項已拍板`;
+      container.innerHTML = "";
+
+      if (items.length === 0) {
+        container.innerHTML = `<div style="text-align:center;padding:18px;color:var(--text-muted);font-size:12px;">尚無已拍板確認項目</div>`;
+        return;
+      }
+
+      items.forEach((item, idx) => {
+        const div = document.createElement("div");
+        div.className = "confirmed-item";
+        div.innerHTML = `
+          <div class="confirmed-info">
+            <div class="confirmed-title"><b>${idx + 1}.</b> ${escapeHtml(item.title)}</div>
+            <div class="confirmed-meta">
+              <span>負責人: <b style="color:var(--badge-confirmed-text);">${escapeHtml(item.owner || "全體")}</b></span>
+              <span>截止日: <b style="color:var(--text-primary);">${escapeHtml(item.due || "本場次拍板")}</b></span>
+              <span>時間: ${escapeHtml(item.source_time || "--")}</span>
+            </div>
+          </div>
+          <span style="color:var(--badge-confirmed-text);font-size:15px;font-weight:bold;">✓</span>
+        `;
+        container.appendChild(div);
+      });
+    }
+
+    async function confirmPendingItem(itemId) {
+      const idx = currentSessionData.pending_items.findIndex(i => i.id === itemId);
+      if (idx === -1) return;
+
+      const item = currentSessionData.pending_items[idx];
+      currentSessionData.pending_items.splice(idx, 1);
+
+      currentSessionData.confirmed_items.unshift({
+        id: "CONF-" + Date.now(),
+        title: item.title,
+        owner: (item.owner && item.owner !== "未定") ? item.owner : "PM 拍板",
+        due: (item.due && item.due !== "未定") ? item.due : "本週驗收",
+        source_segment_id: item.source_segment_id,
+        source_time: item.source_time,
+        confirmed_at: new Date().toISOString()
+      });
+
+      currentSessionData.version = (currentSessionData.version || 1) + 1;
+      lastKnownVersion = currentSessionData.version;
+
+      renderPendingWorkshop();
+      renderConfirmedList();
+      showToast(`已確認：「${item.title.substring(0, 16)}...」`);
+
+      await writeBackSessionState();
+    }
+
+    function renderSpeakerChips() {
+      const container = document.getElementById("speakerChipsContainer");
+      if (!currentSessionData || !currentSessionData.speakers) return;
+
+      container.innerHTML = "";
+      currentSessionData.speakers.forEach(spk => {
+        const chip = document.createElement("div");
+        chip.className = "speaker-chip" + (spk.locked ? " locked" : "");
+        chip.title = spk.locked ? "已由 PM 人工改名鎖定 (嚴禁自動覆蓋)" : "點擊可進行 PM 改名鎖定";
+        chip.innerHTML = `
+          <span>${spk.locked ? "🔒" : "👤"}</span>
+          <span>${escapeHtml(spk.name)} (${escapeHtml(spk.role || "未指定")})</span>
+        `;
+        chip.onclick = () => renameSpeakerPrompt(spk);
+        container.appendChild(chip);
+      });
+    }
+
+    async function promptAddSpeaker() {
+      const name = prompt("請輸入新成員姓名：", "");
+      if (!name || !name.trim()) return;
+      const role = prompt(`請輸入 [${name.trim()}] 的角色職稱：`, "成員") || "成員";
+
+      const newSpk = {
+        id: "SPK_" + Date.now(),
+        name: name.trim(),
+        role: role.trim(),
+        locked: true
+      };
+
+      if (!currentSessionData.speakers) currentSessionData.speakers = [];
+      currentSessionData.speakers.push(newSpk);
+      renderSpeakerChips();
+      showToast(`👤 已新增成員 [${newSpk.name}]！`);
+      await writeBackSpeakerDirectory(newSpk);
+      await writeBackSessionState();
+    }
+
+    async function renameSpeakerPrompt(spk) {
+      if (isArchivedSession()) {
+        showToast("場次已封存，發言者庫唯讀鎖定。");
+        return;
+      }
+      const newName = prompt(`為講者 [${spk.name}] 重新指派名稱並鎖定：`, spk.name);
+      if (newName && newName.trim() !== "" && newName !== spk.name) {
+        spk.name = newName.trim();
+        spk.locked = true;
+        renderSpeakerChips();
+        showToast(`已將講者校正為「${spk.name}」並鎖定！`);
+        await writeBackSessionState();
+        await writeBackSpeakerDirectory(spk);
+      }
+    }
+
+    async function writeBackSessionState() {
+      if (rootDirHandle) {
+        try {
+          let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+          const topicsH = await base.getDirectoryHandle("topics", { create: true });
+          const topicH = await topicsH.getDirectoryHandle(currentTopicSlug, { create: true });
+          const sessionsH = await topicH.getDirectoryHandle("sessions", { create: true });
+          const sessionH = await sessionsH.getDirectoryHandle(currentSessionId, { create: true });
+
+          const stateFileH = await sessionH.getFileHandle("session_state.json", { create: true });
+          const writable = await stateFileH.createWritable();
+
+          const stateData = {
+            session_id: currentSessionId,
+            topic_slug: currentTopicSlug,
+            title: currentSessionData.title,
+            status: currentSessionData.status,
+            version: currentSessionData.version,
+            pending_items: currentSessionData.pending_items,
+            confirmed_items: currentSessionData.confirmed_items,
+            pm_locked_speakers: (currentSessionData.speakers || []).reduce((acc, s) => {
+              if (s.locked) acc[s.id] = s.name;
+              return acc;
+            }, {})
+          };
+
+          await writable.write(JSON.stringify(stateData, null, 2));
+          await writable.close();
+          showToast("💾 狀態已直接回寫本地 session_state.json！");
+          return;
+        } catch (e) {
+          console.warn("直接回寫 session_state 失敗:", e);
+        }
+      }
+
+      localStorage.setItem(`pm_patch_${currentSessionId}`, JSON.stringify({
+        session_id: currentSessionId,
+        pending_items: currentSessionData.pending_items,
+        confirmed_items: currentSessionData.confirmed_items,
+        updated_at: new Date().toISOString()
+      }));
+    }
+
+    async function writeBackSpeakerDirectory(updatedSpk) {
+      if (!rootDirHandle) return;
+      try {
+        let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+        const topicsH = await base.getDirectoryHandle("topics", { create: true });
+        const topicH = await topicsH.getDirectoryHandle(currentTopicSlug, { create: true });
+        const speakerFileH = await topicH.getFileHandle("speakers_directory.json", { create: true });
+
+        let spkData = { topic_slug: currentTopicSlug, speakers: [] };
+        try {
+          const file = await speakerFileH.getFile();
+          const text = await file.text();
+          if (text) spkData = JSON.parse(text);
+        } catch(e) {}
+        if (!spkData.speakers) spkData.speakers = [];
+
+        const target = spkData.speakers.find(s => s.id === updatedSpk.id);
+        if (target) {
+          target.name = updatedSpk.name;
+          target.locked = true;
+        } else {
+          spkData.speakers.push(updatedSpk);
+        }
+
+        const writable = await speakerFileH.createWritable();
+        await writable.write(JSON.stringify(spkData, null, 2));
+        await writable.close();
+        showToast(`👥 主題角色庫 (${updatedSpk.name}) 已同步更新！`);
+      } catch (e) {
+        console.warn("回寫角色庫失敗:", e);
+      }
+    }
+
+    async function writeBackWorkspaceIndex() {
+      if (!currentWorkspaceIndex) return;
+      currentWorkspaceIndex.last_updated = new Date().toISOString();
+
+      if (rootDirHandle) {
+        try {
+          let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+          const indexFileH = await base.getFileHandle("workspace_index.js", { create: true });
+          const writable = await indexFileH.createWritable();
+          const jsContent = "/** 全域導航索引 (自動儲存) */\nwindow.__WORKSPACE_INDEX = " + JSON.stringify(currentWorkspaceIndex, null, 2) + ";\n";
+          await writable.write(jsContent);
+          await writable.close();
+          showToast("📑 全域 workspace_index.js 已同步儲存！");
+        } catch (e) {
+          console.warn("回寫 workspace_index 失敗:", e);
+        }
+      }
+    }
+
+    function renderTranscripts() {
+      const feed = document.getElementById("transcriptFeed");
+      if (!currentSessionData || !currentSessionData.live_transcripts) return;
+
+      feed.innerHTML = "";
+      currentSessionData.live_transcripts.forEach(t => {
+        const item = document.createElement("div");
+        item.className = "transcript-item";
+        let tagHtml = "";
+        if (t.tags && t.tags.length > 0) {
+          tagHtml = `<span class="transcript-tag">(${t.tags.join(", ")})</span>`;
+        }
+        item.innerHTML = `
+          <div class="transcript-time">${escapeHtml(t.time)}</div>
+          <div class="transcript-speaker">[${escapeHtml(t.speaker)}]</div>
+          <div class="transcript-body">${escapeHtml(t.text)} ${tagHtml}</div>
+        `;
+        feed.appendChild(item);
+      });
+
+      if (!isUserScrolledUp) scrollToTranscriptBottom();
+    }
+
+    function renderSummaries() {
+      const feed = document.getElementById("summaryFeed");
+      if (!currentSessionData || !currentSessionData.key_summaries) return;
+
+      feed.innerHTML = "";
+      currentSessionData.key_summaries.forEach(s => {
+        const div = document.createElement("div");
+        div.className = "summary-stage";
+        let bulletsHtml = (s.bullets||[]).map(b => `<li>${escapeHtml(b)}</li>`).join("");
+        div.innerHTML = `
+          <div class="summary-stage-title">📌 ${escapeHtml(s.stage)} <span style="font-size:11px;color:var(--text-muted);font-weight:normal;">(${escapeHtml(s.time)})</span></div>
+          <ul class="summary-bullets">${bulletsHtml}</ul>
+        `;
+        feed.appendChild(div);
+      });
+    }
+
+    function renderReferences() {
+      const feed = document.getElementById("referencesFeed");
+      if (!currentSessionData || !currentSessionData.carried_over_references) return;
+
+      feed.innerHTML = "";
+      currentSessionData.carried_over_references.forEach(r => {
+        const div = document.createElement("div");
+        div.className = "summary-stage";
+        let itemsHtml = (r.unresolved_items||[]).map(i => `<li><b>${escapeHtml(i.title)}</b> - <span style="color:var(--accent);">${escapeHtml(i.status)}</span></li>`).join("");
+        div.innerHTML = `
+          <div class="summary-stage-title">🔗 來源場次：${escapeHtml(r.source_session)}</div>
+          <p style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">${escapeHtml(r.memo)}</p>
+          <ul class="summary-bullets">${itemsHtml}</ul>
+        `;
+        feed.appendChild(div);
+      });
+    }
+
+    function switchContentTab(tabName, btn) {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
+
+      btn.classList.add("active");
+      if (tabName === "transcript") document.getElementById("tabTranscript").classList.add("active");
+      if (tabName === "summary") document.getElementById("tabSummary").classList.add("active");
+      if (tabName === "references") document.getElementById("tabReferences").classList.add("active");
+    }
+
+    function handleTranscriptScroll(container) {
+      const threshold = 50;
+      const atBottom = (container.scrollHeight - container.scrollTop - container.clientHeight) < threshold;
+      isUserScrolledUp = !atBottom;
+      const tip = document.getElementById("scrollAnchorTip");
+      tip.style.display = isUserScrolledUp ? "flex" : "none";
+    }
+
+    function scrollToTranscriptBottom() {
+      const container = document.getElementById("tabTranscript");
+      container.scrollTop = container.scrollHeight;
+      document.getElementById("scrollAnchorTip").style.display = "none";
+      isUserScrolledUp = false;
+    }
+
+    function copyPrompt(text) {
+      navigator.clipboard.writeText(text).then(() => {
+        showToast("📋 已複製催促問句至剪貼簿！");
+      }).catch(() => {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("📋 已複製催促問句至剪貼簿！");
+      });
+    }
+
+    async function toggleArchiveSession() {
+      if (!currentSessionData) return;
+      if (currentSessionData.status === "active") {
+        if (!confirm("確定要原地封存當前場次嗎？\n封存後錄音停止，發言者與狀態進入唯讀模式，保留檢索與複製功能。")) return;
+        currentSessionData.status = "archived";
+        if (isRecordingActive) stopAllRecording();
+        showToast("🔒 場次已封存！");
+      } else {
+        if (!confirm("確定要解除封存並重新開放編輯嗎？")) return;
+        currentSessionData.status = "active";
+        showToast("🔓 場次已解除封存！");
+      }
+
+      const topic = currentWorkspaceIndex.topics.find(t => t.topic_slug === currentTopicSlug);
+      if (topic) {
+        const s = topic.sessions.find(x => x.session_id === currentSessionId);
+        if (s) s.status = currentSessionData.status;
+        await writeBackWorkspaceIndex();
+      }
+
+      renderAllViews();
+      await writeBackSessionState();
+    }
+
+    function exportSummaryMarkdown() {
+      if (!currentSessionData) return;
+      let md = `# 會議紀要：${currentSessionData.title}\n\n`;
+      md += `* **會議主題**：${currentSessionData.topic_name || currentTopicSlug}\n`;
+      md += `* **場次代號**：${currentSessionData.session_id}\n`;
+      md += `* **產出時間**：${new Date().toLocaleString()}\n\n`;
+
+      md += `## 一、 已拍板確認事項 (${(currentSessionData.confirmed_items||[]).length})\n`;
+      (currentSessionData.confirmed_items||[]).forEach((c, idx) => {
+        md += `${idx + 1}. **${c.title}** (負責人: ${c.owner} | 期限: ${c.due})\n`;
+      });
+
+      md += `\n## 二、 嚴格待確認與催促追蹤 (${(currentSessionData.pending_items||[]).length})\n`;
+      (currentSessionData.pending_items||[]).forEach((p, idx) => {
+        md += `${idx + 1}. **${p.title}**\n   - 缺失原因：${(p.issue_reasons||[]).join(", ")}\n   - 催促問句：${p.prompt}\n`;
+      });
+
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `會議紀要_${currentSessionData.session_id}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("📄 會議紀要 Markdown 匯出成功！");
+    }
+
+    function openManagementModal(defaultTab = 'session') {
+      const modal = document.getElementById("managementModal");
+      modal.classList.add("active");
+
+      const sel = document.getElementById("newSessionTopic");
+      sel.innerHTML = "";
+      (currentWorkspaceIndex.topics || []).forEach(t => {
+        const opt = document.createElement("option");
+        opt.value = t.topic_slug;
+        opt.textContent = `${t.topic_name} (${t.topic_slug})`;
+        opt.selected = (t.topic_slug === currentTopicSlug);
+        sel.appendChild(opt);
+      });
+
+      const today = new Date().toISOString().split('T')[0];
+      document.getElementById("newSessionDate").value = today;
+      document.getElementById("newSessionId").value = `${today}_meeting_${Math.floor(Math.random() * 899 + 100)}`;
+      document.getElementById("newSessionTitle").value = "";
+
+      switchModalTab(defaultTab);
+    }
+
+    function closeManagementModal() {
+      document.getElementById("managementModal").classList.remove("active");
+    }
+
+    function switchModalTab(tab) {
+      document.getElementById("modalTabSessionBtn").className = "modal-tab-btn" + (tab === 'session' ? " active" : "");
+      document.getElementById("modalTabTopicBtn").className = "modal-tab-btn" + (tab === 'topic' ? " active" : "");
+      document.getElementById("modalTabListBtn").className = "modal-tab-btn" + (tab === 'list' ? " active" : "");
+
+      document.getElementById("modalTabSession").style.display = (tab === 'session' ? "flex" : "none");
+      document.getElementById("modalTabTopic").style.display = (tab === 'topic' ? "flex" : "none");
+      document.getElementById("modalTabList").style.display = (tab === 'list' ? "flex" : "none");
+
+      if (tab === 'list') renderHistoryTable();
+    }
+
+    async function submitCreateSession() {
+      if (!rootDirHandle) {
+        await ensureDirectoryAuthorized();
+      }
+
+      const topicSlug = document.getElementById("newSessionTopic").value;
+      const sessionId = document.getElementById("newSessionId").value.trim();
+      const title = document.getElementById("newSessionTitle").value.trim() || `${sessionId} 會議`;
+      const date = document.getElementById("newSessionDate").value;
+      const doCarryOver = document.getElementById("newSessionCarryOver").checked;
+
+      if (!sessionId) {
+        alert("請輸入場次代號！");
+        return;
+      }
+
+      const topic = currentWorkspaceIndex.topics.find(t => t.topic_slug === topicSlug);
+      if (!topic) {
+        alert("找不到所選專案主題！");
+        return;
+      }
+
+      if (topic.sessions.some(s => s.session_id === sessionId)) {
+        alert("此專案主題下已有相同代號的場次，請更換代號！");
+        return;
+      }
+
+      let carriedItems = [];
+      if (doCarryOver && currentSessionData && currentSessionData.pending_items) {
+        carriedItems = currentSessionData.pending_items.map(p => ({
+          ...p,
+          id: "CARRY_" + p.id,
+          source_session: currentSessionId,
+          is_carried_over: true
+        }));
+      }
+
+      const newSessionMeta = {
+        session_id: sessionId,
+        title: title,
+        date: date,
+        status: "active",
+        unresolved_count: carriedItems.length,
+        confirmed_count: 0,
+        carried_over_count: carriedItems.length,
+        data_path: `topics/${topicSlug}/sessions/${sessionId}/dashboard_data.js`
+      };
+
+      topic.sessions.unshift(newSessionMeta);
+
+      if (rootDirHandle) {
+        try {
+          let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+          const topicsH = await base.getDirectoryHandle("topics", { create: true });
+          const topicH = await topicsH.getDirectoryHandle(topicSlug, { create: true });
+          const sessionsH = await topicH.getDirectoryHandle("sessions", { create: true });
+          const sessionH = await sessionsH.getDirectoryHandle(sessionId, { create: true });
+
+          const audioH = await sessionH.getDirectoryHandle("audio", { create: true });
+          await audioH.getDirectoryHandle("inbox", { create: true });
+          await audioH.getDirectoryHandle("processed", { create: true });
+          await sessionH.getDirectoryHandle("segments", { create: true });
+          await sessionH.getDirectoryHandle("_conflicts", { create: true });
+
+          const stateData = {
+            session_id: sessionId,
+            topic_slug: topicSlug,
+            title: title,
+            status: "active",
+            created_at: new Date().toISOString(),
+            archived_at: null,
+            version: 1,
+            pm_locked_speakers: {},
+            processed_files: [],
+            pending_items: carriedItems,
+            confirmed_items: []
+          };
+          const stateFileH = await sessionH.getFileHandle("session_state.json", { create: true });
+          const stW = await stateFileH.createWritable();
+          await stW.write(JSON.stringify(stateData, null, 2));
+          await stW.close();
+
+          const initialDashData = {
+            version: 1,
+            session_id: sessionId,
+            topic_slug: topicSlug,
+            topic_name: topic.topic_name,
+            title: title,
+            status: "active",
+            updated_at: new Date().toISOString(),
+            speakers: (currentSessionData && currentSessionData.speakers) ? currentSessionData.speakers : [],
+            pending_items: carriedItems,
+            confirmed_items: [],
+            live_transcripts: [{
+              time: new Date().toLocaleTimeString().substring(0, 5),
+              speaker: "系統",
+              text: "新場次建立完成，等待錄音或音檔上傳分析中...",
+              tags: ["就緒"]
+            }],
+            key_summaries: [{
+              stage: "會議啟動",
+              time: date,
+              bullets: ["新會議場次建立完成", `自動承接前次未結案項目: ${carriedItems.length} 項`]
+            }],
+            carried_over_references: carriedItems.length > 0 ? [{
+              source_session: currentSessionId,
+              unresolved_items: carriedItems.map(c => ({ id: c.id, title: c.title, status: "前次未結案" })),
+              memo: "從前次場次自動承接之工作台待確認事項。"
+            }] : []
+          };
+          const dashH = await sessionH.getFileHandle("dashboard_data.js", { create: true });
+          const dW = await dashH.createWritable();
+          await dW.write("window.__SESSION_DATA = " + JSON.stringify(initialDashData, null, 2) + ";\n");
+          await dW.close();
+        } catch (e) {
+          console.warn("寫入新場次資料夾失敗:", e);
+        }
+      }
+
+      await writeBackWorkspaceIndex();
+
+      currentTopicSlug = topicSlug;
+      currentSessionId = sessionId;
+
+      closeManagementModal();
+      renderTopicAndSessionSelectors();
+      refreshDashboardData(true);
+      showToast(`🎉 成功建立新場次 [${title}] 並已切換！`);
+    }
+
+    async function submitCreateTopic() {
+      if (!rootDirHandle) {
+        await ensureDirectoryAuthorized();
+      }
+
+      const slug = document.getElementById("newTopicSlug").value.trim().toLowerCase();
+      const name = document.getElementById("newTopicName").value.trim();
+      const desc = document.getElementById("newTopicDesc").value.trim();
+
+      if (!slug || !name) {
+        alert("請輸入主題英文代號與名稱！");
+        return;
+      }
+
+      if (currentWorkspaceIndex.topics.some(t => t.topic_slug === slug)) {
+        alert("已有相同代號的主題，請更換代號！");
+        return;
+      }
+
+      const today = new Date().toISOString().split('T')[0];
+      const initialSessionId = `${today}_kickoff`;
+
+      const newTopic = {
+        topic_slug: slug,
+        topic_name: name,
+        description: desc,
+        sessions: [
+          {
+            session_id: initialSessionId,
+            title: `${name} 啟動會議`,
+            date: today,
+            status: "active",
+            unresolved_count: 0,
+            confirmed_count: 0,
+            carried_over_count: 0,
+            data_path: `topics/${slug}/sessions/${initialSessionId}/dashboard_data.js`
+          }
+        ]
+      };
+
+      currentWorkspaceIndex.topics.push(newTopic);
+
+      if (rootDirHandle) {
+        try {
+          let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+          const topicsH = await base.getDirectoryHandle("topics", { create: true });
+          const topicH = await topicsH.getDirectoryHandle(slug, { create: true });
+
+          const spkH = await topicH.getFileHandle("speakers_directory.json", { create: true });
+          const spkW = await spkH.createWritable();
+          await spkW.write(JSON.stringify({
+            topic_slug: slug,
+            version: "1.0.0",
+            updated_at: new Date().toISOString(),
+            speakers: [{ id: "SPK_01", name: "主持人", role: "PM", locked: false }]
+          }, null, 2));
+          await spkW.close();
+
+          const sessionsH = await topicH.getDirectoryHandle("sessions", { create: true });
+          const sessionH = await sessionsH.getDirectoryHandle(initialSessionId, { create: true });
+          const audioH = await sessionH.getDirectoryHandle("audio", { create: true });
+          await audioH.getDirectoryHandle("inbox", { create: true });
+          await audioH.getDirectoryHandle("processed", { create: true });
+          await sessionH.getDirectoryHandle("segments", { create: true });
+          await sessionH.getDirectoryHandle("_conflicts", { create: true });
+
+          const stateH = await sessionH.getFileHandle("session_state.json", { create: true });
+          const sW = await stateH.createWritable();
+          await sW.write(JSON.stringify({
+            session_id: initialSessionId,
+            topic_slug: slug,
+            title: `${name} 啟動會議`,
+            status: "active",
+            created_at: new Date().toISOString(),
+            pending_items: [],
+            confirmed_items: []
+          }, null, 2));
+          await sW.close();
+
+          const dashH = await sessionH.getFileHandle("dashboard_data.js", { create: true });
+          const dW = await dashH.createWritable();
+          await dW.write("window.__SESSION_DATA = " + JSON.stringify({
+            version: 1,
+            session_id: initialSessionId,
+            topic_slug: slug,
+            topic_name: name,
+            title: `${name} 啟動會議`,
+            status: "active",
+            speakers: [{ id: "SPK_01", name: "主持人", role: "PM", locked: false }],
+            pending_items: [],
+            confirmed_items: [],
+            live_transcripts: [{ time: "09:00", speaker: "系統", text: "新專案主題與場次建立完成。" }],
+            key_summaries: [{ stage: "主題啟動", time: today, bullets: ["專案主題建立"] }]
+          }, null, 2) + ";\n");
+          await dW.close();
+        } catch (e) {
+          console.warn("寫入新主題資料夾失敗:", e);
+        }
+      }
+
+      await writeBackWorkspaceIndex();
+
+      currentTopicSlug = slug;
+      currentSessionId = initialSessionId;
+
+      closeManagementModal();
+      renderTopicAndSessionSelectors();
+      refreshDashboardData(true);
+      showToast(`📁 成功建立新專案主題 [${name}]！`);
+    }
+
+    function renderHistoryTable() {
+      const tbody = document.getElementById("historyTableBody");
+      tbody.innerHTML = "";
+      const topic = currentWorkspaceIndex.topics.find(t => t.topic_slug === currentTopicSlug);
+      if (!topic || !topic.sessions) return;
+
+      topic.sessions.forEach(s => {
+        const tr = document.createElement("tr");
+        const isCurrent = (s.session_id === currentSessionId);
+        tr.innerHTML = `
+          <td>${escapeHtml(s.date)}</td>
+          <td>
+            <b>${escapeHtml(s.title)}</b>
+            <div style="font-size:10.5px;color:var(--text-muted);font-family:var(--font-mono);">${escapeHtml(s.session_id)} ${isCurrent ? "<span style='color:var(--accent);'>[當前開啟]</span>" : ""}</div>
+          </td>
+          <td>
+            <span class="status-badge ${s.status === 'archived' ? 'badge-archived' : 'badge-active'}">
+              ${s.status === 'archived' ? '🔒 已封存' : '● 進行中'}
+            </span>
+          </td>
+          <td style="color:var(--accent);font-weight:600;">${s.unresolved_count || 0}</td>
+          <td style="color:var(--badge-confirmed-text);font-weight:600;">${s.confirmed_count || 0}</td>
+          <td>
+            <button class="btn btn-soft" style="padding:2px 8px;font-size:11px;" onclick="selectSessionFromModal('${s.session_id}')">
+              切換前往
+            </button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function selectSessionFromModal(sessId) {
+      switchSession(sessId);
+      closeManagementModal();
+      showToast(`已切換至場次 [${sessId}]`);
+    }
+
+    function showToast(msg) {
+      const container = document.getElementById("toastContainer");
+      const toast = document.createElement("div");
+      toast.className = "toast";
+      toast.textContent = msg;
+      container.appendChild(toast);
+      setTimeout(() => { toast.remove(); }, 3500);
+    }
+
+    function escapeHtml(str) {
+      if (!str) return "";
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function escapeJs(str) {
+      if (!str) return "";
+      return String(str).replace(/'/g, "\\'").replace(/"/g, '\\"');
+    }
+
+    window.addEventListener("DOMContentLoaded", initDashboard);
+  </script>
+</body>
+</html>

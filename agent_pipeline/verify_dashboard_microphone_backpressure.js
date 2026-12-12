@@ -1,0 +1,353 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const Stream = require("../Antigravity_Meetings/local_stt_stream.js");
+const Capture = require("../Antigravity_Meetings/local_stt_microphone_capture.js");
+
+const html = fs.readFileSync(path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html"), "utf8").replace(/\r\n/g, "\n");
+const scriptMatches = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(match => !/\bsrc\s*=/.test(match[1]) && match[2].trim());
+assert.equal(scriptMatches.length, 1, "expected one inline Dashboard application script");
+new (require("node:vm").Script)(scriptMatches[0][2], { filename: "dashboard-inline.js" });
+const source = scriptMatches[0][2];
+const enableStart = source.indexOf("    async function enableLocalStt() {");
+const disableStart = source.indexOf("\n    function disableLocalStt()", enableStart);
+assert.ok(enableStart >= 0 && disableStart > enableStart, "STT enable and disable handlers resolve");
+const enableHandler = source.slice(enableStart, disableStart);
+assert.match(enableHandler, /localSttStreamingMode\s*=\s*!rootDirHandle/, "unlinked workspaces select temporary OPFS streaming mode");
+assert.doesNotMatch(enableHandler, /ensureDirectoryAuthorized\s*\(/, "temporary streaming initialization does not request directory authorization");
+assert.match(enableHandler, /if\s*\(!localSttStreamingMode\)\s*await loadLocalSttState\(\)/, "temporary streaming skips the workspace queue loader");
+assert.match(enableHandler, /type:\s*"init",\s*streaming:\s*localSttStreamingMode/, "the worker receives the streaming-only initialization mode");
+assert.match(source, /localSttPumpActive\s*\|\|\s*localSttStreamingMode/, "legacy persisted inbox polling is disabled in temporary streaming mode");
+assert.match(html, /id="btnRecToggle"[^>]*onclick="toggleRecording\(\)"/, "the existing recording control remains the single user entry point");
+assert.match(html, /id="btnStartStreamingMicrophone"[^>]*hidden/, "the duplicate temporary recording control is hidden after route integration");
+const toggleStart = source.indexOf("    async function toggleRecording(");
+const toggleEnd = source.indexOf("\n    function stopAllRecording()", toggleStart);
+assert.ok(toggleStart >= 0 && toggleEnd > toggleStart);
+const toggleSource = source.slice(toggleStart, toggleEnd);
+assert.match(toggleSource, /if\s*\(!rootDirHandle\)[\s\S]*?startStreamingMicrophone\(startupGeneration\)/, "no configured directory routes the main control to OPFS capture with its cancellation token");
+assert.match(toggleSource, /queryPermission\(\{\s*mode:\s*"readwrite"\s*\}\)/, "workspace recording checks write permission before capture");
+assert.match(toggleSource, /if\s*\(!workspacePermission\)[\s\S]*?未啟動麥克風/, "missing workspace permission fails closed before capture");
+assert.match(toggleSource, /localSttEnabled\s*&&\s*localSttStreamingMode[\s\S]*?disableLocalStt\(\);\s*await enableLocalStt\(\)/,
+  "workspace routing switches the local STT worker out of temporary streaming mode before inbox capture");
+assert.match(toggleSource, /await enableLocalStt\(\);[\s\S]*?rootDirHandle !== workspaceRootHandle \|\| currentTopicSlug !== requestedTopicSlug \|\| currentSessionId !== requestedSessionId/,
+  "workspace and session identity are rechecked after the asynchronous worker-mode switch");
+assert.match(source, /pause_reason:\s*String\(error\.message\s*\|\|\s*error\)/, "a microphone-start failure leaves a paused OPFS checkpoint instead of an active empty run");
+assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
+const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
+const end = source.indexOf("\n    let localSttPumpActive", start);
+assert.ok(start >= 0 && end > start, "microphone capture and stop handlers resolve");
+const handlers = source.slice(start, end);
+assert.match(handlers, /let store = null;\s*let opfsInitialized = false;[\s\S]*?store = window\.LocalSttStream\.createOpfsRunStore\(\);/,
+  "the temporary run initialization guard must be scoped to one microphone start attempt");
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+function waitFor(predicate, message) {
+  const deadline = Date.now() + 2000;
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (predicate()) return resolve();
+      if (Date.now() > deadline) return reject(new Error(message));
+      setTimeout(poll, 1);
+    };
+    poll();
+  });
+}
+
+function verifyWorkletBufferOverflowBoundary() {
+  const declaration = /const workletSource = (\[[\s\S]*?\])\.join\("\\n"\);/.exec(handlers);
+  assert.ok(declaration, "the microphone AudioWorklet source is present in the Dashboard handler");
+  const sourceLines = new Function(`return (${declaration[1]});`)();
+  const workletSource = sourceLines.join("\n");
+  const outboundMessages = [];
+  class FakeAudioWorkletProcessor {
+    constructor() {
+      this.port = {
+        onmessage: null,
+        postMessage(message) { outboundMessages.push(message); }
+      };
+    }
+  }
+  const sampleRate = 48000;
+  const Processor = new Function(
+    "sampleRate", "AudioWorkletProcessor", "registerProcessor",
+    `${workletSource}\nreturn LocalSttPcmStream;`
+  )(sampleRate, FakeAudioWorkletProcessor, (_name, processor) => processor);
+  const processor = new Processor();
+  const quantumFrames = 128;
+  const appendQuantum = blockIndex => {
+    const input = Float32Array.from({ length: quantumFrames }, (_, offset) => blockIndex * quantumFrames + offset + 1);
+    processor.process([[input]], [[new Float32Array(quantumFrames)]]);
+  };
+  const firstSecondBlocks = sampleRate / quantumFrames;
+  for (let index = 0; index < firstSecondBlocks; index++) appendQuantum(index);
+  const firstPcm = outboundMessages.find(message => message.type === "pcm");
+  assert.equal(firstPcm.sourceStartFrame, 0);
+  assert.equal(firstPcm.sourceEndFrame, sampleRate);
+  assert.equal(new Float32Array(firstPcm.samples).length, sampleRate);
+
+  const bufferedBlocks = Math.max(sampleRate * 10, 4096) / quantumFrames;
+  for (let offset = 0; offset < bufferedBlocks; offset++) appendQuantum(firstSecondBlocks + offset);
+  assert.equal(processor.length, Math.max(sampleRate * 10, 4096), "the ring buffer fills to its configured capacity");
+  appendQuantum(firstSecondBlocks + bufferedBlocks);
+  const overflow = outboundMessages.find(message => message.type === "error");
+  assert.ok(overflow, "a Worklet input that exceeds capacity reports an explicit error");
+  assert.equal(overflow.sourceStartFrame, sampleRate + Math.max(sampleRate * 10, 4096));
+  assert.equal(overflow.sourceEndFrame, overflow.sourceStartFrame + quantumFrames);
+  assert.match(overflow.message, /本輸入區塊未保存/);
+  assert.equal(processor.failed, true);
+
+  let priorPcmCount = outboundMessages.filter(message => message.type === "pcm").length;
+  for (let attempts = 0; attempts < bufferedBlocks + 2 && !outboundMessages.some(message => message.type === "drained"); attempts++) {
+    processor.port.onmessage({ data: { type: "ack" } });
+    const nextPcmCount = outboundMessages.filter(message => message.type === "pcm").length;
+    if (nextPcmCount === priorPcmCount && !outboundMessages.some(message => message.type === "drained")) {
+      assert.fail("Worklet did not drain the previously accepted PCM after acknowledgement");
+    }
+    priorPcmCount = nextPcmCount;
+  }
+  assert.ok(outboundMessages.some(message => message.type === "drained"), "all accepted buffered PCM drains before stop completes");
+  const savedChunks = outboundMessages.filter(message => message.type === "pcm");
+  const savedPcm = Float32Array.from(savedChunks.flatMap(message => [...new Float32Array(message.samples)]));
+  const acceptedFrames = overflow.sourceStartFrame;
+  assert.deepEqual(savedPcm, Float32Array.from({ length: acceptedFrames }, (_, index) => index + 1), "the Worklet preserves exact PCM order through the accepted boundary");
+  assert.equal(processor.flushedFrames, acceptedFrames);
+  assert.equal(processor.receivedFrames, overflow.sourceEndFrame);
+  assert.equal(processor.length, 0);
+  console.log(`PASS: actual Dashboard Worklet fills its ${Math.max(sampleRate * 10, 4096)}-frame ring buffer, identifies the exact unpersisted ${overflow.sourceStartFrame}–${overflow.sourceEndFrame} frame block, and drains all earlier PCM intact.`);
+}
+
+async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() {
+  verifyWorkletBufferOverflowBoundary();
+  const elements = new Map();
+  const document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { value: "", hidden: false, disabled: false, className: "", innerHTML: "", textContent: "" });
+    return elements.get(id);
+  } };
+  const messages = [];
+  const statusMessages = [];
+  const persisted = [];
+  const firstInference = deferred();
+  const firstInferenceStarted = deferred();
+  const inferenceCalls = [];
+  let activeInferenceCalls = 0;
+  let maxActiveInferenceCalls = 0;
+  let maxInferenceBatchFrames = 0;
+  let blockFirstInference = true;
+  let failAtSavedFrame = null;
+  let failManifestAfterWrite = false;
+  let lastReceivedFrame = 0;
+  let contextInstance = null;
+  let audioNode = null;
+  let failStoreFactory = false;
+  let getUserMediaCount = 0;
+  let committedCursorMs = 0;
+  const store = {
+    async initializeMicrophone() {},
+    async appendMicrophonePcm(_id, samples) {
+      await new Promise(resolve => setTimeout(resolve, 2));
+      if (failManifestAfterWrite && failAtSavedFrame !== null && persisted.length >= failAtSavedFrame) {
+        persisted.push(...samples);
+        const savedCursorFrames = persisted.length;
+        const error = new Error(`OPFS PCM 已保存至 ${savedCursorFrames} frame（${Math.floor(savedCursorFrames * 1000 / 10)} ms），但保存游標索引更新失敗；請保留來源並停止錄音。`);
+        error.savedCursorFrames = savedCursorFrames;
+        error.savedCursorMs = Math.floor(savedCursorFrames * 1000 / 10);
+        error.audioSaved = true;
+        throw error;
+      }
+      if (failAtSavedFrame !== null && persisted.length >= failAtSavedFrame) {
+        const savedCursorFrames = persisted.length;
+        const error = new Error(`OPFS 麥克風音訊保存失敗；已保存至 ${savedCursorFrames} frame（${Math.floor(savedCursorFrames * 1000 / 10)} ms），本區塊未確認保存。`);
+        error.savedCursorFrames = savedCursorFrames;
+        error.savedCursorMs = Math.floor(savedCursorFrames * 1000 / 10);
+        throw error;
+      }
+      persisted.push(...samples);
+      return persisted.length;
+    },
+    async readMicrophonePcm(_id, startFrame, frameCount) {
+      return Float32Array.from(persisted.slice(startFrame, startFrame + frameCount));
+    }
+  };
+  const run = {
+    async push(samples, sampleRate) {
+      inferenceCalls.push(Float32Array.from(samples));
+      activeInferenceCalls += 1;
+      maxActiveInferenceCalls = Math.max(maxActiveInferenceCalls, activeInferenceCalls);
+      maxInferenceBatchFrames = Math.max(maxInferenceBatchFrames, samples.length);
+      if (inferenceCalls.length === 1 && blockFirstInference) {
+        firstInferenceStarted.resolve();
+        await firstInference.promise;
+      }
+      committedCursorMs += samples.length * 1000 / sampleRate;
+      activeInferenceCalls -= 1;
+      return {};
+    },
+    get committedSourceCursorMs() { return committedCursorMs; },
+    snapshot() { return { rows: [], finalized_rows: [] }; },
+    async finish() { return { rows: [], finalized_rows: [] }; },
+    async pause() { return { rows: [], finalized_rows: [] }; }
+  };
+  class FakeAudioContext {
+    constructor() {
+      this.sampleRate = 10;
+      this.state = "running";
+      this.audioWorklet = { async addModule() {} };
+      contextInstance = this;
+    }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createMediaStreamDestination() { return { disconnect() {} }; }
+    async resume() {}
+    async close() { this.state = "closed"; }
+  }
+  class FakeAudioWorkletNode {
+    constructor() {
+      audioNode = this;
+      let aborted = false;
+      this.port = {
+        onmessage: null,
+        postMessage(message) {
+          messages.push(message);
+          if (message.type === "abort") {
+            aborted = true;
+            queueMicrotask(() => this.onmessage?.({ data: {
+              type: "aborted", sourceStartFrame: message.sourceStartFrame, sourceEndFrame: lastReceivedFrame
+            } }));
+          }
+          if (message.type === "stop" && !aborted) queueMicrotask(() => this.onmessage?.({ data: { type: "drained" } }));
+        }
+      };
+    }
+    connect() {}
+    disconnect() {}
+    emit(data) {
+      if (data.type === "pcm" && Number.isSafeInteger(data.sourceEndFrame)) lastReceivedFrame = data.sourceEndFrame;
+      this.port.onmessage({ data });
+    }
+  }
+  let trackStopCount = 0;
+  const mediaStream = { getTracks: () => [{ stop() { trackStopCount += 1; } }] };
+  const localSttStream = {
+    ...Stream,
+    createOpfsRunStore() {
+      if (failStoreFactory) throw new Error("OPFS unavailable");
+      return store;
+    }
+  };
+  const api = new Function(
+    "window", "navigator", "AudioContext", "AudioWorkletNode", "document", "Blob", "URL",
+    "localSttEnabled", "localSttStreamingMode", "localSttWorkerReady", "localSttWorker", "localSttPumpActive", "localSttPending", "activeStreamRun", "localSttWorkerReadyPromise",
+    "currentTopicSlug", "currentSessionId", "activeStreamAbortController", "activeStreamingMicrophone", "streamingMicrophoneStarting", "currentStreamingRecordingId", "createStreamingRun",
+    "setLocalSttStatus", "renderStreamTranscript", "showToast", "isCurrentSessionModelReady", "recordingTarget", "recordingStartTime", "isRecordingActive",
+    "recordingFinalizing", "timerIntervalId", "updateRecTimerUI", "refreshRecordingStatusUI", "refreshStreamRunHistory", "rootDirHandle",
+    "setInterval", "clearInterval",
+    `${handlers}\nreturn { startStreamingMicrophone, stopStreamingMicrophone, getMicrophone: () => activeStreamingMicrophone, getStarting: () => streamingMicrophoneStarting };`
+  )(
+    { AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode, LocalSttStream: localSttStream, LocalSttMicrophoneCapture: Capture },
+    { mediaDevices: { async getUserMedia() { getUserMediaCount += 1; return mediaStream; } } }, FakeAudioContext, FakeAudioWorkletNode, document, Blob,
+    { createObjectURL: () => "blob:synthetic", revokeObjectURL() {} }, true, true, true, {}, false, new Map(), null, null,
+    "synthetic-topic", "synthetic-session", null, null, false, () => "mic-backpressure-test", () => run,
+    message => statusMessages.push(message), () => {}, message => messages.push({ type: "toast", message }), () => true, null, 0, false,
+    false, null, () => 1, () => {}, async () => {}, { name: "synthetic-root" }, () => 1, () => {}
+  );
+
+  await api.startStreamingMicrophone();
+  const durationSeconds = 12;
+  const sampleRate = 10;
+  const framesPerBlock = sampleRate;
+  const expectedFrames = durationSeconds * sampleRate;
+  const expectedPcm = Float32Array.from({ length: expectedFrames }, (_, i) => i + 1);
+  audioNode.emit({ type: "pcm", sourceStartFrame: 0, sourceEndFrame: framesPerBlock, samples: expectedPcm.slice(0, framesPerBlock).buffer, sampleRate });
+  await firstInferenceStarted.promise;
+  await waitFor(() => messages.filter(message => message.type === "ack").length === 1, "first OPFS append was not acknowledged");
+  assert.equal(persisted.length, framesPerBlock, "the first PCM chunk is durable before acknowledgement");
+  assert.equal(inferenceCalls.length, 1, "the first inference is active and deliberately blocked");
+
+  for (let startFrame = framesPerBlock; startFrame < expectedFrames; startFrame += framesPerBlock) {
+    audioNode.emit({
+      type: "pcm", sourceStartFrame: startFrame, sourceEndFrame: startFrame + framesPerBlock,
+      samples: expectedPcm.slice(startFrame, startFrame + framesPerBlock).buffer, sampleRate
+    });
+  }
+  await waitFor(() => messages.filter(message => message.type === "ack").length === durationSeconds, "OPFS capture stopped acknowledging while inference was blocked");
+  assert.equal(persisted.length, expectedFrames, "capture persists more than the 10-second Worklet buffer capacity while inference is blocked");
+  assert.equal(inferenceCalls.length, 1, "inference remains sequential while later PCM is already saved");
+  assert.ok(statusMessages.some(message => /OPFS 已保存至 12000 ms/.test(message) && /辨識已讀取至/.test(message) && /串流已提交至/.test(message)), "Dashboard reports separate saved, read, and committed cursors");
+
+  const microphoneBeforeStop = api.getMicrophone();
+  const stopDrain = api.stopStreamingMicrophone();
+  assert.equal(trackStopCount, 1, "stop confirmation releases the microphone track before inference drains");
+  assert.equal(microphoneBeforeStop.stopRequested, true, "repeated stop requests are guarded while the saved backlog drains");
+  assert.ok(microphoneBeforeStop, "the run remains represented while durable capture and transcript drain finish");
+  firstInference.resolve();
+  await waitFor(() => microphoneBeforeStop.inferencePump.inferenceCursorFrames === expectedFrames, "sequential inference pump did not read the saved backlog after the slow call completed");
+  await stopDrain;
+  assert.deepEqual(Float32Array.from(persisted), expectedPcm, "OPFS receives the complete source PCM sequence");
+  assert.deepEqual(Float32Array.from(inferenceCalls.flatMap(chunk => [...chunk])), expectedPcm, "inference receives the exact persisted PCM sequence");
+  assert.ok(maxInferenceBatchFrames <= framesPerBlock, "inference retains a bounded one-second read batch");
+  assert.equal(maxActiveInferenceCalls, 1, "inference calls remain strictly sequential");
+  assert.equal(api.getMicrophone(), null, "stop closes the microphone lifecycle after the saved backlog drains");
+  assert.equal(contextInstance.state, "closed", "stop closes the AudioContext");
+  console.log("PASS: 12 seconds of PCM are persisted in order while the first inference call is blocked, exceeding the 10-second Worklet buffer duration.");
+  console.log("PASS: inference catches up sequentially in bounded one-second reads with exact PCM integrity and separate saved/read/committed cursors.");
+
+  persisted.length = 0;
+  inferenceCalls.length = 0;
+  committedCursorMs = 0;
+  blockFirstInference = false;
+  failAtSavedFrame = framesPerBlock;
+  lastReceivedFrame = 0;
+  const acknowledgementsBeforeFailure = messages.filter(message => message.type === "ack").length;
+  await api.startStreamingMicrophone();
+  audioNode.emit({ type: "pcm", sourceStartFrame: 0, sourceEndFrame: framesPerBlock, samples: expectedPcm.slice(0, framesPerBlock).buffer, sampleRate });
+  await waitFor(() => messages.filter(message => message.type === "ack").length === acknowledgementsBeforeFailure + 1, "first block was not acknowledged after persistence");
+  audioNode.emit({ type: "pcm", sourceStartFrame: framesPerBlock, sourceEndFrame: framesPerBlock * 2, samples: expectedPcm.slice(framesPerBlock, framesPerBlock * 2).buffer, sampleRate });
+  await waitFor(() => messages.some(message => message.type === "abort"), "failed OPFS append did not abort the unpersisted Worklet range");
+  await waitFor(() => api.getMicrophone() === null, "microphone lifecycle did not stop after OPFS failure");
+  assert.equal(persisted.length, framesPerBlock, "the failed second block is not treated as persisted");
+  assert.equal(messages.filter(message => message.type === "ack").length, acknowledgementsBeforeFailure + 1, "an unpersisted block is not acknowledged");
+  assert.ok(statusMessages.some(message => /OPFS 保存游標 1000 ms/.test(message) && /未保存來源範圍 1000–2000 ms/.test(message)), `Dashboard reports the exact durable cursor and failed source range: ${statusMessages.join(" | ")}`);
+  assert.ok(statusMessages.some(message => /已保存至 10 frame（1000 ms）/.test(message) && /本區塊未確認保存/.test(message)), "OPFS error includes the exact prior saved boundary");
+  assert.equal(contextInstance.state, "closed", "failure stop closes the AudioContext");
+  console.log("PASS: a failed second OPFS append is not acknowledged; Dashboard reports the 10-frame saved boundary and exact 1000–2000 ms unsaved range.");
+
+  persisted.length = 0;
+  inferenceCalls.length = 0;
+  committedCursorMs = 0;
+  failAtSavedFrame = framesPerBlock;
+  failManifestAfterWrite = true;
+  lastReceivedFrame = 0;
+  const acknowledgementsBeforeManifestFailure = messages.filter(message => message.type === "ack").length;
+  const abortsBeforeManifestFailure = messages.filter(message => message.type === "abort").length;
+  await api.startStreamingMicrophone();
+  const microphoneAtManifestFailure = api.getMicrophone();
+  audioNode.emit({ type: "pcm", sourceStartFrame: 0, sourceEndFrame: framesPerBlock, samples: expectedPcm.slice(0, framesPerBlock).buffer, sampleRate });
+  await waitFor(() => messages.filter(message => message.type === "ack").length === acknowledgementsBeforeManifestFailure + 1, "manifest case first block was not acknowledged");
+  audioNode.emit({ type: "pcm", sourceStartFrame: framesPerBlock, sourceEndFrame: framesPerBlock * 2, samples: expectedPcm.slice(framesPerBlock, framesPerBlock * 2).buffer, sampleRate });
+  await waitFor(() => messages.filter(message => message.type === "ack").length === acknowledgementsBeforeManifestFailure + 2, "audio-saved manifest failure did not acknowledge its durable PCM block");
+  await waitFor(() => api.getMicrophone() === null, "microphone lifecycle did not finish after manifest cursor failure");
+  assert.equal(persisted.length, framesPerBlock * 2, "bytes written before the simulated manifest failure remain durable");
+  assert.equal(messages.filter(message => message.type === "abort").length, abortsBeforeManifestFailure, "an audio-saved manifest failure does not abort or classify the durable block as lost");
+  assert.ok(statusMessages.some(message => /OPFS PCM 已保存至 20 frame（2000 ms）/.test(message) && /保存游標索引更新失敗/.test(message)), "the manifest error preserves its exact durable cursor in the reported error");
+  assert.ok(statusMessages.some(message => /OPFS 已保存至 2000 ms；辨識已讀取至 2000 ms，串流已提交至 2000 ms/.test(message)), "saved, inference-read, and committed cursors all report the durable 20-frame boundary");
+  assert.ok(statusMessages.some(message => /麥克風串流已暫停：OPFS 保存游標 2000 ms、辨識讀取游標 2000 ms、已提交游標 2000 ms/.test(message) && !/未保存來源範圍/.test(message)), "final status reports the saved and committed boundaries without claiming the durable block was lost");
+  assert.equal(microphoneAtManifestFailure.capture.savedCursorFrames, framesPerBlock * 2, "coordinator advances its saved cursor to the exact audio-saved boundary");
+  assert.equal(microphoneAtManifestFailure.inferencePump.inferenceCursorFrames, framesPerBlock * 2, "inference reads through the durable bytes despite manifest failure");
+  assert.equal(microphoneAtManifestFailure.run.committedSourceCursorMs, framesPerBlock * 1000 / sampleRate * 2, "run committed cursor reflects both persisted one-second chunks");
+  assert.equal(contextInstance.state, "closed", "manifest failure stop closes the AudioContext");
+  failManifestAfterWrite = false;
+  console.log("PASS: manifest cursor failure after PCM bytes are written acknowledges the durable block, preserves the exact 20-frame boundary, and reports 2000 ms saved/read/committed without a lost range.");
+  failStoreFactory = true;
+  const microphoneRequestsBeforeOpfsFailure = getUserMediaCount;
+  await assert.rejects(api.startStreamingMicrophone(), /OPFS unavailable/);
+  assert.equal(api.getStarting(), false, "an unavailable OPFS store releases the startup lock");
+  assert.equal(getUserMediaCount, microphoneRequestsBeforeOpfsFailure, "OPFS availability is checked before requesting microphone access");
+  console.log("PASS: unavailable OPFS releases the startup lock before microphone access.");
+  console.log("LIMIT: synthetic AudioWorklet, OPFS, and inference adapters; real desktop Chrome microphone behavior remains a separate acceptance step.");
+}
+
+verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,27 @@
+{
+  "topic_slug": "usability-test",
+  "version": "1.0.0",
+  "speakers": [
+    {
+      "id": "SPK_01",
+      "name": "林怡君",
+      "role": "PM／會議主持人",
+      "locked": true,
+      "notes": "合成測試角色"
+    },
+    {
+      "id": "SPK_02",
+      "name": "陳柏宇",
+      "role": "工程負責人",
+      "locked": true,
+      "notes": "合成測試角色"
+    },
+    {
+      "id": "SPK_03",
+      "name": "周雅婷",
+      "role": "法務代表",
+      "locked": true,
+      "notes": "合成測試角色"
+    }
+  ]
+}

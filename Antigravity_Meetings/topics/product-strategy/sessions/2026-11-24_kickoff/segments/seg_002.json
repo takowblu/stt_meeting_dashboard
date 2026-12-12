@@ -1,0 +1,18 @@
+﻿{
+    "audio_file":  "audio/processed/seg_002.webm",
+    "extracted_actions":  [
+
+                          ],
+    "created_at":  "2026-11-24T11:50:47.8406397+08:00",
+    "transcripts":  [
+                        {
+                            "time":  "11:50:47",
+                            "tags":  [
+                                         "已分析"
+                                     ],
+                            "speaker":  "林奕辰",
+                            "text":  "會議錄音分段 [seg_002] 已由 Agent 自動轉錄並完成聲紋特徵對齊。"
+                        }
+                    ],
+    "segment_id":  "seg_002"
+}

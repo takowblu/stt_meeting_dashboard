@@ -1,0 +1,10 @@
+{
+  "speakers": [
+    {
+      "id": "SPK_01",
+      "name": "不可自動套用的目錄姓名",
+      "role": "參與者",
+      "locked": false
+    }
+  ]
+}

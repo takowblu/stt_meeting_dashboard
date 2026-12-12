@@ -1,0 +1,2583 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>策展式智慧會議即時看板 — 雙向定位與即時釐清工作台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    :root {
+      /* 核心暖色調色盤 */
+      --bg-canvas: #FAF7F2;
+      --bg-sidebar: #F2ECE3;
+      --bg-card: #FDFBF8;
+      --bg-hover: #F6F1E9;
+      --bg-active-segment: #F8EFE7;
+      --bg-highlight-flash: #FCE8DF;
+
+      /* 文字層級 */
+      --text-primary: #2E2723;
+      --text-secondary: #756B63;
+      --text-muted: #968B82;
+
+      /* 線條與邊框 */
+      --border-hairline: #EDE7DE;
+      --border-subtle: #E3DBD0;
+
+      /* 主強調色（預設：陶土橘） */
+      --accent: #C86D51;
+      --accent-hover: #B35C41;
+      --accent-soft: rgba(200, 109, 81, 0.12);
+      --accent-border: rgba(200, 109, 81, 0.32);
+
+      /* 柔和狀態標籤 */
+      --badge-owner-bg: #F8E5DC;
+      --badge-owner-text: #9E472A;
+
+      --badge-due-bg: #F9EED6;
+      --badge-due-text: #8F5E14;
+
+      --badge-vague-bg: #ECE8F3;
+      --badge-vague-text: #584B6E;
+
+      --badge-confirmed-bg: #E5EFE8;
+      --badge-confirmed-text: #3B5E46;
+
+      /* 字型與圓角 */
+      --font-sans: 'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Inter', monospace;
+      --radius-card: 14px;
+      --radius-control: 8px;
+      --radius-pill: 999px;
+      --shadow-subtle: 0 2px 10px rgba(46, 39, 35, 0.03);
+      --shadow-popover: 0 8px 24px rgba(46, 39, 35, 0.12);
+    }
+
+    body[data-accent="sage"] {
+      --accent: #54775E;
+      --accent-hover: #44634D;
+      --accent-soft: rgba(84, 119, 94, 0.12);
+      --accent-border: rgba(84, 119, 94, 0.32);
+      --bg-active-segment: #EEF3EF;
+      --bg-highlight-flash: #E1EDE5;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 14.5px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 自訂柔和捲動軸 */
+    .custom-scroll {
+      scrollbar-width: thin;
+      scrollbar-color: #D8CEC2 transparent;
+    }
+
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background-color: #D8CEC2;
+      border-radius: 999px;
+    }
+
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background-color: #C2B5A5;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+      font-family: var(--font-mono);
+    }
+
+    .app-shell {
+      height: 100dvh;
+      max-height: 100dvh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      gap: 14px;
+    }
+
+    @media (max-width: 1120px) {
+      html, body {
+        height: auto;
+      }
+      .app-shell {
+        height: auto;
+        max-height: none;
+        overflow: visible;
+        padding: 16px;
+      }
+    }
+
+    /* 頂部狀態列 */
+    .topbar {
+      flex-shrink: 0;
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-card);
+      padding: 12px 18px;
+      box-shadow: var(--shadow-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .topbar-left {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .meeting-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid var(--accent-border);
+    }
+
+    .live-pill.archived {
+      background-color: #EAE4DC;
+      color: var(--text-secondary);
+      border-color: var(--border-subtle);
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: var(--accent);
+      animation: gentlePulse 2.2s infinite ease-in-out;
+    }
+
+    .live-pill.archived .live-dot {
+      animation: none;
+      background-color: var(--text-secondary);
+    }
+
+    @keyframes gentlePulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .session-code {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .sync-status {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .pending-alert {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--badge-owner-text);
+      background-color: var(--badge-owner-bg);
+      padding: 2px 9px;
+      border-radius: var(--radius-pill);
+      font-weight: 500;
+    }
+
+    .pending-alert.all-clear {
+      background-color: var(--badge-confirmed-bg);
+      color: var(--badge-confirmed-text);
+    }
+
+    .meeting-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    @media (max-width: 1120px) {
+      .meeting-title {
+        white-space: normal;
+      }
+    }
+
+    .topbar-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* 主題切換器 */
+    .accent-switcher {
+      display: inline-flex;
+      align-items: center;
+      background-color: var(--bg-sidebar);
+      padding: 3px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-hairline);
+      gap: 3px;
+    }
+
+    .accent-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 5px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .accent-btn.active {
+      background-color: var(--bg-card);
+      color: var(--text-primary);
+      box-shadow: 0 1px 4px rgba(46, 39, 35, 0.06);
+    }
+
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .swatch-terracotta { background-color: #C86D51; }
+    .swatch-sage { background-color: #54775E; }
+
+    /* 通用按鈕 */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background-color: var(--bg-hover);
+      border-color: #D5CBBF;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-xs {
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    .btn-primary {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: #FDFBF8;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background-color: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-soft {
+      background-color: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .btn-soft:hover:not(:disabled) {
+      background-color: var(--accent);
+      color: #FDFBF8;
+    }
+
+    .btn-ghost {
+      border-color: transparent;
+      background-color: transparent;
+      color: var(--text-secondary);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background-color: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    /* 匯出選單 Popover */
+    .dropdown-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+
+    .dropdown-menu {
+      display: none;
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      min-width: 220px;
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      box-shadow: var(--shadow-popover);
+      padding: 6px;
+      z-index: 40;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .dropdown-menu.open {
+      display: flex;
+    }
+
+    .dropdown-item {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 1px;
+      width: 100%;
+      text-align: left;
+      border: none;
+      background: transparent;
+      padding: 8px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-family: var(--font-sans);
+      color: var(--text-primary);
+      transition: background-color 0.14s ease;
+    }
+
+    .dropdown-item:hover {
+      background-color: var(--bg-hover);
+    }
+
+    .dropdown-item-title {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .dropdown-item-desc {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .dropdown-divider {
+      height: 1px;
+      background-color: var(--border-hairline);
+      margin: 4px 6px;
+    }
+
+    /* 主雙欄工作區 */
+    .workspace-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 1.22fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 1120px) {
+      .workspace-grid {
+        flex: none;
+        grid-template-columns: 1fr;
+        align-items: start;
+      }
+    }
+
+    .left-column,
+    .right-column {
+      min-height: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    @media (max-width: 1120px) {
+      .left-column,
+      .right-column {
+        height: auto;
+      }
+    }
+
+    /* 卡片容器 */
+    .panel {
+      min-height: 0;
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-card);
+      padding: 15px 18px;
+      box-shadow: var(--shadow-subtle);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-grow {
+      flex: 1;
+      min-height: 0;
+    }
+
+    .panel-fixed {
+      flex-shrink: 0;
+    }
+
+    .panel-pending {
+      flex: 1.4;
+      min-height: 0;
+    }
+
+    .panel-confirmed {
+      flex: 0.8;
+      min-height: 0;
+    }
+
+    .panel-sidebar-tint {
+      background-color: var(--bg-sidebar);
+    }
+
+    @media (max-width: 1120px) {
+      .panel-pending,
+      .panel-confirmed,
+      .panel-grow {
+        flex: none;
+      }
+    }
+
+    .panel-header {
+      flex-shrink: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .panel-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .count-chip {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-sidebar);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .panel-sidebar-tint .count-chip {
+      background-color: var(--bg-card);
+    }
+
+    /* 批次操作條 */
+    .batch-bar {
+      display: none;
+      flex-shrink: 0;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 7px 10px;
+      margin-bottom: 8px;
+      border-radius: 9px;
+      background-color: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      font-size: 12.5px;
+    }
+
+    .batch-bar.visible {
+      display: flex;
+    }
+
+    .batch-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .batch-select {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--text-primary);
+    }
+
+    /* 搜尋與篩選列 */
+    .toolbar-controls {
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .search-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .search-input,
+    .select-control {
+      width: 100%;
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      padding: 7px 11px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--text-primary);
+      outline: none;
+      transition: border-color 0.16s ease;
+    }
+
+    .search-input:focus,
+    .select-control:focus {
+      border-color: var(--accent);
+    }
+
+    .filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .filter-pill {
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-canvas);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .filter-pill:hover {
+      background-color: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .filter-pill.active {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: #FDFBF8;
+    }
+
+    /* 狀態徽章 */
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+
+    .badge-missing-owner {
+      background-color: var(--badge-owner-bg);
+      color: var(--badge-owner-text);
+    }
+
+    .badge-missing-due {
+      background-color: var(--badge-due-bg);
+      color: var(--badge-due-text);
+    }
+
+    .badge-ambiguous {
+      background-color: var(--badge-vague-bg);
+      color: var(--badge-vague-text);
+    }
+
+    .badge-ready {
+      background-color: #E5EFE8;
+      color: #3B5E46;
+    }
+
+    .badge-confirmed {
+      background-color: var(--badge-confirmed-bg);
+      color: var(--badge-confirmed-text);
+    }
+
+    /* 待確認清單獨立捲動區 */
+    .task-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 4px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    @media (max-width: 1120px) {
+      .task-list {
+        max-height: 420px;
+      }
+    }
+
+    .task-row {
+      display: grid;
+      grid-template-columns: 20px minmax(0, 1fr);
+      gap: 10px;
+      padding: 11px 9px;
+      border-bottom: 1px solid var(--border-hairline);
+      transition: background-color 0.25s ease, box-shadow 0.25s ease;
+      border-radius: 9px;
+      flex-shrink: 0;
+    }
+
+    .task-row:last-child {
+      border-bottom: none;
+    }
+
+    .task-row:hover {
+      background-color: var(--bg-hover);
+    }
+
+    .task-row.flash-highlight {
+      background-color: var(--bg-highlight-flash);
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .task-select-checkbox {
+      width: 16px;
+      height: 16px;
+      margin-top: 3px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .task-main {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .task-top-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .task-title-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .task-id {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .task-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.45;
+      cursor: pointer;
+      border-radius: 4px;
+      padding: 1px 3px;
+      margin: -1px -3px;
+      transition: background-color 0.14s ease;
+    }
+
+    .task-title:hover {
+      background-color: var(--accent-soft);
+    }
+
+    /* 行內快速編輯控制項 */
+    .inline-edit-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .inline-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background-color: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      padding: 2px 7px;
+      transition: border-color 0.15s ease;
+    }
+
+    .inline-field.missing {
+      border-color: var(--accent-border);
+      background-color: #FFFDFB;
+    }
+
+    .inline-field select,
+    .inline-field input[type="date"] {
+      border: none;
+      background: transparent;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      outline: none;
+      cursor: pointer;
+      padding: 1px 0;
+    }
+
+    .inline-field.missing select,
+    .inline-field.missing input[type="date"] {
+      color: var(--badge-owner-text);
+    }
+
+    .quick-due-chips {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .quick-chip {
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .quick-chip:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* 語意釐清 / 改寫輸入列 */
+    .clarify-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .clarify-input {
+      flex: 1;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--accent-border);
+      background-color: #FFFDFB;
+      color: var(--text-primary);
+      outline: none;
+    }
+
+    .clarify-input:focus {
+      border-color: var(--accent);
+    }
+
+    /* 來源引用與雙向跳轉 */
+    .task-prompt-quote {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      background-color: var(--bg-canvas);
+      border-left: 3px solid var(--accent-border);
+      padding: 5px 9px;
+      border-radius: 0 6px 6px 0;
+      line-height: 1.5;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .jump-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .jump-link:hover {
+      background-color: var(--accent);
+      color: #FDFBF8;
+    }
+
+    /* 已確認清單獨立捲動區 */
+    .confirmed-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 4px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    @media (max-width: 1120px) {
+      .confirmed-scroll {
+        max-height: 260px;
+      }
+    }
+
+    .confirmed-item {
+      padding: 9px 8px;
+      border-bottom: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .confirmed-item:last-child {
+      border-bottom: none;
+    }
+
+    .confirmed-body {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .confirmed-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .confirmed-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* 右側上方：操作區 */
+    .recorder-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .timer-block {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .timer-display {
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--text-primary);
+    }
+
+    .segment-counter {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .segment-counter strong {
+      color: var(--text-primary);
+      font-size: 14px;
+    }
+
+    .recorder-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .segment-setting {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .segment-setting .select-control {
+      width: auto;
+      padding: 6px 9px;
+      font-size: 12.5px;
+    }
+
+    /* 右側下方：文字串流分頁與內容 */
+    .stream-tabs {
+      flex-shrink: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      border-bottom: 1px solid var(--border-hairline);
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+    }
+
+    .tab-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: var(--radius-control);
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .tab-btn:hover {
+      background-color: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .tab-btn.active {
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-border);
+    }
+
+    .unread-dot {
+      display: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: var(--accent);
+    }
+
+    .unread-dot.visible {
+      display: inline-block;
+    }
+
+    .stream-container-wrap {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .stream-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 4px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    @media (max-width: 1120px) {
+      .stream-scroll {
+        max-height: 460px;
+      }
+    }
+
+    .transcript-entry {
+      padding: 12px 12px;
+      border-bottom: 1px solid var(--border-hairline);
+      border-radius: 10px;
+      line-height: 1.65;
+      transition: background-color 0.25s ease, box-shadow 0.25s ease;
+      flex-shrink: 0;
+    }
+
+    .transcript-entry:last-child {
+      border-bottom: none;
+    }
+
+    .transcript-entry:hover {
+      background-color: var(--bg-hover);
+    }
+
+    .transcript-entry.active-focus {
+      background-color: var(--bg-active-segment);
+      border-left: 3px solid var(--accent);
+    }
+
+    .transcript-entry.flash-highlight {
+      background-color: var(--bg-highlight-flash);
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .transcript-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+      font-size: 12.5px;
+    }
+
+    .transcript-head-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .timestamp {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .speaker-name {
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .segment-tag {
+      font-size: 11.5px;
+      color: var(--accent);
+      background-color: var(--accent-soft);
+      padding: 1px 8px;
+      border-radius: var(--radius-pill);
+      font-weight: 500;
+    }
+
+    .linked-tasks-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .linked-task-chip {
+      border: 1px solid var(--accent-border);
+      background-color: var(--bg-card);
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .linked-task-chip:hover {
+      background-color: var(--accent);
+      color: #FDFBF8;
+    }
+
+    .transcript-body {
+      margin: 0;
+      color: var(--text-primary);
+      font-size: 14.5px;
+      line-height: 1.65;
+    }
+
+    /* 底部新分段提示按鈕 */
+    .new-segment-banner {
+      display: none;
+      position: sticky;
+      bottom: 8px;
+      margin-top: 8px;
+      align-self: center;
+      z-index: 4;
+      flex-shrink: 0;
+      box-shadow: 0 4px 14px rgba(46, 39, 35, 0.18);
+    }
+
+    .new-segment-banner.visible {
+      display: inline-flex;
+    }
+
+    /* 摘要與前次會議參照區塊 */
+    .summary-block {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border-hairline);
+      line-height: 1.65;
+      flex-shrink: 0;
+    }
+
+    .summary-block:last-child {
+      border-bottom: none;
+    }
+
+    .summary-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .summary-stage {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    .ref-status-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-sidebar);
+      color: var(--text-secondary);
+    }
+
+    .ref-status-pill.ongoing {
+      background-color: var(--badge-due-bg);
+      color: var(--badge-due-text);
+    }
+
+    .ref-status-pill.done {
+      background-color: var(--badge-confirmed-bg);
+      color: var(--badge-confirmed-text);
+    }
+
+    .summary-heading {
+      margin: 0 0 4px;
+      font-size: 14.5px;
+      font-weight: 700;
+    }
+
+    .summary-text {
+      margin: 0;
+      font-size: 14px;
+      color: var(--text-primary);
+    }
+
+    .empty-state {
+      padding: 24px 16px;
+      text-align: center;
+      color: var(--text-secondary);
+      font-size: 13.5px;
+    }
+
+    /* 輕量 Toast 通知 */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background-color: var(--text-primary);
+      color: #FDFBF8;
+      padding: 9px 14px;
+      border-radius: var(--radius-control);
+      font-size: 13px;
+      box-shadow: 0 6px 20px rgba(46, 39, 35, 0.16);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 50;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body data-accent="terracotta">
+  <div class="app-shell">
+    <!-- 頂部狀態列 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="meeting-meta-row">
+          <span id="sessionStatusPill" class="live-pill">
+            <span class="live-dot"></span>
+            <span id="sessionStatusText">進行中 · 產品與設計週會</span>
+          </span>
+          <span class="session-code tabular-nums">場次 #2026-1123-02</span>
+          <span id="pendingAlertBadge" class="pending-alert tabular-nums">
+            待確認 3 項需釐清
+          </span>
+          <span id="syncStatusText" class="sync-status tabular-nums">• 已即時同步</span>
+        </div>
+        <h1 class="meeting-title">Q4 策展型知識工作台體驗優化與上架節奏對齊</h1>
+      </div>
+
+      <div class="topbar-right">
+        <div class="accent-switcher" role="group" aria-label="切換主強調色">
+          <button type="button" class="accent-btn active" data-accent-choice="terracotta">
+            <span class="swatch swatch-terracotta"></span>
+            陶土橘
+          </button>
+          <button type="button" class="accent-btn" data-accent-choice="sage">
+            <span class="swatch swatch-sage"></span>
+            鼠尾草綠
+          </button>
+        </div>
+
+        <button type="button" class="btn" id="refreshBtn">局部刷新</button>
+
+        <!-- 匯出選單 -->
+        <div class="dropdown-wrap" id="exportDropdownWrap">
+          <button type="button" class="btn" id="exportMenuBtn" aria-expanded="false">
+            匯出紀要 ▾
+          </button>
+          <div class="dropdown-menu" id="exportMenu" role="menu">
+            <button type="button" class="dropdown-item" data-export-action="download-all">
+              <span class="dropdown-item-title">下載完整 Markdown (.md)</span>
+              <span class="dropdown-item-desc">包含已確認決議與待釐清草稿項</span>
+            </button>
+            <button type="button" class="dropdown-item" data-export-action="download-confirmed">
+              <span class="dropdown-item-title">僅下載「已確認」行動清單</span>
+              <span class="dropdown-item-desc">排除尚未補齊條件的草稿項目</span>
+            </button>
+            <div class="dropdown-divider"></div>
+            <button type="button" class="dropdown-item" data-export-action="copy-clipboard">
+              <span class="dropdown-item-title">複製紀要至剪貼簿</span>
+              <span class="dropdown-item-desc">適合直接貼入 Notion / Slack</span>
+            </button>
+          </div>
+        </div>
+
+        <button type="button" class="btn" id="archiveBtn">封存場次</button>
+      </div>
+    </header>
+
+    <!-- 主雙欄工作區 -->
+    <main class="workspace-grid">
+      <!-- 左側工作區 -->
+      <section class="left-column" aria-label="追蹤清單工作區">
+        <!-- 1. 待確認工作台 -->
+        <div class="panel panel-pending">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 class="panel-title">待確認工作台</h2>
+              <span id="pendingCountChip" class="count-chip tabular-nums">3 項</span>
+            </div>
+            <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); cursor: pointer;">
+              <input type="checkbox" id="selectAllPendingCheckbox" style="accent-color: var(--accent);" />
+              全選
+            </label>
+          </div>
+
+          <!-- 批次操作列 -->
+          <div id="batchActionBar" class="batch-bar">
+            <span id="selectedCountLabel" class="tabular-nums" style="font-weight: 600; color: var(--accent);">已選 0 項</span>
+            <div class="batch-actions">
+              <select id="batchOwnerSelect" class="batch-select" aria-label="批次指派負責人">
+                <option value="">批次指派負責人…</option>
+                <option value="林奕辰">指派：林奕辰</option>
+                <option value="周子晴">指派：周子晴</option>
+                <option value="陳柏翰">指派：陳柏翰</option>
+              </select>
+              <button type="button" class="btn btn-xs btn-primary" id="batchConfirmBtn">批次確認收斂</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="batchDismissBtn">忽略雜訊</button>
+            </div>
+          </div>
+
+          <div class="toolbar-controls">
+            <input
+              type="search"
+              id="pendingSearchInput"
+              class="search-input"
+              placeholder="搜尋編號、工作項目、負責人或催促語句…"
+              aria-label="搜尋待確認項目"
+            />
+            <div class="filter-row">
+              <div class="filter-pills" id="pendingFilterPills" role="group" aria-label="依狀態篩選">
+                <button type="button" class="filter-pill active" data-filter="all">全部</button>
+                <button type="button" class="filter-pill" data-filter="missing_owner">缺負責人</button>
+                <button type="button" class="filter-pill" data-filter="missing_due">缺截止日</button>
+                <button type="button" class="filter-pill" data-filter="ambiguous">語意模糊</button>
+                <button type="button" class="filter-pill" data-filter="ready">條件已齊</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="pendingTaskList" class="task-list custom-scroll"></div>
+        </div>
+
+        <!-- 2. 已確認清單 -->
+        <div class="panel panel-confirmed panel-sidebar-tint">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 class="panel-title">已確認清單</h2>
+              <span id="confirmedCountChip" class="count-chip tabular-nums">2 項</span>
+            </div>
+          </div>
+
+          <div class="toolbar-controls">
+            <input
+              type="search"
+              id="confirmedSearchInput"
+              class="search-input"
+              placeholder="搜尋已確認項目、負責人或期限…"
+              aria-label="搜尋已確認項目"
+            />
+          </div>
+
+          <div id="confirmedTaskList" class="confirmed-scroll custom-scroll"></div>
+        </div>
+      </section>
+
+      <!-- 右側工作區 -->
+      <section class="right-column" aria-label="錄音操作與文字串流區">
+        <!-- 1. 操作區 -->
+        <div class="panel panel-fixed">
+          <div class="recorder-box">
+            <div class="timer-block">
+              <div id="timerDisplay" class="timer-display tabular-nums">00:18:42</div>
+              <div class="segment-counter">
+                <span>目前分段進度</span>
+                <strong class="tabular-nums">第 <span id="segmentCountNum">5</span> 段</strong>
+              </div>
+            </div>
+
+            <div class="recorder-controls">
+              <div class="segment-setting">
+                <label for="segmentIntervalSelect">分段設定</label>
+                <select id="segmentIntervalSelect" class="select-control">
+                  <option value="3m">每 3 分鐘自動分段</option>
+                  <option value="5m" selected>每 5 分鐘自動分段</option>
+                  <option value="topic">依議題轉折分段</option>
+                </select>
+              </div>
+
+              <button type="button" class="btn btn-primary" id="toggleRecordBtn">
+                暫停錄音
+              </button>
+
+              <button type="button" class="btn btn-soft" id="simulateStreamBtn">
+                模擬新增一筆轉錄串流
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 內容呈現區（文字串流） -->
+        <div class="panel panel-grow">
+          <div class="stream-tabs" role="tablist" aria-label="文字串流視圖分頁">
+            <button
+              type="button"
+              class="tab-btn active"
+              role="tab"
+              aria-selected="true"
+              data-tab="transcript"
+            >
+              分段即時轉錄
+              <span id="transcriptUnreadDot" class="unread-dot" title="有新分段更新"></span>
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="summary"
+            >
+              階段重點摘要
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="reference"
+            >
+              前次會議參照
+            </button>
+          </div>
+
+          <div class="stream-container-wrap">
+            <div id="streamContent" class="stream-scroll custom-scroll"></div>
+            <button
+              type="button"
+              id="newSegmentBanner"
+              class="btn btn-primary new-segment-banner"
+            >
+              ↓ 有新分段更新
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const TEAM_MEMBERS = ['未指定', '林奕辰', '周子晴', '陳柏翰', '張雅筑'];
+
+    const state = {
+      isRecording: true,
+      isArchived: false,
+      elapsedSeconds: 18 * 60 + 42,
+      segmentInterval: '5m',
+      activeTab: 'transcript',
+      pendingFilter: 'all',
+      pendingSearch: '',
+      confirmedSearch: '',
+      hasUnseenNewSegment: false,
+      selectedTaskIds: new Set(),
+      editingTitleTaskId: null,
+      pendingTasks: [
+        {
+          id: 'ACT-01',
+          status: 'missing_owner',
+          title: '調整逐字稿時間戳記與講者標記的顯示對齊方式',
+          owner: '未指定',
+          due: '2026-11-26',
+          clarified: true,
+          sourceSegmentId: 'seg-2',
+          sourceTime: '00:06:50',
+          prompt: '林奕辰：「這塊排版調整要找誰接手？」→ 建議於會後 30 分鐘內指定前端或設計負責人。'
+        },
+        {
+          id: 'ACT-02',
+          status: 'missing_due',
+          title: '提供「前次會議參照」卡片的跨場次決策連動規則',
+          owner: '周子晴',
+          due: '',
+          clarified: true,
+          sourceSegmentId: 'seg-3',
+          sourceTime: '00:11:25',
+          prompt: '周子晴：「我先把關聯邏輯寫出來，但上線前要抓哪一天驗收？」→ 建議補上明確截止日。'
+        },
+        {
+          id: 'ACT-03',
+          status: 'ambiguous',
+          title: '把「批次整理待確認項目」做更直覺的互動回饋',
+          owner: '陳柏翰',
+          due: '2026-11-28',
+          clarified: false,
+          sourceSegmentId: 'seg-4',
+          sourceTime: '00:15:18',
+          prompt: '陳柏翰：「到時候大家點完再一起收斂就好。」→ 「一起收斂」指自動歸檔或二次確認？請改寫明確定義。'
+        }
+      ],
+      confirmedTasks: [
+        {
+          id: 'ACT-00',
+          title: '主畫布改採 #FAF7F2 暖米白底色並移除高對比邊框',
+          owner: '林奕辰',
+          due: '2026-11-20',
+          sourceSegmentId: 'seg-1',
+          sourceTime: '00:02:14'
+        },
+        {
+          id: 'ACT-00-B',
+          title: '計時器與時間戳記啟用 tabular-nums 等寬數字',
+          owner: '周子晴',
+          due: '2026-11-25',
+          sourceSegmentId: 'seg-2',
+          sourceTime: '00:06:50'
+        }
+      ],
+      transcripts: [
+        {
+          id: 'seg-1',
+          time: '00:02:14',
+          speaker: '林奕辰（產品企劃）',
+          segmentLabel: '第 1 段 · 開場與閱讀節奏',
+          text: '今天這場會議我們先看長時間閱讀的舒適度。很多團隊在開一小時以上的討論時，純白底加上深黑字容易讓眼睛疲勞，所以我們把畫布定調在暖米白，讓文字串流像翻閱策展手冊一樣自然。',
+          isFocus: false
+        },
+        {
+          id: 'seg-2',
+          time: '00:06:50',
+          speaker: '周子晴（介面設計）',
+          segmentLabel: '第 2 段 · 色彩與狀態辨識',
+          text: '待確認項目我刻意不用高飽和紅黃綠警示，而是用「缺負責人」「缺截止日」「語意模糊」三種柔和色票。這樣一眼能看出卡關原因，又不會在視覺上製造壓迫感。',
+          isFocus: false
+        },
+        {
+          id: 'seg-3',
+          time: '00:11:25',
+          speaker: '陳柏翰（前端開發）',
+          segmentLabel: '第 3 段 · 文字串流與聚焦',
+          text: '右側串流區我把行高拉到 1.7 左右，段落之間用極淡的水平分隔線隔開。最新一段會給一點微弱的暖色聚焦底，但不會跳動干擾前面正在回顧的段落。',
+          isFocus: false
+        },
+        {
+          id: 'seg-4',
+          time: '00:15:18',
+          speaker: '林奕辰（產品企劃）',
+          segmentLabel: '第 4 段 · 行動項收斂',
+          text: '當大家在會中把條件補齊、勾選確認後，項目直接進到下方的「已確認清單」，這樣主持人不用一直切換畫面，也能掌握哪些決策已經定案。',
+          isFocus: false
+        },
+        {
+          id: 'seg-5',
+          time: '00:18:10',
+          speaker: '周子晴（介面設計）',
+          segmentLabel: '第 5 段 · 進行中分段',
+          text: '目前我們正在測試分段計時與新段落進場的提示節奏，如果使用者正在往上翻看前段逐字稿，底部出現「↓ 有新分段更新」會比強制自動捲動更友善。',
+          isFocus: true
+        }
+      ],
+      summaries: [
+        {
+          stage: '階段 01 · 00:00 – 00:08',
+          title: '確立低疲勞暖色策展基調與高留白排版',
+          body: '共識以暖米白畫布搭配深焙暖灰文字，行高維持約 1.7，減少厚重邊框與圖表干擾，讓焦點回到文字與行動項。'
+        },
+        {
+          stage: '階段 02 · 00:08 – 00:15',
+          title: '以「缺負責人 / 缺截止日 / 語意模糊」引導即時補齊',
+          body: '待確認工作台直接顯示來源時間戳記與催促確認句，協助主持人與成員在對話當下釐清模糊指令。'
+        },
+        {
+          stage: '階段 03 · 00:15 – 進行中',
+          title: '優化新分段進場提示與已確認清單流轉',
+          body: '補齊資訊並確認後即時歸入已確認清單；新轉錄分段進場時提供非干擾式提示按鈕，保留回看上下文的掌控感。'
+        }
+      ],
+      references: [
+        {
+          stage: '前次會議 · 2026-11-16',
+          statusLabel: '延續追蹤中',
+          statusType: 'ongoing',
+          title: '決議：會議看板以「待確認追蹤」取代傳統統計圖表',
+          body: '成員回饋在即時討論時，圓餅圖或進度條對推進決策幫助有限，反而是「誰還沒認領、哪裡還不清楚」最影響後續執行。'
+        },
+        {
+          stage: '前次會議 · 2026-11-16',
+          statusLabel: '已完成落地',
+          statusType: 'done',
+          title: '決議：支援主強調色一鍵切換以適應不同團隊偏好',
+          body: '保留陶土橘（溫暖行動感）與鼠尾草綠（沉穩專注感）雙主題，僅用於核心行動按鈕、進行中狀態與選中分頁籤。'
+        }
+      ],
+      mockPool: [
+        {
+          speaker: '陳柏翰（前端開發）',
+          text: '剛剛測試了新段落補進來的節奏，如果是手動觸發或即時串流進來，保留原本閱讀位置並顯示提示鈕，在長會議裡真的實用很多。',
+          newTask: {
+            id: 'ACT-04',
+            status: 'missing_due',
+            title: '確認新分段提示鈕在窄螢幕下的置中與避讓位置',
+            owner: '陳柏翰',
+            due: '',
+            clarified: true,
+            prompt: '陳柏翰：「保留原本閱讀位置並顯示提示鈕…」→ 建議補上行動截止日。'
+          }
+        },
+        {
+          speaker: '林奕辰（產品企劃）',
+          text: '如果某個待確認項目在會中當場講清楚了，只要補齊條件並點選確認就能立刻移到「已確認清單」，後續匯出紀要時也能選擇只匯出已確認項目。',
+          newTask: {
+            id: 'ACT-05',
+            status: 'ambiguous',
+            title: '定義「匯出紀要」是否預設包含尚未確認的草稿項',
+            owner: '林奕辰',
+            due: '2026-11-27',
+            clarified: false,
+            prompt: '林奕辰：「匯出紀要時也會自動分區整理。」→ 需確認匯出格式是否標註未確認草稿。'
+          }
+        },
+        {
+          speaker: '周子晴（介面設計）',
+          text: '切到鼠尾草綠之後，整體安靜沉穩很多，很適合設計評圖或深度共創場次；陶土橘則很有推進節奏的溫度。',
+          newTask: {
+            id: 'ACT-06',
+            status: 'missing_owner',
+            title: '建立不同會議類型（週會／共創／決策會）的預設強調色建議',
+            owner: '未指定',
+            due: '2026-11-30',
+            clarified: true,
+            prompt: '周子晴：「適合設計評圖或深度共創場次…」→ 尚未指定負責整理此建議的人員。'
+          }
+        }
+      ],
+      mockCursor: 0
+    };
+
+    const els = {
+      pendingList: document.getElementById('pendingTaskList'),
+      confirmedList: document.getElementById('confirmedTaskList'),
+      pendingCountChip: document.getElementById('pendingCountChip'),
+      confirmedCountChip: document.getElementById('confirmedCountChip'),
+      pendingAlertBadge: document.getElementById('pendingAlertBadge'),
+      syncStatusText: document.getElementById('syncStatusText'),
+      pendingSearch: document.getElementById('pendingSearchInput'),
+      confirmedSearch: document.getElementById('confirmedSearchInput'),
+      filterPills: document.getElementById('pendingFilterPills'),
+      selectAllPendingCheckbox: document.getElementById('selectAllPendingCheckbox'),
+      batchActionBar: document.getElementById('batchActionBar'),
+      selectedCountLabel: document.getElementById('selectedCountLabel'),
+      batchOwnerSelect: document.getElementById('batchOwnerSelect'),
+      batchConfirmBtn: document.getElementById('batchConfirmBtn'),
+      batchDismissBtn: document.getElementById('batchDismissBtn'),
+      timerDisplay: document.getElementById('timerDisplay'),
+      segmentCountNum: document.getElementById('segmentCountNum'),
+      segmentIntervalSelect: document.getElementById('segmentIntervalSelect'),
+      toggleRecordBtn: document.getElementById('toggleRecordBtn'),
+      simulateStreamBtn: document.getElementById('simulateStreamBtn'),
+      streamContent: document.getElementById('streamContent'),
+      newSegmentBanner: document.getElementById('newSegmentBanner'),
+      transcriptUnreadDot: document.getElementById('transcriptUnreadDot'),
+      tabBtns: document.querySelectorAll('.tab-btn'),
+      accentBtns: document.querySelectorAll('.accent-btn'),
+      refreshBtn: document.getElementById('refreshBtn'),
+      exportMenuBtn: document.getElementById('exportMenuBtn'),
+      exportMenu: document.getElementById('exportMenu'),
+      exportDropdownWrap: document.getElementById('exportDropdownWrap'),
+      archiveBtn: document.getElementById('archiveBtn'),
+      sessionStatusPill: document.getElementById('sessionStatusPill'),
+      sessionStatusText: document.getElementById('sessionStatusText'),
+      toast: document.getElementById('toast')
+    };
+
+    function showToast(msg) {
+      els.toast.textContent = msg;
+      els.toast.classList.add('show');
+      clearTimeout(showToast._timer);
+      showToast._timer = setTimeout(() => {
+        els.toast.classList.remove('show');
+      }, 2500);
+    }
+
+    function updateSyncTimestamp() {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      const ss = String(now.getSeconds()).padStart(2, '0');
+      els.syncStatusText.textContent = `• ${hh}:${mm}:${ss} 已同步`;
+    }
+
+    function formatDuration(totalSec) {
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      return [h, m, s].map(v => String(v).padStart(2, '0')).join(':');
+    }
+
+    function computeTaskStatus(task) {
+      if (!task.owner || task.owner === '未指定') {
+        return { code: 'missing_owner', label: '缺負責人', badgeClass: 'badge-missing-owner' };
+      }
+      if (!task.due) {
+        return { code: 'missing_due', label: '缺截止日', badgeClass: 'badge-missing-due' };
+      }
+      if (!task.clarified) {
+        return { code: 'ambiguous', label: '語意模糊', badgeClass: 'badge-ambiguous' };
+      }
+      return { code: 'ready', label: '條件已齊', badgeClass: 'badge-ready' };
+    }
+
+    function formatShortDate(isoDate) {
+      if (!isoDate) return '尚未設定';
+      const parts = isoDate.split('-');
+      if (parts.length !== 3) return isoDate;
+      return `${parts[1]}/${parts[2]}`;
+    }
+
+    function updateBatchBar() {
+      const count = state.selectedTaskIds.size;
+      els.selectedCountLabel.textContent = `已選 ${count} 項`;
+      els.batchActionBar.classList.toggle('visible', count > 0 && !state.isArchived);
+      els.selectAllPendingCheckbox.checked =
+        state.pendingTasks.length > 0 && count === state.pendingTasks.length;
+    }
+
+    // 渲染待確認清單（支援行內補齊負責人、截止日、語意改寫與跳轉來源）
+    function renderPendingTasks() {
+      const q = state.pendingSearch.trim().toLowerCase();
+      const filtered = state.pendingTasks.filter(item => {
+        const computed = computeTaskStatus(item);
+        const matchFilter = state.pendingFilter === 'all' || computed.code === state.pendingFilter;
+        const matchQuery =
+          !q ||
+          item.id.toLowerCase().includes(q) ||
+          item.title.toLowerCase().includes(q) ||
+          item.owner.toLowerCase().includes(q) ||
+          (item.due && item.due.includes(q)) ||
+          item.prompt.toLowerCase().includes(q);
+        return matchFilter && matchQuery;
+      });
+
+      els.pendingCountChip.textContent = `${state.pendingTasks.length} 項`;
+      if (state.pendingTasks.length > 0) {
+        els.pendingAlertBadge.textContent = `待確認 ${state.pendingTasks.length} 項需釐清`;
+        els.pendingAlertBadge.classList.remove('all-clear');
+      } else {
+        els.pendingAlertBadge.textContent = '待確認項目已全數釐清';
+        els.pendingAlertBadge.classList.add('all-clear');
+      }
+
+      updateBatchBar();
+
+      if (filtered.length === 0) {
+        els.pendingList.innerHTML = `<div class="empty-state">目前沒有符合篩選條件的待確認項目。</div>`;
+        return;
+      }
+
+      els.pendingList.innerHTML = filtered
+        .map(item => {
+          const st = computeTaskStatus(item);
+          const isReady = st.code === 'ready';
+          const isChecked = state.selectedTaskIds.has(item.id);
+          const isEditingTitle = state.editingTitleTaskId === item.id;
+          const disabledAttr = state.isArchived ? 'disabled' : '';
+
+          const ownerOptions = TEAM_MEMBERS.map(
+            m => `<option value="${m}" ${item.owner === m ? 'selected' : ''}>${m}</option>`
+          ).join('');
+
+          return `
+            <div class="task-row" id="task-card-${item.id}" data-id="${item.id}">
+              <input
+                type="checkbox"
+                class="task-select-checkbox"
+                aria-label="選取項目 ${item.id}"
+                ${isChecked ? 'checked' : ''}
+                ${disabledAttr}
+                onchange="toggleSelectTask('${item.id}', this.checked)"
+              />
+              <div class="task-main">
+                <div class="task-top-line">
+                  <div class="task-title-wrap">
+                    <span class="task-id tabular-nums">${item.id}</span>
+                    <span class="status-badge ${st.badgeClass}">${st.label}</span>
+                    ${
+                      isEditingTitle && !state.isArchived
+                        ? `<input
+                            type="text"
+                            class="clarify-input"
+                            id="title-input-${item.id}"
+                            value="${escapeHtml(item.title)}"
+                            onkeydown="handleTitleKeydown(event, '${item.id}')"
+                            onblur="saveTaskTitle('${item.id}', this.value)"
+                          />`
+                        : `<span
+                            class="task-title"
+                            title="點擊可直接改寫明確行動描述"
+                            onclick="startEditTitle('${item.id}')"
+                          >${escapeHtml(item.title)}</span>`
+                    }
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-xs ${isReady ? 'btn-primary' : 'btn-soft'}"
+                    ${disabledAttr}
+                    onclick="confirmTask('${item.id}')"
+                    title="${isReady ? '條件已齊全，立即確認收斂' : '確認並移入已確認清單'}"
+                  >
+                    ${isReady ? '✓ 確認定案' : '直接確認'}
+                  </button>
+                </div>
+
+                <!-- 行內快速補齊控制列 -->
+                <div class="inline-edit-bar">
+                  <label class="inline-field ${!item.owner || item.owner === '未指定' ? 'missing' : ''}">
+                    <span>負責人</span>
+                    <select ${disabledAttr} onchange="updateTaskOwner('${item.id}', this.value)">
+                      ${ownerOptions}
+                    </select>
+                  </label>
+
+                  <label class="inline-field ${!item.due ? 'missing' : ''}">
+                    <span>截止日</span>
+                    <input
+                      type="date"
+                      class="tabular-nums"
+                      value="${item.due}"
+                      ${disabledAttr}
+                      onchange="updateTaskDue('${item.id}', this.value)"
+                    />
+                  </label>
+
+                  ${
+                    !item.due && !state.isArchived
+                      ? `<div class="quick-due-chips">
+                          <button type="button" class="quick-chip" onclick="updateTaskDue('${item.id}', '2026-11-27')">本週五</button>
+                          <button type="button" class="quick-chip" onclick="updateTaskDue('${item.id}', '2026-11-30')">下週一</button>
+                        </div>`
+                      : ''
+                  }
+                </div>
+
+                ${
+                  st.code === 'ambiguous' && !state.isArchived
+                    ? `<div class="clarify-box">
+                        <input
+                          type="text"
+                          class="clarify-input"
+                          placeholder="補上具體驗收方式或清楚動詞以解除「語意模糊」…"
+                          value="${escapeHtml(item.title)}"
+                          onkeydown="if(event.key==='Enter'){ clarifyTask('${item.id}', this.value); }"
+                          id="clarify-input-${item.id}"
+                        />
+                        <button
+                          type="button"
+                          class="btn btn-xs btn-primary"
+                          onclick="clarifyTask('${item.id}', document.getElementById('clarify-input-${item.id}').value)"
+                        >
+                          釐清完成
+                        </button>
+                      </div>`
+                    : ''
+                }
+
+                <div class="task-prompt-quote">
+                  <span>${escapeHtml(item.prompt)}</span>
+                  <button
+                    type="button"
+                    class="jump-link"
+                    onclick="jumpToSegment('${item.sourceSegmentId}', '${item.id}')"
+                    title="跳轉至右側逐字稿對應片段"
+                  >
+                    ↗ 來源 ${escapeHtml(item.sourceTime)}
+                  </button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      if (state.editingTitleTaskId) {
+        const inp = document.getElementById(`title-input-${state.editingTitleTaskId}`);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      }
+    }
+
+    // 行內編輯處理函式
+    window.toggleSelectTask = function (taskId, checked) {
+      if (checked) {
+        state.selectedTaskIds.add(taskId);
+      } else {
+        state.selectedTaskIds.delete(taskId);
+      }
+      updateBatchBar();
+    };
+
+    window.updateTaskOwner = function (taskId, newOwner) {
+      const task = state.pendingTasks.find(t => t.id === taskId);
+      if (!task) return;
+      task.owner = newOwner;
+      updateSyncTimestamp();
+      renderPendingTasks();
+      showToast(`已將 ${taskId} 負責人更新為「${newOwner}」`);
+    };
+
+    window.updateTaskDue = function (taskId, newDue) {
+      const task = state.pendingTasks.find(t => t.id === taskId);
+      if (!task) return;
+      task.due = newDue;
+      updateSyncTimestamp();
+      renderPendingTasks();
+      showToast(newDue ? `已設定 ${taskId} 截止日為 ${newDue}` : `已清除 ${taskId} 截止日`);
+    };
+
+    window.startEditTitle = function (taskId) {
+      if (state.isArchived) return;
+      state.editingTitleTaskId = taskId;
+      renderPendingTasks();
+    };
+
+    window.handleTitleKeydown = function (e, taskId) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveTaskTitle(taskId, e.target.value);
+      } else if (e.key === 'Escape') {
+        state.editingTitleTaskId = null;
+        renderPendingTasks();
+      }
+    };
+
+    window.saveTaskTitle = function (taskId, newVal) {
+      const task = state.pendingTasks.find(t => t.id === taskId);
+      state.editingTitleTaskId = null;
+      if (task && newVal.trim()) {
+        task.title = newVal.trim();
+        task.clarified = true;
+        updateSyncTimestamp();
+        showToast(`已更新 ${taskId} 行動描述`);
+      }
+      renderPendingTasks();
+    };
+
+    window.clarifyTask = function (taskId, clarifiedText) {
+      const task = state.pendingTasks.find(t => t.id === taskId);
+      if (!task) return;
+      if (clarifiedText && clarifiedText.trim()) {
+        task.title = clarifiedText.trim();
+      }
+      task.clarified = true;
+      updateSyncTimestamp();
+      renderPendingTasks();
+      showToast(`已完成 ${taskId} 語意釐清`);
+    };
+
+    // 確認單筆 -> 移入已確認清單
+    window.confirmTask = function (taskId) {
+      if (state.isArchived) return;
+      const idx = state.pendingTasks.findIndex(t => t.id === taskId);
+      if (idx === -1) return;
+      const [moved] = state.pendingTasks.splice(idx, 1);
+      state.selectedTaskIds.delete(taskId);
+      state.confirmedTasks.unshift({
+        id: moved.id,
+        title: moved.title,
+        owner: moved.owner === '未指定' ? '會後指派中' : moved.owner,
+        due: moved.due || '待補期限',
+        sourceSegmentId: moved.sourceSegmentId,
+        sourceTime: moved.sourceTime
+      });
+      updateSyncTimestamp();
+      renderPendingTasks();
+      renderConfirmedTasks();
+      renderStreamPanel(false);
+      showToast(`已確認「${moved.id}」並移入已確認清單`);
+    };
+
+    // 退回已確認項目 -> 還原至待確認工作台
+    window.unconfirmTask = function (taskId) {
+      if (state.isArchived) return;
+      const idx = state.confirmedTasks.findIndex(t => t.id === taskId);
+      if (idx === -1) return;
+      const [restored] = state.confirmedTasks.splice(idx, 1);
+      state.pendingTasks.unshift({
+        id: restored.id,
+        status: 'ready',
+        title: restored.title,
+        owner: restored.owner === '會後指派中' ? '未指定' : restored.owner,
+        due: restored.due === '待補期限' ? '' : restored.due,
+        clarified: true,
+        sourceSegmentId: restored.sourceSegmentId || 'seg-1',
+        sourceTime: restored.sourceTime || '00:02:14',
+        prompt: '從「已確認清單」退回重新檢視與修訂。'
+      });
+      updateSyncTimestamp();
+      renderPendingTasks();
+      renderConfirmedTasks();
+      renderStreamPanel(false);
+      showToast(`已將「${restored.id}」退回待確認工作台`);
+    };
+
+    // 雙向跳轉：左側任務 -> 右側逐字稿段落
+    window.jumpToSegment = function (segmentId, taskId) {
+      state.activeTab = 'transcript';
+      els.tabBtns.forEach(btn => {
+        const active = btn.dataset.tab === 'transcript';
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      renderStreamPanel(false);
+
+      requestAnimationFrame(() => {
+        const targetEl = document.getElementById(segmentId);
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          targetEl.classList.remove('flash-highlight');
+          void targetEl.offsetWidth;
+          targetEl.classList.add('flash-highlight');
+          setTimeout(() => targetEl.classList.remove('flash-highlight'), 2200);
+          showToast(`已定位至 ${taskId} 的來源對話段落`);
+        }
+      });
+    };
+
+    // 雙向跳轉：右側逐字稿 -> 左側對應任務卡
+    window.jumpToTask = function (taskId) {
+      const pendingMatch = state.pendingTasks.find(t => t.id === taskId);
+      if (pendingMatch) {
+        state.pendingFilter = 'all';
+        state.pendingSearch = '';
+        els.pendingSearch.value = '';
+        els.filterPills.querySelectorAll('.filter-pill').forEach(p => {
+          p.classList.toggle('active', p.dataset.filter === 'all');
+        });
+        renderPendingTasks();
+
+        requestAnimationFrame(() => {
+          const cardEl = document.getElementById(`task-card-${taskId}`);
+          if (cardEl) {
+            cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            cardEl.classList.remove('flash-highlight');
+            void cardEl.offsetWidth;
+            cardEl.classList.add('flash-highlight');
+            setTimeout(() => cardEl.classList.remove('flash-highlight'), 2200);
+          }
+        });
+        return;
+      }
+
+      const confirmedMatch = state.confirmedTasks.find(t => t.id === taskId);
+      if (confirmedMatch) {
+        showToast(`「${taskId}」已收斂至下方已確認清單`);
+      }
+    };
+
+    // 渲染已確認清單
+    function renderConfirmedTasks() {
+      const q = state.confirmedSearch.trim().toLowerCase();
+      const filtered = state.confirmedTasks.filter(item => {
+        return (
+          !q ||
+          item.id.toLowerCase().includes(q) ||
+          item.title.toLowerCase().includes(q) ||
+          item.owner.toLowerCase().includes(q) ||
+          item.due.toLowerCase().includes(q)
+        );
+      });
+
+      els.confirmedCountChip.textContent = `${state.confirmedTasks.length} 項`;
+
+      if (filtered.length === 0) {
+        els.confirmedList.innerHTML = `<div class="empty-state">找不到符合搜尋的已確認項目。</div>`;
+        return;
+      }
+
+      els.confirmedList.innerHTML = filtered
+        .map(
+          item => `
+          <div class="confirmed-item">
+            <div class="confirmed-body">
+              <div class="confirmed-title">${escapeHtml(item.title)}</div>
+              <div class="confirmed-meta">
+                <span class="status-badge badge-confirmed">已確認</span>
+                <span class="tabular-nums">${escapeHtml(item.id)}</span>
+                <span>負責人：${escapeHtml(item.owner)}</span>
+                <span class="tabular-nums">期限：${escapeHtml(formatShortDate(item.due))}</span>
+              </div>
+            </div>
+            ${
+              !state.isArchived
+                ? `<button
+                    type="button"
+                    class="btn btn-xs btn-ghost"
+                    onclick="unconfirmTask('${item.id}')"
+                    title="退回待確認工作台重新修改"
+                  >
+                    退回
+                  </button>`
+                : ''
+            }
+          </div>
+        `
+        )
+        .join('');
+    }
+
+    // 渲染右側內容呈現區
+    function renderStreamPanel(autoScrollBottom = false) {
+      els.segmentCountNum.textContent = state.transcripts.length;
+      els.transcriptUnreadDot.classList.toggle(
+        'visible',
+        state.hasUnseenNewSegment && state.activeTab !== 'transcript'
+      );
+
+      if (state.activeTab === 'transcript') {
+        els.streamContent.innerHTML = state.transcripts
+          .map(seg => {
+            const linkedPending = state.pendingTasks.filter(t => t.sourceSegmentId === seg.id);
+            const linkedConfirmed = state.confirmedTasks.filter(t => t.sourceSegmentId === seg.id);
+            const badgesHtml = [
+              ...linkedPending.map(
+                t =>
+                  `<button type="button" class="linked-task-chip" onclick="jumpToTask('${t.id}')" title="定位左側待確認項目">⚡ ${t.id} 待確認</button>`
+              ),
+              ...linkedConfirmed.map(
+                t =>
+                  `<button type="button" class="linked-task-chip" onclick="jumpToTask('${t.id}')" title="查看已確認項目">✓ ${t.id}</button>`
+              )
+            ].join('');
+
+            return `
+              <article class="transcript-entry ${seg.isFocus ? 'active-focus' : ''}" id="${seg.id}">
+                <div class="transcript-head">
+                  <div class="transcript-head-left">
+                    <span class="timestamp tabular-nums">${escapeHtml(seg.time)}</span>
+                    <span class="speaker-name">${escapeHtml(seg.speaker)}</span>
+                    <span class="segment-tag">${escapeHtml(seg.segmentLabel)}</span>
+                  </div>
+                  ${badgesHtml ? `<div class="linked-tasks-wrap">${badgesHtml}</div>` : ''}
+                </div>
+                <p class="transcript-body">${escapeHtml(seg.text)}</p>
+              </article>
+            `;
+          })
+          .join('');
+
+        if (autoScrollBottom) {
+          els.streamContent.scrollTop = els.streamContent.scrollHeight;
+          state.hasUnseenNewSegment = false;
+        }
+        els.newSegmentBanner.classList.toggle('visible', state.hasUnseenNewSegment);
+      } else {
+        els.newSegmentBanner.classList.remove('visible');
+        if (state.activeTab === 'summary') {
+          els.streamContent.innerHTML = state.summaries
+            .map(
+              block => `
+              <div class="summary-block">
+                <div class="summary-top">
+                  <div class="summary-stage tabular-nums">${escapeHtml(block.stage)}</div>
+                </div>
+                <h3 class="summary-heading">${escapeHtml(block.title)}</h3>
+                <p class="summary-text">${escapeHtml(block.body)}</p>
+              </div>
+            `
+            )
+            .join('');
+        } else {
+          els.streamContent.innerHTML = state.references
+            .map(
+              ref => `
+              <div class="summary-block">
+                <div class="summary-top">
+                  <div class="summary-stage tabular-nums">${escapeHtml(ref.stage)}</div>
+                  <span class="ref-status-pill ${ref.statusType}">${escapeHtml(ref.statusLabel)}</span>
+                </div>
+                <h3 class="summary-heading">${escapeHtml(ref.title)}</h3>
+                <p class="summary-text">${escapeHtml(ref.body)}</p>
+              </div>
+            `
+            )
+            .join('');
+        }
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // 計時器每秒更新
+    setInterval(() => {
+      if (state.isRecording && !state.isArchived) {
+        state.elapsedSeconds += 1;
+        els.timerDisplay.textContent = formatDuration(state.elapsedSeconds);
+      }
+    }, 1000);
+
+    // 批次操作事件
+    els.selectAllPendingCheckbox.addEventListener('change', e => {
+      if (state.isArchived) return;
+      if (e.target.checked) {
+        state.pendingTasks.forEach(t => state.selectedTaskIds.add(t.id));
+      } else {
+        state.selectedTaskIds.clear();
+      }
+      renderPendingTasks();
+    });
+
+    els.batchOwnerSelect.addEventListener('change', e => {
+      const chosenOwner = e.target.value;
+      if (!chosenOwner || state.selectedTaskIds.size === 0) return;
+      state.pendingTasks.forEach(t => {
+        if (state.selectedTaskIds.has(t.id)) {
+          t.owner = chosenOwner;
+        }
+      });
+      e.target.value = '';
+      updateSyncTimestamp();
+      renderPendingTasks();
+      showToast(`已批次指派 ${state.selectedTaskIds.size} 項給「${chosenOwner}」`);
+    });
+
+    els.batchConfirmBtn.addEventListener('click', () => {
+      if (state.selectedTaskIds.size === 0) return;
+      const ids = Array.from(state.selectedTaskIds);
+      ids.forEach(id => {
+        const idx = state.pendingTasks.findIndex(t => t.id === id);
+        if (idx !== -1) {
+          const [moved] = state.pendingTasks.splice(idx, 1);
+          state.confirmedTasks.unshift({
+            id: moved.id,
+            title: moved.title,
+            owner: moved.owner === '未指定' ? '會後指派中' : moved.owner,
+            due: moved.due || '待補期限',
+            sourceSegmentId: moved.sourceSegmentId,
+            sourceTime: moved.sourceTime
+          });
+        }
+      });
+      state.selectedTaskIds.clear();
+      updateSyncTimestamp();
+      renderPendingTasks();
+      renderConfirmedTasks();
+      renderStreamPanel(false);
+      showToast(`已批次確認 ${ids.length} 項並移入已確認清單`);
+    });
+
+    els.batchDismissBtn.addEventListener('click', () => {
+      if (state.selectedTaskIds.size === 0) return;
+      const count = state.selectedTaskIds.size;
+      state.pendingTasks = state.pendingTasks.filter(t => !state.selectedTaskIds.has(t.id));
+      state.selectedTaskIds.clear();
+      updateSyncTimestamp();
+      renderPendingTasks();
+      renderStreamPanel(false);
+      showToast(`已忽略 ${count} 項非行動雜訊`);
+    });
+
+    // 切換錄音狀態
+    els.toggleRecordBtn.addEventListener('click', () => {
+      if (state.isArchived) return;
+      state.isRecording = !state.isRecording;
+      els.toggleRecordBtn.textContent = state.isRecording ? '暫停錄音' : '繼續錄音';
+      showToast(state.isRecording ? '已恢復即時錄音與分段計時' : '已暫停錄音計時');
+    });
+
+    // 分段設定變更
+    els.segmentIntervalSelect.addEventListener('change', e => {
+      state.segmentInterval = e.target.value;
+      const labelMap = {
+        '3m': '每 3 分鐘自動分段',
+        '5m': '每 5 分鐘自動分段',
+        'topic': '依議題轉折分段'
+      };
+      showToast(`分段規則已更新為「${labelMap[state.segmentInterval]}」`);
+    });
+
+    // 模擬新增一筆轉錄串流（同步建立雙向關聯）
+    els.simulateStreamBtn.addEventListener('click', () => {
+      if (state.isArchived) return;
+      const sample = state.mockPool[state.mockCursor % state.mockPool.length];
+      state.mockCursor += 1;
+
+      state.transcripts.forEach(t => (t.isFocus = false));
+      const nextIndex = state.transcripts.length + 1;
+      const newSegId = `seg-${nextIndex}`;
+      const currentTimeStr = formatDuration(state.elapsedSeconds);
+
+      const newSeg = {
+        id: newSegId,
+        time: currentTimeStr,
+        speaker: sample.speaker,
+        segmentLabel: `第 ${nextIndex} 段 · 最新進場`,
+        text: sample.text,
+        isFocus: true
+      };
+      state.transcripts.push(newSeg);
+
+      if (sample.newTask && !state.pendingTasks.some(t => t.id === sample.newTask.id)) {
+        state.pendingTasks.unshift({
+          ...sample.newTask,
+          sourceSegmentId: newSegId,
+          sourceTime: currentTimeStr
+        });
+        renderPendingTasks();
+      }
+
+      if (state.activeTab === 'transcript') {
+        const isNearBottom =
+          els.streamContent.scrollHeight - els.streamContent.scrollTop - els.streamContent.clientHeight < 90;
+        if (isNearBottom) {
+          state.hasUnseenNewSegment = false;
+          renderStreamPanel(true);
+        } else {
+          state.hasUnseenNewSegment = true;
+          renderStreamPanel(false);
+        }
+      } else {
+        state.hasUnseenNewSegment = true;
+        renderStreamPanel(false);
+      }
+
+      updateSyncTimestamp();
+      showToast(`已新增第 ${nextIndex} 段轉錄並自動關聯行動項`);
+    });
+
+    // 點擊「↓ 有新分段更新」
+    els.newSegmentBanner.addEventListener('click', () => {
+      state.activeTab = 'transcript';
+      els.tabBtns.forEach(btn => {
+        const active = btn.dataset.tab === 'transcript';
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      state.hasUnseenNewSegment = false;
+      renderStreamPanel(true);
+    });
+
+    // 分頁切換
+    els.tabBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeTab = btn.dataset.tab;
+        els.tabBtns.forEach(b => {
+          const isCurrent = b === btn;
+          b.classList.toggle('active', isCurrent);
+          b.setAttribute('aria-selected', String(isCurrent));
+        });
+        renderStreamPanel(false);
+      });
+    });
+
+    // 主強調色切換
+    els.accentBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const chosen = btn.dataset.accentChoice;
+        document.body.setAttribute('data-accent', chosen);
+        els.accentBtns.forEach(b => b.classList.toggle('active', b === btn));
+        showToast(chosen === 'terracotta' ? '主強調色已切換為陶土橘' : '主強調色已切換為鼠尾草綠');
+      });
+    });
+
+    // 篩選與搜尋監聽
+    els.filterPills.addEventListener('click', e => {
+      const pill = e.target.closest('.filter-pill');
+      if (!pill) return;
+      state.pendingFilter = pill.dataset.filter;
+      els.filterPills.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p === pill));
+      renderPendingTasks();
+    });
+
+    els.pendingSearch.addEventListener('input', e => {
+      state.pendingSearch = e.target.value;
+      renderPendingTasks();
+    });
+
+    els.confirmedSearch.addEventListener('input', e => {
+      state.confirmedSearch = e.target.value;
+      renderConfirmedTasks();
+    });
+
+    // 局部刷新
+    els.refreshBtn.addEventListener('click', () => {
+      renderPendingTasks();
+      renderConfirmedTasks();
+      renderStreamPanel(false);
+      updateSyncTimestamp();
+      showToast('已完成局部刷新，待確認與串流狀態已同步');
+    });
+
+    // 匯出下拉選單邏輯
+    function buildMarkdown(includePending = true) {
+      const lines = [
+        '# Q4 策展型知識工作台體驗優化與上架節奏對齊',
+        `場次編號：#2026-1123-02｜時長：${formatDuration(state.elapsedSeconds)}｜分段數：${state.transcripts.length}`,
+        '',
+        '## 已確認決議與行動項',
+        ...(state.confirmedTasks.length
+          ? state.confirmedTasks.map(
+              t => `- [${t.id}] ${t.title} — 負責人：${t.owner}｜期限：${t.due}（來源 ${t.sourceTime || ''}）`
+            )
+          : ['- （尚無已確認項目）'])
+      ];
+
+      if (includePending) {
+        lines.push(
+          '',
+          '## 待確認草稿項（需會後追蹤）',
+          ...(state.pendingTasks.length
+            ? state.pendingTasks.map(t => {
+                const st = computeTaskStatus(t);
+                return `- [${t.id}] (${st.label}) ${t.title} — 負責人：${t.owner}｜截止日：${t.due || '尚未設定'}`;
+              })
+            : ['- （已全數釐清）'])
+        );
+      }
+      return lines.join('\n');
+    }
+
+    els.exportMenuBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      const isOpen = els.exportMenu.classList.toggle('open');
+      els.exportMenuBtn.setAttribute('aria-expanded', String(isOpen));
+    });
+
+    document.addEventListener('click', e => {
+      if (!els.exportDropdownWrap.contains(e.target)) {
+        els.exportMenu.classList.remove('open');
+        els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    els.exportMenu.addEventListener('click', async e => {
+      const item = e.target.closest('.dropdown-item');
+      if (!item) return;
+      const action = item.dataset.exportAction;
+      els.exportMenu.classList.remove('open');
+      els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+
+      if (action === 'copy-clipboard') {
+        const md = buildMarkdown(true);
+        try {
+          await navigator.clipboard.writeText(md);
+          showToast('已複製完整 Markdown 紀要至剪貼簿');
+        } catch {
+          showToast('剪貼簿權限受限，請改用下載檔案');
+        }
+        return;
+      }
+
+      const includePending = action === 'download-all';
+      const md = buildMarkdown(includePending);
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = includePending
+        ? 'meeting-minutes-full-2026-1123.md'
+        : 'meeting-actions-confirmed-2026-1123.md';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(includePending ? '已下載完整會議紀要 (.md)' : '已下載「僅已確認」行動清單 (.md)');
+    });
+
+    // 封存與嚴格唯讀狀態鎖定
+    function applyArchiveLockState() {
+      const locked = state.isArchived;
+      els.toggleRecordBtn.disabled = locked;
+      els.segmentIntervalSelect.disabled = locked;
+      els.simulateStreamBtn.disabled = locked;
+      els.selectAllPendingCheckbox.disabled = locked;
+
+      if (locked) {
+        state.isRecording = false;
+        state.selectedTaskIds.clear();
+        state.editingTitleTaskId = null;
+        els.toggleRecordBtn.textContent = '已封存鎖定';
+        els.sessionStatusPill.classList.add('archived');
+        els.sessionStatusText.textContent = '已封存 · 唯讀定稿模式';
+        els.archiveBtn.textContent = '解除封存（修訂）';
+      } else {
+        els.toggleRecordBtn.textContent = state.isRecording ? '暫停錄音' : '繼續錄音';
+        els.sessionStatusPill.classList.remove('archived');
+        els.sessionStatusText.textContent = '進行中 · 產品與設計週會';
+        els.archiveBtn.textContent = '封存場次';
+      }
+
+      renderPendingTasks();
+      renderConfirmedTasks();
+    }
+
+    els.archiveBtn.addEventListener('click', () => {
+      state.isArchived = !state.isArchived;
+      applyArchiveLockState();
+      updateSyncTimestamp();
+      showToast(
+        state.isArchived
+          ? '場次已封存並鎖定編輯，進入唯讀檢視模式'
+          : '已解除封存，恢復可編輯與錄音控制'
+      );
+    });
+
+    // 初始渲染
+    els.timerDisplay.textContent = formatDuration(state.elapsedSeconds);
+    updateSyncTimestamp();
+    renderPendingTasks();
+    renderConfirmedTasks();
+    renderStreamPanel(true);
+  </script>
+</body>
+</html>

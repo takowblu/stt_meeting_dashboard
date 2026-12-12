@@ -1,0 +1,48 @@
+{
+  "session_id": "2026-11-24_synthetic_kickoff",
+  "topic_slug": "usability-test",
+  "title": "試營運準備會議（合成資料）",
+  "status": "active",
+  "created_at": "2026-11-24T09:00:00+08:00",
+  "archived_at": null,
+  "version": 1,
+  "pm_locked_speakers": {
+    "SPK_01": "林怡君",
+    "SPK_02": "陳柏宇",
+    "SPK_03": "周雅婷"
+  },
+  "processed_files": [],
+  "pending_items": [
+    {
+      "id": "PEND-SYN-02",
+      "title": "確認資料保留期限是否需要調整",
+      "owner": "未定",
+      "due": "未定",
+      "issue_reasons": [
+        "MISSING_OWNER",
+        "VAGUE_DEADLINE",
+        "CONDITIONAL_COMMITMENT"
+      ],
+      "source_session": "2026-11-24_synthetic_kickoff",
+      "is_carried_over": false,
+      "prompt": "PM 確認：請指派負責人，並確認是否要調整資料保留期限及預計完成日期。",
+      "clarified": false,
+      "source_segment_id": "seg_001",
+      "source_time": "09:04:30",
+      "pm_confirmed": false
+    }
+  ],
+  "confirmed_items": [
+    {
+      "id": "CONF-SYN-01",
+      "title": "提交試營運檢查表",
+      "owner": "陳柏宇",
+      "due": "2026-12-03",
+      "source_session": "2026-11-24_synthetic_kickoff",
+      "source_segment_id": "seg_001",
+      "source_time": "09:03:10",
+      "confirmed_at": "2026-11-24T09:03:10+08:00",
+      "confirmed_by": "AI（合成測試分類）"
+    }
+  ]
+}

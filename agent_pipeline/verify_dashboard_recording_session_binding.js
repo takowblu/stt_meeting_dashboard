@@ -1,0 +1,106 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+
+const html = fs.readFileSync(path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html"), "utf8").replace(/\r\n/g, "\n");
+const start = html.indexOf("    async function toggleRecording(");
+const end = html.indexOf("\n    function chunkNumberFromName", start);
+assert.ok(start >= 0 && end > start, "canonical microphone recording lifecycle exists");
+const source = html.slice(start, end);
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+class FakeElement {
+  constructor() { this.disabled = false; this.hidden = false; this.textContent = ""; this.className = ""; this.innerHTML = ""; this.value = ""; }
+}
+
+async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
+  const ids = ["btnRecToggle", "btnCutManual", "micSelector", "recDot", "btnStopRecordingDuringRefresh", "recTimerText", "btnRetryRecordingSave", "chunkCountText", "audioUploadStatus"];
+  const elements = new Map(ids.map(id => [id, new FakeElement()]));
+  const messages = [];
+  const recorders = [];
+  const writes = [];
+  const pendingWrite = deferred();
+  const stream = { getTracks: () => [{ stop() {} }] };
+  let getUserMediaCalls = 0;
+  class FakeMediaRecorder {
+    static isTypeSupported() { return true; }
+    constructor(_stream, options = {}) { this.mimeType = options.mimeType || "audio/webm"; this.state = "inactive"; recorders.push(this); }
+    start() { this.state = "recording"; }
+    stop() { this.state = "inactive"; }
+    emitDelayedStop() {
+      this.ondataavailable({ data: new Blob(["synthetic-A-segment"], { type: this.mimeType }) });
+      return this.onstop();
+    }
+  }
+  const api = new Function(
+    "document", "navigator", "MediaRecorder", "Blob", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+    "ensureDirectoryAuthorized", "enumerateAudioInputs", "saveChunkToInbox", "showToast", "alert", "console", "disableLocalStt",
+    "currentTopicSlug", "currentSessionId", "rootDirHandle", "isAudioImportActive", "mediaStream", "mediaRecorder",
+    "audioChunks", "isRecordingActive", "recordingStartTime", "timerIntervalId", "chunkIntervalSec", "chunkCounter",
+    "autoChunkTimerId", "recordingTarget", "recordingPendingSaves", "recordingFinalizing", "recordingStopEventPending", "failedRecordingSave",
+    "recordingStartPending", "streamingMicrophoneStarting", "activeStreamingMicrophone", "localSttEnabled", "localSttWorkerReady", "localSttStreamingMode", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration",
+    "openRecordingSttPrompt", "setLocalSttStatus",
+    `${source}\nreturn {
+      toggleRecording, stopAllRecording, triggerManualChunk, retryFailedRecordingSave, refreshRecordingStatusUI,
+      setSelected(topic, session) { currentTopicSlug = topic; currentSessionId = session; refreshRecordingStatusUI(); },
+      getState() { return { currentTopicSlug, currentSessionId, recordingTarget, recordingPendingSaves, recordingFinalizing, recordingStopEventPending, failedRecordingSave, isRecordingActive }; },
+      getElement: id => document.getElementById(id)
+    };`
+  )(
+    { getElementById: id => elements.get(id) },
+    { mediaDevices: { getUserMedia: async () => { getUserMediaCalls += 1; return stream; } } },
+    FakeMediaRecorder, Blob, () => 1, () => {}, () => 1, () => {},
+    async () => true, async () => {},
+    async (blob, _metadata, target) => { writes.push({ blob, target }); return writes.length === 1 ? pendingWrite.promise : true; },
+    message => messages.push(message), message => { throw new Error(message); }, { warn() {} }, () => {},
+    "topic-A", "session-A", { name: "root-A", async queryPermission() { return "granted"; } }, false, null, null, [], false, 0, null, 60, 0, null, null, 0, false, false, null,
+    false, false, null, true, true, false, null, null, null, 0, () => { throw new Error("STT prompt must not open for a ready workspace route"); }, () => {}
+  );
+
+  await api.toggleRecording();
+  assert.equal(recorders.length, 1, "first microphone recording starts");
+  assert.deepEqual(api.getState().recordingTarget && [api.getState().recordingTarget.topicSlug, api.getState().recordingTarget.sessionId], ["topic-A", "session-A"]);
+
+  api.triggerManualChunk();
+  assert.equal(api.getState().recordingStopEventPending, true, "stop event remains pending after MediaRecorder becomes inactive");
+  api.setSelected("topic-B", "session-B");
+  assert.match(api.getElement("recTimerText").textContent, /topic-A\/session-A/, "owner remains visible while another session is selected");
+  api.stopAllRecording();
+  assert.equal(api.getState().recordingTarget.sessionId, "session-A", "Stop during delayed onstop preserves original target");
+  assert.equal(api.getElement("btnRecToggle").disabled, true, "new recording remains blocked while onstop is unresolved");
+  await api.toggleRecording();
+  assert.equal(getUserMediaCalls, 1, "blocked second start does not request a new microphone stream");
+
+  const onstopTask = recorders[0].emitDelayedStop();
+  assert.equal(writes.length, 1, "delayed onstop reaches the save callback");
+  assert.deepEqual([writes[0].target.topicSlug, writes[0].target.sessionId, writes[0].target.rootHandle.name], ["topic-A", "session-A", "root-A"], "segment bytes are saved only to captured A target");
+  assert.equal(api.getState().recordingPendingSaves, 1, "pending final write is tracked");
+  assert.equal(api.getElement("btnRecToggle").disabled, true, "new recording stays blocked during final write");
+
+  pendingWrite.resolve(false);
+  await onstopTask;
+  assert.equal(api.getState().recordingTarget.sessionId, "session-A", "failed final save retains original owner");
+  assert.equal(api.getElement("btnRetryRecordingSave").hidden, false, "failed final save exposes retry recovery");
+  assert.equal(api.getElement("btnRecToggle").disabled, true, "failed final save continues to block another start");
+  await api.retryFailedRecordingSave();
+  assert.equal(writes.length, 2, "explicit retry reuses the retained segment");
+  assert.deepEqual([writes[1].target.topicSlug, writes[1].target.sessionId, writes[1].target.rootHandle.name], ["topic-A", "session-A", "root-A"], "retry remains bound to the original destination");
+  assert.equal(api.getState().recordingTarget, null, "target clears only after final save resolves");
+  assert.equal(api.getElement("btnRecToggle").disabled, false, "recording can start after final save completes");
+  await api.toggleRecording();
+  assert.equal(recorders.length, 2, "a new recording can then start for selected session B");
+  assert.deepEqual([api.getState().recordingTarget.topicSlug, api.getState().recordingTarget.sessionId], ["topic-B", "session-B"]);
+
+  console.log("PASS: delayed onstop after A→B selection change saves bytes with A's captured topic/session/root and displays A as owner.");
+  console.log("PASS: Stop during delayed onstop blocks another start; failed final save remains visible and retry writes to A before B may start.");
+}
+
+verifyDelayedOnstopAndWriteStayBoundToRecordingOwner().catch(error => {
+  console.error("FAIL: recording session binding:", error);
+  process.exitCode = 1;
+});

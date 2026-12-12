@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "session_id": "synthetic-corrupt-snapshot",
+  "topic_slug": "synthetic-topic",
+  "title": "ISSUE-003 synthetic-corrupt-snapshot",
+  "status": "active",
+  "version": 0,
+  "processed_files": [],
+  "pending_items": [],
+  "confirmed_items": []
+}
