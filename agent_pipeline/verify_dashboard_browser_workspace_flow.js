@@ -31,6 +31,8 @@ assert.match(html, /BrowserWorkspaceStore\.saveSessionData\(rootHandle, data\.to
   "Agent projections write through the active workspace storage port");
 assert.match(html, /id="agentResultImportStatus"[^>]*role="status"[^>]*aria-live="polite"/,
   "Agent import exposes a persistent accessible status region");
+assert.match(html, /id="agentRecoveryNotice"[^>]*role="status"[^>]*aria-live="polite"/,
+  "unresolved Agent recovery exposes a persistent accessible status region");
 assert.match(html, /\.nav-actions\s*\{[^}]*flex-wrap:\s*wrap/,
   "the header action row can wrap when the visible import status needs space");
 assert.match(html, /\.agent-result-import-status\s*\{[^}]*flex:\s*0 1 340px;[^}]*min-width:\s*0/,
@@ -49,6 +51,20 @@ assert.match(importHandler, /setAgentResultImportStatus\(errorMessage, "error"\)
   "failed Agent import leaves a visible error status");
 assert.match(html, /rootDirHandle\?\.isTemporaryWorkspace[\s\S]{0,150}瀏覽器暫存工作區；資料保存在此 Chrome 的網站儲存空間/,
   "session readiness does not label the implicit OPFS workspace as a linked local directory");
+assert.match(html, /const RECOVERY_DIRECTORY_KEY = "workspaceRecoveryDir"/,
+  "the original folder handle for interrupted-publication recovery has its own persistent IndexedDB key");
+assert.match(html, /async function saveRecoveryDirectoryHandleToIDB\([\s\S]{0,450}RECOVERY_DIRECTORY_KEY/,
+  "a permission-denied folder is retained as the recovery target");
+assert.match(html, /async function areSameDirectoryHandles\([\s\S]{0,260}isSameEntry/,
+  "recovery state is cleared only after the original folder is selected");
+const recoveryStart = html.indexOf("    async function recoverBrowserAgentCommitOnLoad(captured)");
+const recoveryEnd = html.indexOf("\n    function openManagementModal", recoveryStart);
+assert.ok(recoveryStart >= 0 && recoveryEnd > recoveryStart, "Agent commit recovery handler resolves");
+const recoveryHandler = html.slice(recoveryStart, recoveryEnd);
+assert.match(recoveryHandler, /setAgentRecoveryNotice\(`本機工作區已重新連結，但 Agent 發布仍待恢復：/,
+  "failed recovery leaves a persistent user-facing status");
+assert.match(recoveryHandler, /if \(!imported\)[\s\S]{0,180}clearRecoveryDirectoryHandleFromIDB/,
+  "recovery marker is cleared only after the original folder was checked and no journal remains");
 
 const uploadStart = html.indexOf("    async function handleAudioFileUpload(files) {");
 const uploadEnd = html.indexOf("\n    function promptManualTranscript()", uploadStart);

@@ -2137,6 +2137,7 @@
     // =========================================================================
     const DB_NAME = "AntigravityMeetingsDB";
     const STORE_NAME = "handles";
+    const RECOVERY_DIRECTORY_KEY = "workspaceRecoveryDir";
 
     function openIDB() {
       return new Promise((resolve, reject) => {
@@ -2217,10 +2218,66 @@
       }
     }
 
+    async function loadRecoveryDirectoryHandleFromIDB() {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const req = tx.objectStore(STORE_NAME).get(RECOVERY_DIRECTORY_KEY);
+        return new Promise(resolve => {
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        });
+      } catch(error) {
+        return null;
+      }
+    }
+
+    async function saveRecoveryDirectoryHandleToIDB(handle) {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(handle, RECOVERY_DIRECTORY_KEY);
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("恢復工作區偏好保存已取消。"));
+        });
+        return true;
+      } catch(error) {
+        console.warn("無法保存待恢復的工作區目錄:", error);
+        return false;
+      }
+    }
+
+    async function clearRecoveryDirectoryHandleFromIDB() {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).delete(RECOVERY_DIRECTORY_KEY);
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("恢復工作區偏好清除已取消。"));
+        });
+        return true;
+      } catch(error) {
+        console.warn("無法清除待恢復的工作區目錄:", error);
+        return false;
+      }
+    }
+
+    async function areSameDirectoryHandles(left, right) {
+      if (!left || !right) return false;
+      if (left === right) return true;
+      if (typeof left.isSameEntry !== "function") return false;
+      try { return await left.isSameEntry(right); } catch (_) { return false; }
+    }
+
     // 主動偵測與恢復目錄授權
     async function detectAndPromptDirectoryAuthorization() {
       const canSelectDirectory = "showDirectoryPicker" in window;
       const preferredMode = await loadWorkspaceModeFromIDB();
+      const recoveryHandle = await loadRecoveryDirectoryHandleFromIDB();
       const savedHandle = canSelectDirectory && preferredMode !== "temporary" ? await loadDirectoryHandleFromIDB() : null;
       let savedHandleNeedsReauthorization = false;
       if (savedHandle) {
@@ -2228,7 +2285,12 @@
           const perm = await savedHandle.queryPermission({ mode: "readwrite" });
           if (perm === "granted") {
             rootDirHandle = savedHandle;
-            setAgentRecoveryNotice("");
+            const sameRecoveryHandle = await areSameDirectoryHandles(recoveryHandle, savedHandle);
+            setAgentRecoveryNotice(recoveryHandle
+              ? sameRecoveryHandle
+                ? "本機工作區已重新授權，正在檢查是否有未完成的 Agent 發布。"
+                : "另一個曾連結的本機資料夾仍有待檢查的 Agent 發布。請重新選取原資料夾以恢復；目前工作區不會與它自動合併。"
+              : "");
             await onDirectoryGranted();
             showToast("📂 已自動偵測並恢復工作區目錄連結！");
             return;
@@ -2239,10 +2301,12 @@
           savedHandleNeedsReauthorization = true;
         }
       }
+      if (savedHandleNeedsReauthorization) await saveRecoveryDirectoryHandleToIDB(savedHandle);
       try {
         rootDirHandle = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
         await onDirectoryGranted();
-        setAgentRecoveryNotice(savedHandleNeedsReauthorization
+        const pendingRecoveryHandle = await loadRecoveryDirectoryHandleFromIDB();
+        setAgentRecoveryNotice(pendingRecoveryHandle
           ? "上次連結的本機資料夾需要重新授權；其中未完成的 Agent 發布尚未檢查。請重新選取原資料夾以恢復。此期間仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。"
           : "");
         const status = document.getElementById("syncText");
@@ -2391,7 +2455,6 @@
         
         const preferenceSaved = await saveDirectoryHandleToIDB(rootDirHandle);
         await onDirectoryGranted();
-        setAgentRecoveryNotice("");
         showToast(preferenceSaved
           ? "📂 已連結本機工作區；資料會保存至指定資料夾。"
           : "📂 本頁已連結本機工作區，但無法記住此偏好；重新載入後可能改用瀏覽器暫存區。", preferenceSaved ? "success" : "warning");
@@ -8399,19 +8462,29 @@
 
     async function recoverBrowserAgentCommitOnLoad(captured) {
       if (!captured.rootHandle || !window.BrowserAgentResultPipeline?.recoverPendingCommit) return false;
+      const recoveryHandle = await loadRecoveryDirectoryHandleFromIDB();
+      const isRecoveryHandle = await areSameDirectoryHandles(recoveryHandle, captured.rootHandle);
       try {
         const permission = await captured.rootHandle.queryPermission({ mode: "readwrite" });
-        if (permission !== "granted") return false;
+        if (permission !== "granted") {
+          if (isRecoveryHandle) setAgentRecoveryNotice("原本的本機工作區仍需要重新授權；待恢復的 Agent 發布尚未檢查。請重新選取原資料夾。");
+          return false;
+        }
         const imported = await window.BrowserAgentResultPipeline.recoverPendingCommit({
           rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId
         });
-        if (!imported) return false;
+        if (!imported) {
+          if (isRecoveryHandle && await clearRecoveryDirectoryHandleFromIDB()) setAgentRecoveryNotice("");
+          return false;
+        }
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(false);
+        if (isRecoveryHandle && await clearRecoveryDirectoryHandleFromIDB()) setAgentRecoveryNotice("");
         showToast(`✅ 已恢復前次中斷的 Agent 發布：${imported.segmentId} r${imported.transcriptRevision}。`);
         return true;
       } catch (error) {
         console.warn("瀏覽器 Agent 發布恢復待處理：", error);
+        if (isRecoveryHandle) setAgentRecoveryNotice(`本機工作區已重新連結，但 Agent 發布仍待恢復：${error.message || error}`);
         showToast(`⚠️ Agent 發布尚待恢復：${error.message || error}`, "warning");
         return false;
       }
