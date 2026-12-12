@@ -103,25 +103,34 @@ function verifyWorkletBufferOverflowBoundary() {
   assert.equal(overflow.sourceEndFrame, overflow.sourceStartFrame + quantumFrames);
   assert.match(overflow.message, /本輸入區塊未保存/);
   assert.equal(processor.failed, true);
+  appendQuantum(firstSecondBlocks + bufferedBlocks + 1);
+  const stopEndpoint = overflow.sourceEndFrame + quantumFrames;
+  assert.equal(processor.receivedFrames, stopEndpoint, "the Worklet keeps bounded frame accounting while the main thread stops capture");
+  processor.port.onmessage({ data: { type: "stop-confirm" } });
 
   let priorPcmCount = outboundMessages.filter(message => message.type === "pcm").length;
-  for (let attempts = 0; attempts < bufferedBlocks + 2 && !outboundMessages.some(message => message.type === "drained"); attempts++) {
+  for (let attempts = 0; attempts < bufferedBlocks + 2 && !outboundMessages.some(message => message.type === "aborted"); attempts++) {
     processor.port.onmessage({ data: { type: "ack" } });
     const nextPcmCount = outboundMessages.filter(message => message.type === "pcm").length;
-    if (nextPcmCount === priorPcmCount && !outboundMessages.some(message => message.type === "drained")) {
+    if (nextPcmCount === priorPcmCount && !outboundMessages.some(message => message.type === "aborted")) {
       assert.fail("Worklet did not drain the previously accepted PCM after acknowledgement");
     }
     priorPcmCount = nextPcmCount;
   }
-  assert.ok(outboundMessages.some(message => message.type === "drained"), "all accepted buffered PCM drains before stop completes");
+  const aborted = outboundMessages.find(message => message.type === "aborted");
+  assert.ok(aborted, "a failed run reports its endpoint only after stop-confirm");
+  assert.equal(aborted.sourceStartFrame, overflow.sourceStartFrame);
+  assert.equal(aborted.sourceEndFrame, stopEndpoint);
+  assert.equal(outboundMessages.some(message => message.type === "drained"), false, "a failed run is not reported as a normal drain");
   const savedChunks = outboundMessages.filter(message => message.type === "pcm");
   const savedPcm = Float32Array.from(savedChunks.flatMap(message => [...new Float32Array(message.samples)]));
   const acceptedFrames = overflow.sourceStartFrame;
   assert.deepEqual(savedPcm, Float32Array.from({ length: acceptedFrames }, (_, index) => index + 1), "the Worklet preserves exact PCM order through the accepted boundary");
   assert.equal(processor.flushedFrames, acceptedFrames);
-  assert.equal(processor.receivedFrames, overflow.sourceEndFrame);
+  assert.equal(processor.receivedFrames, stopEndpoint);
   assert.equal(processor.length, 0);
   console.log(`PASS: actual Dashboard Worklet fills its ${Math.max(sampleRate * 10, 4096)}-frame ring buffer, identifies the exact unpersisted ${overflow.sourceStartFrame}–${overflow.sourceEndFrame} frame block, and drains all earlier PCM intact.`);
+  console.log("PASS: the failed endpoint extends through the bounded stop-confirm window and is not frozen at the first overflow event.");
 }
 
 async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() {
@@ -132,6 +141,7 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
     return elements.get(id);
   } };
   const messages = [];
+  const lifecycle = [];
   const statusMessages = [];
   const persisted = [];
   const firstInference = deferred();
@@ -215,13 +225,13 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
         onmessage: null,
         postMessage(message) {
           messages.push(message);
+          if (message.type === "stop-confirm") lifecycle.push("stop-confirm");
           if (message.type === "abort") {
             aborted = true;
-            queueMicrotask(() => this.onmessage?.({ data: {
-              type: "aborted", sourceStartFrame: message.sourceStartFrame, sourceEndFrame: lastReceivedFrame
-            } }));
           }
-          if (message.type === "stop" && !aborted) queueMicrotask(() => this.onmessage?.({ data: { type: "drained" } }));
+          if (message.type === "stop-confirm") queueMicrotask(() => this.onmessage?.({ data: aborted
+            ? { type: "aborted", sourceStartFrame: messages.find(item => item.type === "abort")?.sourceStartFrame ?? 0, sourceEndFrame: lastReceivedFrame }
+            : { type: "drained" } }));
         }
       };
     }
@@ -233,7 +243,7 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
     }
   }
   let trackStopCount = 0;
-  const mediaStream = { getTracks: () => [{ stop() { trackStopCount += 1; } }] };
+  const mediaStream = { getTracks: () => [{ stop() { trackStopCount += 1; lifecycle.push("track-stop"); } }] };
   const localSttStream = {
     ...Stream,
     createOpfsRunStore() {
@@ -284,6 +294,7 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   const microphoneBeforeStop = api.getMicrophone();
   const stopDrain = api.stopStreamingMicrophone();
   assert.equal(trackStopCount, 1, "stop confirmation releases the microphone track before inference drains");
+  assert.ok(lifecycle.indexOf("track-stop") >= 0 && lifecycle.indexOf("stop-confirm") > lifecycle.indexOf("track-stop"), "the main thread stops microphone tracks before confirming the endpoint to the Worklet");
   assert.equal(microphoneBeforeStop.stopRequested, true, "repeated stop requests are guarded while the saved backlog drains");
   assert.ok(microphoneBeforeStop, "the run remains represented while durable capture and transcript drain finish");
   firstInference.resolve();
