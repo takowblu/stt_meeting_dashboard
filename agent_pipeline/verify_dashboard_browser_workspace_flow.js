@@ -20,14 +20,34 @@ assert.match(html, /async function initDashboard\(\)[\s\S]{0,1000}detectAndPromp
 assert.match(html, /async function detectAndPromptDirectoryAuthorization\(\)[\s\S]{0,1800}createTemporaryRootHandle\(\)/,
   "a browser temporary workspace is created when no local directory is selected");
 assert.match(html, /async function onDirectoryGranted\(\)[\s\S]{0,1000}workspaceStore\.loadWorkspaceIndex\(grantedRoot\)/,
-  "directory authorization loads the index from the selected directory");
+  "workspace initialization loads the index from the active storage root");
 assert.match(html, /function loadCurrentSession\(isManualRefresh = false\)[\s\S]{0,2500}BrowserWorkspaceStore\.loadSessionData\(capturedRoot, topicSlug, sessionId\)/,
-  "session reload reads selected-directory files");
+  "session reload reads the active workspace files");
 assert.match(html, /function refreshSessionInBackground\(\)[\s\S]{0,1800}BrowserWorkspaceStore\.loadSessionData\(rootHandle, topicSlug, sessionId\)/,
-  "background refresh reads selected-directory files");
+  "background refresh reads the active workspace files");
 assert.match(html, /async function writeBackWorkspaceIndex\([\s\S]{0,500}BrowserWorkspaceStore\.saveWorkspaceIndex\(rootHandle, workspaceIndex\)/,
-  "workspace index writes stay in the selected directory");
+  "workspace index writes stay in the active storage root");
 assert.match(html, /BrowserWorkspaceStore\.saveSessionData\(rootHandle, data\.topic_slug, data\.session_id, data\)/,
-  "Agent projections write through the selected-directory storage port");
+  "Agent projections write through the active workspace storage port");
+
+const uploadStart = html.indexOf("    async function handleAudioFileUpload(files) {");
+const uploadEnd = html.indexOf("\n    function promptManualTranscript()", uploadStart);
+assert.ok(uploadStart >= 0 && uploadEnd > uploadStart, "audio upload handler resolves");
+const uploadSource = html.slice(uploadStart, uploadEnd);
+assert.doesNotMatch(uploadSource, /if\s*\(!target\.rootHandle\)[\s\S]{0,300}ensureDirectoryAuthorized\(/,
+  "audio import never asks users without a selected folder to authorize FSA");
+assert.match(uploadSource, /target\.rootHandle\.isTemporaryWorkspace/,
+  "the implicit OPFS workspace skips FSA directory authorization");
+assert.match(uploadSource, /splitAudioFileIntoInbox\(file,\s*target\)/,
+  "non-M4A audio segments persist to the active OPFS or selected workspace");
+
+const pumpStart = html.indexOf("    async function pumpLocalSttQueue()");
+const pumpEnd = html.indexOf("\n    function handleLocalSttWorkerMessage", pumpStart);
+assert.ok(pumpStart >= 0 && pumpEnd > pumpStart, "persisted STT queue pump resolves");
+const pumpSource = html.slice(pumpStart, pumpEnd);
+assert.doesNotMatch(pumpSource.slice(0, pumpSource.indexOf("localSttPumpActive = true")), /localSttStreamingMode/,
+  "idle persisted inbox segments remain processable while the worker supports streaming microphones");
+assert.match(pumpSource, /activeStreamingMicrophone\s*\|\|\s*activeStreamRun/,
+  "queue processing pauses while a live or imported streaming run is using the worker");
 
 console.log("Dashboard browser workspace flow: inline code compiles; OPFS temporary storage and selected FSA workspace share one safe index/session read and write path.");

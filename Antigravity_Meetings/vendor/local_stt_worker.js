@@ -1,5 +1,6 @@
 /* Local-only inference bridge. Model files are fetched from the pinned Hub revisions. */
 async function loadLocalRuntime() {
+  if (self.__TRANSFORMERS_RUNTIME) return;
   await import("./transformers-3.8.1.js");
   await import("./whisper_prompt_support.js");
 }
@@ -29,13 +30,16 @@ let diarizationProcessor = null;
 let diarizationModel = null;
 let diarizationError = null;
 let activeConfig = null;
+let runtimeModules = null;
+let diarizationLoadPromise = null;
 
 function post(type, payload = {}) { self.postMessage({ type, ...payload }); }
 
 async function initialize({ streaming = false } = {}) {
   await loadLocalRuntime();
-  const { pipeline, env, AutoProcessor, AutoModelForAudioFrameClassification } = self.__TRANSFORMERS_RUNTIME || {};
-  if (!pipeline || !env || !AutoProcessor || !AutoModelForAudioFrameClassification) throw new Error("本機推論 runtime 未載入。");
+  runtimeModules = self.__TRANSFORMERS_RUNTIME || {};
+  const { pipeline, env } = runtimeModules;
+  if (!pipeline || !env) throw new Error("本機推論 runtime 未載入。");
   env.allowRemoteModels = true;
   env.allowLocalModels = false;
   env.useBrowserCache = true;
@@ -66,8 +70,25 @@ async function initialize({ streaming = false } = {}) {
   if (streaming) {
     diarizationProcessor = null;
     diarizationModel = null;
-    diarizationError = "串流模式使用單一 ASR 模型；短視窗講者標為未知。";
+    diarizationError = "尚未載入講者分群模型；需要處理已保存音檔時再按需載入。";
   } else {
+    await ensureDiarizationModel();
+  }
+  post("ready", {
+    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, diarizationModel: DIARIZATION_MODEL,
+    diarizationRevision: DIARIZATION_REVISION, diarizationStatus: streaming ? "skipped" : (diarizationError ? "unknown" : "ready"), diarizationError
+  });
+}
+
+async function ensureDiarizationModel() {
+  if (diarizationProcessor && diarizationModel) return true;
+  if (diarizationLoadPromise) return diarizationLoadPromise;
+  const { AutoProcessor, AutoModelForAudioFrameClassification } = runtimeModules || {};
+  if (!AutoProcessor || !AutoModelForAudioFrameClassification) {
+    diarizationError = "本機推論 runtime 不支援講者分群模型。";
+    return false;
+  }
+  diarizationLoadPromise = (async () => {
     post("status", { status: "downloading_diarization", model: DIARIZATION_MODEL, revision: DIARIZATION_REVISION });
     const progress_callback = event => post("progress", { event });
     try {
@@ -78,16 +99,17 @@ async function initialize({ streaming = false } = {}) {
         })
       ]);
       diarizationError = null;
+      return true;
     } catch (error) {
       diarizationProcessor = null;
       diarizationModel = null;
       diarizationError = error?.message || String(error);
+      return false;
+    } finally {
+      diarizationLoadPromise = null;
     }
-  }
-  post("ready", {
-    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, diarizationModel: DIARIZATION_MODEL,
-    diarizationRevision: DIARIZATION_REVISION, diarizationStatus: streaming ? "skipped" : (diarizationError ? "unknown" : "ready"), diarizationError
-  });
+  })();
+  return diarizationLoadPromise;
 }
 
 async function diarize(audio) {
@@ -156,6 +178,7 @@ self.onmessage = async event => {
     const isStreamWindow = message.type === "transcribe_window";
     const segmentId = message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`;
     currentSegmentId = segmentId;
+    if (!isStreamWindow && !(diarizationProcessor && diarizationModel)) await ensureDiarizationModel();
     let glossary = prepareGlossary(message);
     const diarizationPromise = isStreamWindow
       ? Promise.resolve({ segments: [], error: "串流短視窗的講者標籤不跨窗推斷。" })

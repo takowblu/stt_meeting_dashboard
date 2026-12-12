@@ -13,11 +13,16 @@ const enableStart = source.indexOf("    async function enableLocalStt() {");
 const disableStart = source.indexOf("\n    function disableLocalStt()", enableStart);
 assert.ok(enableStart >= 0 && disableStart > enableStart, "STT enable and disable handlers resolve");
 const enableHandler = source.slice(enableStart, disableStart);
-assert.match(enableHandler, /localSttStreamingMode\s*=\s*!rootDirHandle/, "unlinked workspaces select temporary OPFS streaming mode");
-assert.doesNotMatch(enableHandler, /ensureDirectoryAuthorized\s*\(/, "temporary streaming initialization does not request directory authorization");
-assert.match(enableHandler, /if\s*\(!localSttStreamingMode\)\s*await loadLocalSttState\(\)/, "temporary streaming skips the workspace queue loader");
-assert.match(enableHandler, /type:\s*"init",\s*streaming:\s*localSttStreamingMode/, "the worker receives the streaming-only initialization mode");
-assert.match(source, /localSttPumpActive\s*\|\|\s*localSttStreamingMode/, "legacy persisted inbox polling is disabled in temporary streaming mode");
+assert.match(enableHandler, /localSttStreamingMode\s*=\s*true/, "the local worker enables the live streaming microphone path");
+assert.doesNotMatch(enableHandler, /ensureDirectoryAuthorized\s*\(/, "STT initialization does not request File System Access permission");
+assert.match(enableHandler, /type:\s*"init",\s*streaming:\s*localSttStreamingMode/, "the worker receives the live-microphone initialization mode");
+const pumpStart = source.indexOf("    async function pumpLocalSttQueue()");
+const pumpEnd = source.indexOf("\n    function handleLocalSttWorkerMessage", pumpStart);
+assert.ok(pumpStart >= 0 && pumpEnd > pumpStart, "the persisted inbox queue pump resolves");
+const pumpSource = source.slice(pumpStart, pumpEnd);
+assert.match(pumpSource, /!localSttWorkerReady/, "persisted audio waits until the model is ready");
+assert.match(pumpSource, /activeStreamingMicrophone\s*\|\|\s*activeStreamRun/, "inbox inference pauses while a live or file stream owns the worker");
+assert.doesNotMatch(pumpSource.slice(0, pumpSource.indexOf("localSttPumpActive = true")), /localSttStreamingMode/, "streaming-capable workers still process queued audio while idle");
 assert.match(html, /id="btnRecToggle"[^>]*onclick="toggleRecording\(\)"/, "the existing recording control remains the single user entry point");
 assert.match(html, /id="btnStartStreamingMicrophone"[^>]*hidden/, "the duplicate temporary recording control is hidden after route integration");
 const toggleStart = source.indexOf("    async function toggleRecording(");
@@ -27,10 +32,8 @@ const toggleSource = source.slice(toggleStart, toggleEnd);
 assert.match(toggleSource, /if\s*\(!rootDirHandle\)[\s\S]*?startStreamingMicrophone\(startupGeneration\)/, "no configured directory routes the main control to OPFS capture with its cancellation token");
 assert.match(toggleSource, /queryPermission\(\{\s*mode:\s*"readwrite"\s*\}\)/, "workspace recording checks write permission before capture");
 assert.match(toggleSource, /if\s*\(!workspacePermission\)[\s\S]*?未啟動麥克風/, "missing workspace permission fails closed before capture");
-assert.match(toggleSource, /localSttEnabled\s*&&\s*localSttStreamingMode[\s\S]*?disableLocalStt\(\);\s*await enableLocalStt\(\)/,
-  "workspace routing switches the local STT worker out of temporary streaming mode before inbox capture");
-assert.match(toggleSource, /await enableLocalStt\(\);[\s\S]*?rootDirHandle !== workspaceRootHandle \|\| currentTopicSlug !== requestedTopicSlug \|\| currentSessionId !== requestedSessionId/,
-  "workspace and session identity are rechecked after the asynchronous worker-mode switch");
+assert.match(toggleSource, /localSttEnabled\s*&&\s*localSttStreamingMode[\s\S]*?startStreamingMicrophone\(startupGeneration,\s*recordingTarget\)/,
+  "the live microphone uses the streaming path for either OPFS or a selected workspace");
 assert.match(source, /pause_reason:\s*String\(error\.message\s*\|\|\s*error\)/, "a microphone-start failure leaves a paused OPFS checkpoint instead of an active empty run");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");

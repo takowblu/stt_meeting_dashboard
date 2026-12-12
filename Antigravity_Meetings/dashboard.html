@@ -3154,20 +3154,27 @@
         return;
       }
       if (!target.rootHandle) {
+        showToast("⚠️ 瀏覽器暫存工作區尚未就緒；未選本機資料夾也可工作，請重新整理後再匯入。");
+        document.getElementById("audioFileInput").value = "";
+        return;
+      }
+      if (target.topicSlug !== currentTopicSlug || target.sessionId !== currentSessionId || target.rootHandle !== rootDirHandle) {
+        showToast("⚠️ 匯入期間工作區或場次已切換；請重新選取附件，未寫入任何分段。");
+        document.getElementById("audioFileInput").value = "";
+        return;
+      }
+      if (!target.rootHandle.isTemporaryWorkspace) {
+        let authorized = false;
         try {
-          await ensureDirectoryAuthorized();
+          authorized = await ensureDirectoryAuthorized();
         } catch (error) {
           console.warn("附件匯入未取得工作區授權:", error);
-          showToast("⚠️ 未取得工作區目錄授權；未匯入附件。");
+        }
+        if (!authorized || target.topicSlug !== currentTopicSlug || target.sessionId !== currentSessionId || target.rootHandle !== rootDirHandle) {
+          showToast("⚠️ 本機工作區權限未完成或工作區已切換；請重新授權後再匯入。");
           document.getElementById("audioFileInput").value = "";
           return;
         }
-        if (target.topicSlug !== currentTopicSlug || target.sessionId !== currentSessionId || !rootDirHandle) {
-          showToast("⚠️ 授權期間場次已切換；請重新選取附件，未寫入任何分段。");
-          document.getElementById("audioFileInput").value = "";
-          return;
-        }
-        target.rootHandle = rootDirHandle;
       }
       const status = document.getElementById("audioUploadStatus");
       isAudioImportActive = true;
@@ -4092,7 +4099,8 @@
     let localSttPumpActive = false;
     const localSttPending = new Map();
     async function pumpLocalSttQueue() {
-      if (!localSttEnabled || !localSttWorker || localSttPumpActive || localSttStreamingMode) return;
+      if (!localSttEnabled || !localSttWorkerReady || !localSttWorker || localSttPumpActive ||
+          streamingMicrophoneStarting || activeStreamingMicrophone || activeStreamRun) return;
       localSttPumpActive = true;
       const target = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId };
       let queueState = null;

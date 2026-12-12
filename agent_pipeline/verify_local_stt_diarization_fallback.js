@@ -14,7 +14,7 @@ async function runScenario(failureMode) {
       pipelineCalls.push({ model, device: options.device, revision: options.revision });
       const recognizer = async () => {
         recognitionCalls.push(model);
-        if (failureMode === "webgpu_inference" && model.includes("whisper-small")) throw new Error("synthetic WebGPU execution failed");
+        if (failureMode === "webgpu_inference" && options.device === "webgpu") throw new Error("synthetic WebGPU execution failed");
         return { chunks: [{ text: "保留的逐字稿", timestamp: [0, 0.8] }], text: "保留的逐字稿" };
       };
       recognizer.model = {};
@@ -53,13 +53,14 @@ async function runScenario(failureMode) {
     console
   };
   vm.runInNewContext(workerSource, context, { filename: "local_stt_worker.js" });
-  await self.onmessage({ data: { type: "init" } });
+  await self.onmessage({ data: { type: "init", streaming: true } });
   const ready = messages.find(message => message.type === "ready");
-  assert.ok(ready, `${failureMode}: ASR initialization should complete despite diarization failure`);
-  if (failureMode === "load") assert.match(ready.diarizationError, /model load failed/);
+  assert.ok(ready, `${failureMode}: streaming ASR should initialize without eagerly loading diarization`);
+  assert.equal(ready.diarizationStatus, "skipped");
+  assert.match(ready.diarizationError, /尚未載入/);
   if (failureMode === "webgpu_inference") {
     assert.equal(ready.device, "webgpu", "the scenario must start on WebGPU before exercising runtime fallback");
-    assert.match(ready.model, /whisper-small/);
+    assert.match(ready.model, /whisper-large-v3-turbo/);
   }
 
   await self.onmessage({ data: {
@@ -80,13 +81,16 @@ async function runScenario(failureMode) {
     assert.equal(fallbackStatus.device, "wasm");
     assert.match(fallbackStatus.reason, /synthetic WebGPU execution failed/);
     assert.equal(complete.device, "wasm");
-    assert.match(complete.model, /whisper-base/);
-    assert.deepEqual(recognitionCalls, ["onnx-community/whisper-small_timestamped", "onnx-community/whisper-base_timestamped"]);
-    assert.ok(pipelineCalls.some(call => call.model === "onnx-community/whisper-base_timestamped" && call.device === "wasm" && call.revision === "608c49e61301901684bc36cac8f74b95ff6b5a8e"), "fallback must use the pinned CPU model revision");
+    assert.match(complete.model, /whisper-large-v3-turbo_timestamped/);
+    assert.deepEqual(recognitionCalls, ["onnx-community/whisper-large-v3-turbo_timestamped", "onnx-community/whisper-large-v3-turbo_timestamped"]);
+    assert.deepEqual(pipelineCalls.map(call => [call.model, call.device, call.revision]), [
+      ["onnx-community/whisper-large-v3-turbo_timestamped", "webgpu", "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a"],
+      ["onnx-community/whisper-large-v3-turbo_timestamped", "wasm", "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a"]
+    ], "WebGPU failure retries the selected adapter revision on WASM");
   }
 }
 
 Promise.all([runScenario("load"), runScenario("inference"), runScenario("webgpu_inference")]).then(() => {
-  console.log("PASS: diarization failures preserve ASR; WebGPU inference failure retries the same segment on pinned Whisper-base/WASM and records the fallback runtime.");
+  console.log("PASS: lazy diarization failures preserve ASR; WebGPU inference failure retries the selected pinned adapter on WASM and records the fallback runtime.");
   console.log("LIMIT: fake runtime only; this does not verify browser model loading, real inference speed, or transcription quality.");
 }).catch(error => { console.error(error); process.exitCode = 1; });
