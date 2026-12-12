@@ -72,7 +72,7 @@ function createHarness({ failWorkspaceWrite = false } = {}) {
     Date,
     localStorage,
     document: { getElementById() { return { textContent: "" }; } },
-    window: { addEventListener() {} },
+    window: { navigator: { locks: { request: async (_name, _options, callback) => callback() } }, addEventListener() {} },
     setTimeout() {}
   });
   vm.runInContext(scriptBlocks[0], context);

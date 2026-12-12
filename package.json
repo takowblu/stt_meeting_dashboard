@@ -1,0 +1,8 @@
+{
+  "name": "stt-meeting-dashboard",
+  "private": true,
+  "description": "Cross-platform JavaScript verification commands for the meeting dashboard",
+  "scripts": {
+    "verify:js": "node scripts/run-js-verifiers.js"
+  }
+}

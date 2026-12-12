@@ -1064,6 +1064,10 @@
       <button id="btnExportSummary" class="btn" onclick="exportSummaryMarkdown()" title="匯出 Markdown 會議紀要">
         📄 匯出紀要
       </button>
+      <input id="agentResultFileInput" type="file" accept="application/json,.json" hidden onchange="handleAgentResultFileSelected(event)" />
+      <button id="btnImportAgentResult" class="btn" onclick="chooseAgentResultFile()" title="匯入並驗證目前場次的 Agent 結構化 JSON">
+        🧠 匯入 Agent 結果
+      </button>
       <button id="btnToggleArchive" class="btn btn-archive" onclick="toggleArchiveSession()">
         🔒 封存場次
       </button>
@@ -1689,6 +1693,9 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="./case_state_store.js"></script>
+  <script src="./agent_result_validation.js"></script>
+  <script src="./browser_session_projection.js"></script>
+  <script src="./browser_agent_result_pipeline.js"></script>
   <script src="./local_stt_session_state.js"></script>
   <script src="./local_stt_queue_policy.js"></script>
   <script src="./local_stt_transcript_recovery.js"></script>
@@ -4716,6 +4723,7 @@
         await loadCurrentCaseState(topicSlug);
         if (generation !== sessionLoadGeneration || topicSlug !== currentTopicSlug) return;
         setSessionLoadState("ready", "", generation);
+        recoverBrowserAgentCommitOnLoad({ rootHandle: rootDirHandle, topicSlug, sessionId, sessionData: currentSessionData });
         refreshStreamRunHistory().catch(error => console.warn("OPFS run 清單載入失敗:", error));
         if (isManualRefresh) showToast("✅ 已成功局部刷新最新資料 (v" + currentSessionData.version + ")");
       }, failLoad);
@@ -7032,36 +7040,40 @@
       const writeTask = pmStateWriteQueue.catch(() => {}).then(async () => {
         if (rootHandle) {
           try {
-            const sessionHandle = await getSessionDirectoryHandle(rootHandle, topicSlug, sessionId, true);
-            const existingStateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: false }).catch(error => {
-              if (error.name === "NotFoundError") return null;
-              workspacePmStateIdentityUnverified = true;
-              throw error;
-            });
-            if (existingStateFileHandle) {
-              let existingState;
-              try {
-                const existingFile = await existingStateFileHandle.getFile();
-                existingState = JSON.parse(await existingFile.text());
-              } catch (error) {
+            const locks = window.navigator?.locks;
+            if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；PM 狀態只保存在瀏覽器，未寫入工作區。");
+            return await locks.request(`meeting-session:${topicSlug}/${sessionId}`, { mode: "exclusive" }, async () => {
+              const sessionHandle = await getSessionDirectoryHandle(rootHandle, topicSlug, sessionId, true);
+              const existingStateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: false }).catch(error => {
+                if (error.name === "NotFoundError") return null;
                 workspacePmStateIdentityUnverified = true;
                 throw error;
+              });
+              if (existingStateFileHandle) {
+                let existingState;
+                try {
+                  const existingFile = await existingStateFileHandle.getFile();
+                  existingState = JSON.parse(await existingFile.text());
+                } catch (error) {
+                  workspacePmStateIdentityUnverified = true;
+                  throw error;
+                }
+                if (!hasMatchingPmStateIdentity(existingState, sessionId, topicSlug)) {
+                  workspacePmStateIdentityUnverified = true;
+                  throw new Error("工作區 pm_state.json 的 topic_slug／session_id 與目前場次不符或缺少識別");
+                }
               }
-              if (!hasMatchingPmStateIdentity(existingState, sessionId, topicSlug)) {
-                workspacePmStateIdentityUnverified = true;
-                throw new Error("工作區 pm_state.json 的 topic_slug／session_id 與目前場次不符或缺少識別");
+              const stateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
+              const writable = await stateFileHandle.createWritable();
+              await writable.write(JSON.stringify(pmState, null, 2));
+              await writable.close();
+              if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
+                currentSessionData.pm_state_revision = revision;
               }
-            }
-            const stateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
-            const writable = await stateFileHandle.createWritable();
-            await writable.write(JSON.stringify(pmState, null, 2));
-            await writable.close();
-            if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
-              currentSessionData.pm_state_revision = revision;
-            }
-            localStorage.removeItem(storageKey);
-            showToast("💾 PM 狀態已寫入工作區 pm_state.json。");
-            return true;
+              localStorage.removeItem(storageKey);
+              showToast("💾 PM 狀態已寫入工作區 pm_state.json。");
+              return true;
+            });
           } catch (e) {
             console.warn("寫入工作區 pm_state.json 失敗:", e);
           }
@@ -7073,11 +7085,11 @@
             currentSessionData.pm_state_revision = revision;
               document.getElementById("syncText").textContent = workspacePmStateIdentityUnverified
                 ? "工作區 pm_state.json 身分無法確認；修正僅保存在此瀏覽器，原檔未覆寫"
-                : "PM 修正僅保存在此瀏覽器，尚未同步給 Worker";
+                : "PM 修正僅保存在此瀏覽器，尚未同步至工作區";
           }
             showToast(workspacePmStateIdentityUnverified
               ? "⚠️ 工作區 PM 側檔身分無法確認，未覆寫原檔；修正只保存在此瀏覽器。"
-              : "⚠️ 修正只保存在此瀏覽器，Worker 尚未收到。");
+              : "⚠️ 修正只保存在此瀏覽器，尚未同步至工作區。");
           return false;
         } catch (e) {
           showToast("❌ PM 修正無法保存：請先授權工作區目錄。");
@@ -7093,32 +7105,40 @@
       const rootHandle = rootDirHandle;
       const topicSlug = currentTopicSlug;
       try {
-        let base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
-        const topicsH = await base.getDirectoryHandle("topics", { create: true });
-        const topicH = await topicsH.getDirectoryHandle(topicSlug, { create: true });
-        const speakerFileH = await topicH.getFileHandle("speakers_directory.json", { create: true });
-        
-        let spkData = { topic_slug: topicSlug, speakers: [] };
-        try {
-          const file = await speakerFileH.getFile();
-          const text = await file.text();
-          if (text) spkData = JSON.parse(text);
-        } catch(e) {}
-        if (!spkData.speakers) spkData.speakers = [];
+        const locks = window.navigator?.locks;
+        if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；講者資料只保留於目前看板。");
+        await locks.request(`meeting-topic:${topicSlug}`, { mode: "exclusive" }, async () => {
+          const base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+          const topicsH = await base.getDirectoryHandle("topics", { create: true });
+          const topicH = await topicsH.getDirectoryHandle(topicSlug, { create: true });
+          const speakerFileH = await topicH.getFileHandle("speakers_directory.json", { create: true });
 
-        const target = spkData.speakers.find(s => s.id === updatedSpk.id);
-        if (target) {
-          target.name = updatedSpk.name;
-          target.role = updatedSpk.role || target.role || "成員";
-          target.locked = true;
-        } else {
-          spkData.speakers.push(updatedSpk);
-        }
+          let spkData = { topic_slug: topicSlug, speakers: [] };
+          try {
+            const file = await speakerFileH.getFile();
+            const text = await file.text();
+            if (text) spkData = JSON.parse(text);
+          } catch (error) {
+            if (error.name !== "NotFoundError") throw error;
+          }
+          if (!spkData || spkData.topic_slug !== topicSlug || !Array.isArray(spkData.speakers)) {
+            throw new Error("speakers_directory.json 識別或格式無效；原檔未覆寫。");
+          }
 
-        const writable = await speakerFileH.createWritable();
-        await writable.write(JSON.stringify(spkData, null, 2));
-        await writable.close();
-        showToast(`👥 主題角色庫 (${updatedSpk.name}) 已同步更新！`);
+          const target = spkData.speakers.find(s => s.id === updatedSpk.id);
+          if (target) {
+            target.name = updatedSpk.name;
+            target.role = updatedSpk.role || target.role || "成員";
+            target.locked = true;
+          } else {
+            spkData.speakers.push(updatedSpk);
+          }
+
+          const writable = await speakerFileH.createWritable();
+          await writable.write(JSON.stringify(spkData, null, 2));
+          await writable.close();
+          showToast(`👥 主題角色庫 (${updatedSpk.name}) 已同步更新！`);
+        });
       } catch (e) {
         console.warn("回寫角色庫失敗:", e);
       }
@@ -7934,6 +7954,193 @@
       a.click();
       URL.revokeObjectURL(url);
       showToast("📄 會議紀要 Markdown 匯出成功！");
+    }
+
+    function chooseAgentResultFile() {
+      if (!isCurrentSessionModelReady() || isArchivedSession()) {
+        showToast("⚠️ 請先載入可編輯的進行中場次。", "warning");
+        return;
+      }
+      if (!rootDirHandle) {
+        showToast("⚠️ 匯入 Agent 結果前，請先授權工作區目錄。", "warning");
+        openAuthPromptModal();
+        return;
+      }
+      const input = document.getElementById("agentResultFileInput");
+      input.value = "";
+      input.click();
+    }
+
+    async function readSessionJsonFile(sessionHandle, name, required = true) {
+      let handle;
+      try {
+        handle = await sessionHandle.getFileHandle(name, { create: false });
+      } catch (error) {
+        if (error.name === "NotFoundError" && !required) return null;
+        throw error;
+      }
+      const file = await handle.getFile();
+      return JSON.parse(await file.text());
+    }
+
+    async function readSessionDashboardProjection(sessionHandle, topicSlug, sessionId) {
+      const fileHandle = await sessionHandle.getFileHandle("dashboard_data.js", { create: false });
+      const file = await fileHandle.getFile();
+      const source = (await file.text()).replace(/^\uFEFF/, "");
+      const match = source.match(/^(?:\/\*[^\n]*\*\/\s*)?window\.__SESSION_DATA\s*=\s*([\s\S]*);\s*$/);
+      if (!match) throw new Error("dashboard_data.js 格式不支援；拒絕以瀏覽器記憶體資料覆寫工作區投影。");
+      const data = JSON.parse(match[1]);
+      if (!data || data.topic_slug !== topicSlug || data.session_id !== sessionId) {
+        throw new Error("dashboard_data.js 場次識別不符；拒絕發布 Agent 結果。");
+      }
+      return data;
+    }
+
+    async function writeSessionProjection(sessionHandle, data) {
+      const file = await sessionHandle.getFileHandle("dashboard_data.js", { create: true });
+      const writable = await file.createWritable({ keepExistingData: false });
+      try {
+        await writable.write("window.__SESSION_DATA = " + JSON.stringify(data, null, 2) + ";\n");
+        await writable.close();
+      } catch (error) {
+        try { await writable.abort(); } catch (_) {}
+        throw error;
+      }
+    }
+
+    async function publishBrowserAgentResultProjection(imported, captured) {
+      if (rootDirHandle !== captured.rootHandle || currentTopicSlug !== captured.topicSlug ||
+          currentSessionId !== captured.sessionId || currentSessionData !== captured.sessionData) {
+        throw new Error("發布期間場次已切換；提交 journal 已保留，切回原場次後可自動恢復。");
+      }
+      const pipeline = window.BrowserAgentResultPipeline;
+      if (!pipeline || typeof pipeline.publishPendingCommit !== "function") throw new Error("瀏覽器 Agent 發布模組尚未載入。");
+      await pmStateWriteQueue.catch(() => {});
+      const completed = await pipeline.publishPendingCommit({
+        rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
+        journalId: imported.journalId,
+        publish: async commit => {
+          if (rootDirHandle !== captured.rootHandle || currentTopicSlug !== captured.topicSlug ||
+              currentSessionId !== captured.sessionId || currentSessionData !== captured.sessionData) {
+            throw new Error("發布期間場次已切換；journal 已保留，切回原場次後可自動恢復。");
+          }
+          const sessionHandle = await getSessionDirectoryHandle(captured.rootHandle, captured.topicSlug, captured.sessionId, false);
+          let pmState = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
+          if (pmState && !hasMatchingPmStateIdentity(pmState, captured.sessionId, captured.topicSlug)) {
+            throw new Error("pm_state.json 缺少有效的場次識別；journal 保留，尚未發布看板。");
+          }
+          if (!pmState && commit.workerState.schema_version < 2) {
+            pmState = {
+              schema_version: 1, revision: 0, topic_slug: captured.topicSlug, session_id: captured.sessionId,
+              status: commit.workerState.status || "active", archived_at: commit.workerState.archived_at || null,
+              pending_items: commit.workerState.pending_items || [], confirmed_items: commit.workerState.confirmed_items || [],
+              speakers: [], locked_speakers: commit.workerState.pm_locked_speakers || {},
+              formal_risks: [], escalations: [], pm_audit_history: []
+            };
+          }
+          if (!pmState || !Array.isArray(pmState.pending_items) || !Array.isArray(pmState.confirmed_items) ||
+              !Array.isArray(pmState.speakers) ||
+              ["formal_risks", "escalations", "pm_audit_history"].some(field =>
+                pmState[field] !== undefined && !Array.isArray(pmState[field])) ||
+              (pmState.locked_speakers !== undefined &&
+                (!pmState.locked_speakers || typeof pmState.locked_speakers !== "object" || Array.isArray(pmState.locked_speakers)))) {
+            throw new Error("pm_state.json 的 PM 擁有集合格式無效；journal 保留，尚未發布看板。");
+          }
+          if (pmState.status === "archived" && !imported.recovered) {
+            throw new Error("場次已封存；拒絕發布新的 Agent 結果。");
+          }
+          const topicLocks = window.navigator?.locks;
+          if (!topicLocks || typeof topicLocks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；拒絕發布可能不一致的講者資料。");
+          await topicLocks.request(`meeting-topic:${captured.topicSlug}`, { mode: "exclusive" }, async () => {
+            const workspaceBase = captured.rootHandle.name === "Antigravity_Meetings"
+              ? captured.rootHandle
+              : await captured.rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: false });
+            const topicsHandle = await workspaceBase.getDirectoryHandle("topics", { create: false });
+            const topicHandle = await topicsHandle.getDirectoryHandle(captured.topicSlug, { create: false });
+            const speakersState = await readSessionJsonFile(topicHandle, "speakers_directory.json", false);
+            if (speakersState && (speakersState.topic_slug !== captured.topicSlug || !Array.isArray(speakersState.speakers))) {
+              throw new Error("speakers_directory.json 主題識別或 speakers 格式無效；journal 保留。");
+            }
+
+            const projectionModule = window.BrowserSessionProjection;
+            if (!projectionModule || typeof projectionModule.buildDashboardProjection !== "function") {
+              throw new Error("瀏覽器狀態合併模組尚未載入；journal 保留。");
+            }
+          const baseData = await readSessionDashboardProjection(sessionHandle, captured.topicSlug, captured.sessionId);
+            const projection = projectionModule.buildDashboardProjection({
+            baseData, workerState: commit.workerState, pmState, speakersState,
+              snapshot: commit.snapshot, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
+              segmentId: commit.segmentId, transcriptRevision: commit.transcriptRevision
+            });
+            const latestPmState = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
+            if (JSON.stringify(latestPmState) !== JSON.stringify(pmState) && latestPmState !== null) {
+              throw new Error("PM 狀態在發布期間已更新；dashboard 未覆寫，journal 保留。");
+            }
+            const latestSpeakersState = await readSessionJsonFile(topicHandle, "speakers_directory.json", false);
+            if (JSON.stringify(latestSpeakersState) !== JSON.stringify(speakersState)) {
+              throw new Error("主題講者在發布期間已更新；dashboard 未覆寫，journal 保留。");
+            }
+            await writeSessionProjection(sessionHandle, projection);
+          });
+          return true;
+        }
+      });
+      if (!completed) throw new Error("Agent commit journal 已由其他分頁完成；請重新載入場次。");
+    }
+
+    async function handleAgentResultFileSelected(event) {
+      const input = event?.currentTarget || document.getElementById("agentResultFileInput");
+      const file = input?.files?.[0];
+      if (!file) return;
+      if (!isCurrentSessionModelReady() || isArchivedSession()) {
+        showToast("⚠️ 目前場次已變更或不可編輯；Agent 結果尚未匯入。", "warning");
+        input.value = "";
+        return;
+      }
+
+      const captured = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId, sessionData: currentSessionData };
+      const button = document.getElementById("btnImportAgentResult");
+      button.disabled = true;
+      try {
+        if (!await ensureDirectoryAuthorized()) throw new Error("尚未取得工作區讀寫授權。");
+        const selectedResult = JSON.parse(await file.text());
+        const imported = await window.BrowserAgentResultPipeline.importAgentResult({
+          rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
+          resultFile: file, sessionData: captured.sessionData
+        });
+        await publishBrowserAgentResultProjection(imported, captured);
+        await refreshDashboardData(true);
+        const selectedRevisionId = `${selectedResult.segment_id}:r${selectedResult.transcript_revision}`;
+        showToast(imported.recovered && imported.journalId !== selectedRevisionId
+          ? `✅ 已恢復先前未完成的發布：${imported.segmentId} r${imported.transcriptRevision}。請再次匯入目前選取的 Agent JSON。`
+          : `✅ Agent 結果已驗證並發布：${imported.segmentId} r${imported.transcriptRevision}。`);
+      } catch (error) {
+        console.error("Agent 結果匯入失敗：", error);
+        showToast(`❌ Agent 結果未完成發布：${error.message || error}`, "warning");
+      } finally {
+        button.disabled = false;
+        input.value = "";
+      }
+    }
+
+    async function recoverBrowserAgentCommitOnLoad(captured) {
+      if (!captured.rootHandle || !window.BrowserAgentResultPipeline?.recoverPendingCommit) return false;
+      try {
+        const permission = await captured.rootHandle.queryPermission({ mode: "readwrite" });
+        if (permission !== "granted") return false;
+        const imported = await window.BrowserAgentResultPipeline.recoverPendingCommit({
+          rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId
+        });
+        if (!imported) return false;
+        await publishBrowserAgentResultProjection(imported, captured);
+        await refreshDashboardData(false);
+        showToast(`✅ 已恢復前次中斷的 Agent 發布：${imported.segmentId} r${imported.transcriptRevision}。`);
+        return true;
+      } catch (error) {
+        console.warn("瀏覽器 Agent 發布恢復待處理：", error);
+        showToast(`⚠️ Agent 發布尚待恢復：${error.message || error}`, "warning");
+        return false;
+      }
     }
 
     function openManagementModal(defaultTab = 'session') {

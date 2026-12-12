@@ -1,0 +1,156 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { webcrypto } = require("node:crypto");
+const { importAgentResult, recoverPendingCommit, publishPendingCommit } = require("../Antigravity_Meetings/browser_agent_result_pipeline.js");
+const { validateAgentResult } = require("../Antigravity_Meetings/agent_result_validation.js");
+
+globalThis.AgentResultValidation = { validateAgentResult };
+
+class MemoryFile {
+  constructor(name, content) { this.name = name; this.content = content; this.kind = "file"; }
+  async getFile() {
+    const bytes = Buffer.from(this.content);
+    return {
+      name: this.name,
+      size: bytes.length,
+      text: async () => this.content,
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    };
+  }
+  async createWritable() {
+    let next = "";
+    return {
+      write: async value => { next = typeof value === "string" ? value : await value.text(); },
+      close: async () => { this.content = next; },
+      abort: async () => {}
+    };
+  }
+}
+
+class MemoryDirectory {
+  constructor(name) { this.name = name; this.kind = "directory"; this.directories = new Map(); this.files = new Map(); }
+  async getDirectoryHandle(name, options = {}) {
+    let value = this.directories.get(name);
+    if (!value && options.create) { value = new MemoryDirectory(name); this.directories.set(name, value); }
+    if (!value) throw Object.assign(new Error(`Missing directory ${name}`), { name: "NotFoundError" });
+    return value;
+  }
+  async getFileHandle(name, options = {}) {
+    let value = this.files.get(name);
+    if (!value && options.create) { value = new MemoryFile(name, ""); this.files.set(name, value); }
+    if (!value) throw Object.assign(new Error(`Missing file ${name}`), { name: "NotFoundError" });
+    return value;
+  }
+  async removeEntry(name) {
+    if (this.files.delete(name) || this.directories.delete(name)) return;
+    throw Object.assign(new Error(`Missing entry ${name}`), { name: "NotFoundError" });
+  }
+  async *entries() {
+    for (const [name, value] of this.directories) yield [name, value];
+    for (const [name, value] of this.files) yield [name, value];
+  }
+}
+
+function json(value) { return JSON.stringify(value, null, 2) + "\n"; }
+async function putFile(directory, name, value) {
+  directory.files.set(name, new MemoryFile(name, typeof value === "string" ? value : json(value)));
+}
+async function buildWorkspace() {
+  const root = new MemoryDirectory("Antigravity_Meetings");
+  const topics = await root.getDirectoryHandle("topics", { create: true });
+  const topic = await topics.getDirectoryHandle("synthetic-topic", { create: true });
+  const sessions = await topic.getDirectoryHandle("sessions", { create: true });
+  const session = await sessions.getDirectoryHandle("session_synthetic", { create: true });
+  const audio = await session.getDirectoryHandle("audio", { create: true });
+  const inbox = await audio.getDirectoryHandle("inbox", { create: true });
+  await audio.getDirectoryHandle("processed", { create: true });
+  await session.getDirectoryHandle("transcript_handoff", { create: true });
+  await session.getDirectoryHandle("segments", { create: true });
+  const audioBytes = "synthetic audio bytes";
+  await putFile(inbox, "seg_synthetic.webm", audioBytes);
+  const audioFile = await (await inbox.getFileHandle("seg_synthetic.webm")).getFile();
+  const digest = await webcrypto.subtle.digest("SHA-256", await audioFile.arrayBuffer());
+  const audioHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  const sourceAudio = {
+    schema_version: 1, segment_id: "seg_synthetic", file_name: "seg_synthetic.webm",
+    source_file_name: "synthetic.m4a", source_sha256: "b".repeat(64),
+    source_start_ms: 0, source_end_ms: 10000, source_duration_ms: 10000
+  };
+  await putFile(inbox, "seg_synthetic.webm.source.json", sourceAudio);
+  const handoff = {
+    schema_version: 1, adapter: "local-stt-transcript", segment_id: "seg_synthetic", audio_sha256: audioHash,
+    transcript_id: "seg_synthetic-r1", transcript_revision: 1, source_audio: sourceAudio,
+    instruction: "Analyze transcript text only. Do not request or transmit audio bytes.",
+    transcript_text: [{ transcript_id: "t001", start_ms: 1000, end_ms: 2000, speaker_id: "speaker_01", text: "Synthetic citation text." }],
+    case_task_context: { schema_version: 1, status: "ready", topic_slug: "synthetic-topic", case_state_revision: 1, open_tasks: [] }
+  };
+  const handoffs = await session.getDirectoryHandle("transcript_handoff");
+  await putFile(handoffs, "seg_synthetic.r1.json", handoff);
+  const state = {
+    schema_version: 2, topic_slug: "synthetic-topic", session_id: "session_synthetic",
+    title: "Synthetic session", version: 1, processed_files: [], pending_items: []
+  };
+  await putFile(session, "session_state.json", state);
+  await putFile(session, "pm_state.json", {
+    schema_version: 1, revision: 0, topic_slug: "synthetic-topic", session_id: "session_synthetic",
+    status: "active", pending_items: [], confirmed_items: [], speakers: [], locked_speakers: {}
+  });
+  const result = {
+    schema_version: 1, adapter: "agent-session-result", segment_id: "seg_synthetic", audio_sha256: audioHash,
+    transcript_id: handoff.transcript_id, transcript_revision: 1, source_audio: sourceAudio,
+    transcripts: [{ id: "t001", time: "00:00:01", start_ms: 1000, end_ms: 2000, speaker_id: "speaker_01", speaker: "speaker_01", text: "Synthetic citation text." }],
+    stage_summary: { stage: "Synthetic stage", bullets: ["Synthetic summary"] },
+    case_progress: { summary: "Synthetic case progress.", bullets: ["Synthetic progress"] },
+    extracted_actions: [{ type: "PENDING", id_hint: "PEND_SYNTHETIC", title: "Synthetic action", prompt: "Synthetic prompt", source_transcript_id: "t001", source_time: "00:00:01", source_speaker_id: "speaker_01", source_quote: "citation text" }],
+    case_task_closure_candidates: []
+  };
+  return { root, session, inbox, audio, result, state, audioHash };
+}
+
+async function main() {
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { locks: { request: async (_name, _options, callback) => callback({ name: "test-lock" }) } }
+  });
+  const fixture = await buildWorkspace();
+  const sessionData = { topic_slug: "synthetic-topic", session_id: "session_synthetic" };
+  const resultFile = { name: "seg_synthetic.r1.json", text: async () => JSON.stringify(fixture.result) };
+
+  const committed = await importAgentResult({
+    rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile, sessionData
+  });
+  assert.equal(committed.recovered, false);
+  assert.equal(committed.workerState.version, 2);
+  assert.equal(committed.workerState.analysis_revisions[0].snapshot_file, "segments/seg_synthetic.r1.json");
+  assert.equal(committed.workerState.pending_items[0].analysis_source, "agent_session_result");
+  assert.equal(fixture.inbox.files.has("seg_synthetic.webm"), true, "audio stays in inbox until projection is acknowledged");
+
+  const recovered = await recoverPendingCommit({ rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic" });
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.journalId, committed.journalId);
+  let projectionPublished = false;
+  const published = await publishPendingCommit({
+    rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", journalId: recovered.journalId,
+    publish: async current => {
+      assert.equal(current.snapshot.transcript_id, "seg_synthetic-r1");
+      projectionPublished = true;
+      await putFile(fixture.session, "dashboard_data.js", "window.__SESSION_DATA = {};\n");
+      return true;
+    }
+  });
+  assert.equal(projectionPublished, true, "dashboard projection callback runs before audio archive");
+  assert.equal(published.journalId, recovered.journalId);
+  const processed = await fixture.audio.getDirectoryHandle("processed");
+  assert.equal(processed.files.has("seg_synthetic.webm"), true);
+  assert.equal(processed.files.has("seg_synthetic.webm.source.json"), true);
+  assert.equal(fixture.inbox.files.has("seg_synthetic.webm"), false);
+  assert.equal(fixture.session.files.has(".browser_agent_result_commit.json"), false);
+
+  await assert.rejects(() => importAgentResult({
+    rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile, sessionData
+  }), /已匯入|已過期/);
+  console.log("Browser Agent result pipeline: synthetic commit, recovery, projection callback, hash-verified archive, and duplicate rejection passed.");
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

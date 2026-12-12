@@ -126,11 +126,12 @@ function createHarness({ topicSlug = "green", sessionId = "today", diskRaw = nul
   const api = new Function(
     "currentTopicSlug", "currentSessionId", "currentSessionData", "currentSessionModelIdentity", "sessionModelReady", "sessionLoadGeneration", "rootDirHandle",
     "pmStateWriteQueue", "pmStateWriteRevisions", "localStorage", "getSessionDirectoryHandle", "getCurrentSessionDirectoryHandle",
-    "renderAllViews", "document", "showToast", "console", "encodeURIComponent",
+    "renderAllViews", "document", "showToast", "console", "encodeURIComponent", "window",
     `${source}\nreturn { loadPmStateFromWorkspace, writeBackPmState, getSessionData: () => currentSessionData, setCurrentSession: (topic, session, data) => { currentTopicSlug = topic; currentSessionId = session; currentSessionData = data; currentSessionModelIdentity = { topicSlug: topic, sessionId: session }; sessionModelReady = true; }, getSyncText: () => document.getElementById('syncText').textContent };`
   )(currentTopicSlug, currentSessionId, currentSessionData, currentSessionModelIdentity, sessionModelReady, sessionLoadGeneration, rootDirHandle,
     pmStateWriteQueue, pmStateWriteRevisions, localStorage, getSessionDirectoryHandle, getCurrentSessionDirectoryHandle,
-    () => { renderCount += 1; }, document, showToast, console, encodeURIComponent);
+    () => { renderCount += 1; }, document, showToast, console, encodeURIComponent,
+    { navigator: { locks: { request: async (_name, _options, callback) => callback() } } });
 
   return { api, sessions, localStorageData, syncText, messages, getRenderCount: () => renderCount };
 }

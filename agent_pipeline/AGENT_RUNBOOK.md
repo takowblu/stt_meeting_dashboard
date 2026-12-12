@@ -1,7 +1,7 @@
 # 通用 Agent 分析節點作業規範 (Agent Runbook)
 
-> **適用對象**：Google Antigravity、Claude Code、Codex 或任何具備檔案讀寫與模型推理能力的 AI Agent。  
-> **系統目標**：Dashboard 在本機以瀏覽器 STT 產生逐字稿，Agent 只取得文字 handoff 並產生摘要與待確認候選。Worker 驗證 Agent 結果並在**絕對保護 PM 人工狀態（Human-in-the-Loop）**的前提下發布。Worker 不呼叫外部模型；目前仍可明確選用合成 mock fixture，或匯入另一個 session 已產生的 Agent 結果。
+> **適用對象**：Google Antigravity、Claude Code、Codex 或任何具備讀取文字交接與輸出結構化 JSON 能力的 AI Agent。
+> **目前目標架構（ISSUE-039）**：部署網站提供的 Chrome JavaScript 負責錄音／本機 STT、Agent JSON 匯入與驗證、狀態合併、保存和看板發布。使用者不安裝 PowerShell、Node.js、桌面程式或外掛；本機 STT 模型是唯一允許下載的執行資料。下方 PowerShell Worker 與發布器段落是尚待逐步退役的舊流程說明，不得列為部署網站的使用者操作或驗收要求。瀏覽器端合成驗證已涵蓋提交與恢復；Intel Mac、Apple Silicon、Windows Chrome 的實機驗收仍分別追蹤於 GitHub #36–#38。
 
 ---
 
@@ -11,15 +11,18 @@
 
 ```mermaid
 flowchart LR
-    Audio["Dashboard audio/inbox"] --> Local["Dashboard local STT"]
-    Local --> Transcript["stt/transcripts JSON"]
-    Transcript --> Handoff["transcript_handoff JSON; text only"]
+    Audio["Chrome recording / audio import"] --> Local["Browser local STT"]
+    Local --> Handoff["transcript_handoff JSON; text only"]
     Handoff --> Agent["Independent Agent session"]
-    Agent --> Worker["PowerShell Worker"]
-    Worker --> Snapshot["Immutable analysis snapshot"]
-    Worker --> State["session_state.json"]
-    State --> Dashboard["dashboard_data.js"]
+    Agent --> Import["Select Agent JSON in Dashboard"]
+    Import --> Validate["Browser JS validation"]
+    Validate --> Snapshot["Immutable analysis snapshot"]
+    Validate --> State["session_state.json"]
+    State --> Projection["Fresh PM merge / dashboard_data.js"]
+    Projection --> Archive["Hash-verified audio archive"]
 ```
+
+舊 PowerShell Worker 流程只描述既有資料相容性與遷移來源；部署網站不啟動它，也不要求使用者執行它。
 
 ---
 
@@ -60,11 +63,12 @@ flowchart LR
 - **版本限制**：若場次含本機 STT handoff，Agent full result 必須攜帶所用 `transcript_id`／`transcript_revision`；Worker 在每次發布前比對最新 handoff、音檔 hash 與來源 sidecar，不符即保留結果供修正後重試。已處理音檔可用 `<segment>.r<n>.json` 提交新版 Agent 結果；Worker 將分析快照寫成不可變 `segments/<segment>.r<n>.json`，只發布每段最新分析。舊未確認 Agent 候選以 Worker 狀態標記過期並保留快照；PM 已編輯的候選及已確認決議會繼續顯示並帶 revision 複核提示。Worker 不寫 `pm_state.json`。上述生命週期已有合成驗證，仍未經目標瀏覽器與真實音訊驗收。
 - **模型／speaker 限制**：Transformers.js 3.8.1 browser runtime 與 ONNX Runtime Web 依賴隨專案提供，Whisper 與 pyannote segmentation revisions 固定；首次啟用時由 Dashboard 下載模型到瀏覽器快取。ASR 選用 WebGPU 或 WASM；speaker segmentation 固定走 WASM。程式會依 confidence／時間重疊輸出 speaker ID、unknown 或 overlap，實際品質尚未驗收。Chrome `file://` 下 Worker、WASM、WebGPU、Cache API 與 FSA 必須在目標瀏覽器實測前才可驗收。
 
-- **目前實作**：Worker 不呼叫模型。Worker 可使用明確啟用的 `-MockAgentFixtureDirectory` 合成 adapter，或 `-AgentResultDirectory` 匯入另一個 session 已產生的結果 JSON。兩個參數互斥。沒有指定任一 adapter 時，新音檔 fail closed；不得建立示範逐字稿、猜測 speaker 姓名或歸檔成已成功處理。使用另一個 session 前，須先核實其音檔外傳路徑／資料處理方式與費用，並在必要時取得明確核准。
+- **瀏覽器 Agent 結果匯入（ISSUE-039）**：使用者在 Dashboard 選取 Agent 結果 JSON。網站自行計算工作區音檔雜湊，檢查來源 sidecar 與最新 transcript handoff，驗證逐字稿列、引用、revision、待確認候選及案級結案證據。有效結果先寫入不可變 `segments/<segment>.r<n>.json` 與 Worker 專屬 `session_state.json`；讀取最新磁碟 `pm_state.json` 與 `speakers_directory.json` 後才發布 `dashboard_data.js`。PM 擁有欄位只取自工作區側檔，不將未同步的瀏覽器草稿回寫。完成投影後才雜湊驗證並歸檔音檔和 sidecar。多檔寫入不是原子交易；journal、Web Locks 與重載恢復可辨識及續做中斷提交，且恢復前重驗音檔／sidecar／handoff。處理時頁面必須開啟；若 Chrome 權限未授予，匯入會 fail closed。這些仍須在目標 Chrome 逐平台實測。
+- **舊流程（僅相容性參考）**：既有 `agent_worker.ps1` 曾支援明確啟用的 `-MockAgentFixtureDirectory` 合成 adapter，或 `-AgentResultDirectory` 匯入另一個 session 的結果；兩者互斥。這不是部署網站的執行路徑。使用另一個 Agent session 前的音訊外傳／費用核實規則仍適用於任何非本機 Agent 服務。
 - **Agent session 結果交接**：結果目錄內每個 `<segment_id>.json` 必須包含 `schema_version: 1`、`adapter: "agent-session-result"`、`segment_id`、分段 `audio_sha256`、原樣複製自已驗證 sidecar 的 `source_audio`、`transcripts[]`、`stage_summary`、`case_progress` 與 `extracted_actions[]`；可選 `case_task_closure_candidates[]`。Worker 僅在所有欄位驗證成功後建立快照。`source_audio` 的檔名／來源 SHA-256／起訖時間必須與 inbox sidecar 完全相符；逐字稿時間戳為分段內毫秒且不得超出來源區間，顯示 `time` 必須等於全域來源時間；speaker 僅可保留通用 ID；行動只接受 `PENDING`，其來源逐字稿 ID、時間、講者及原文引用必須一致。案級候選 task ID 必須出自同版 handoff 的同案未結清單，引用必須逐字出現在指定 transcript row。錯誤／缺少結果時保留 inbox，不改 Worker state、不寫 snapshot、不歸檔。Worker 保存成功後會標記 `analysis_source: "agent_session_result"`，不偽裝成 mock。
-- **工作區輪詢入口**：在一個 Agent session 保持 active 的同時，從 PowerShell 啟動 `pwsh -NoProfile -File agent_pipeline/workspace_agent_worker.ps1 -WorkspaceRoot <工作區路徑>`。預設每 30 秒掃描所有 `topics/<topic>/sessions/<session>`，只呼叫有 inbox 音檔或新 transcript revision 結果的活躍場次；封存場次略過。一個 workspace-wide `.workspace-agent-worker.lock` 避免同一路徑多個 consumer，底層 Worker 仍以場次 `.worker.lock` 保護處理。輸入音檔／逐字稿 handoff／Agent result／`session_state.json` 是持久工作狀態；重啟輪詢器後依檔案續跑。以 `-Once` 執行單輪掃描。輪詢器只消費 Agent 結果，不呼叫或排程模型；Agent session 須自行讀取文字 handoff 並將符合契約的結果寫入 `<session>/analysis_handoff/`。此鎖只在同一共享路徑與具 Windows file-sharing semantics 的環境有效，不能協調離線同步副本。
-- **Agent session 啟動指令**：`agent_pipeline/AGENT_SESSION_PROMPT.md` 是跨 Codex／Antigravity 的可複用初始指令，規定從文字 handoff 讀取、比對同案未結待辦、以 revision 檔案防止重複處理並持續掃描。它不啟動模型，也不取代 Agent session 必須保持 active；Agent session 與 Worker 是兩個獨立程序。
-- **安全寫入 Agent result**：Agent 可先將結果 JSON 寫入本機暫存檔，再呼叫 `agent_pipeline/publish_agent_result.ps1`。發布器只讀取文字 handoff 與 Agent JSON，不讀音訊；它檢核最新 transcript revision、SHA／ID、逐字稿列、案級候選及必要摘要，再以唯一新檔名原子寫入 `analysis_handoff/<segment>.r<n>.json`。重複／過期結果拒絕；Worker 發布時仍會獨立完整驗證。`verify_publish_agent_result.ps1` 以合成 JSON 驗證有效、重複、舊 revision 與改動逐字稿拒絕。
+- **舊工作區輪詢入口（不屬於網站操作）**：`workspace_agent_worker.ps1` 是舊 Windows 流程，不作為 Mac／Windows 使用者部署需求、網站驗收步驟或未來功能入口。新的 Agent 結果由 Dashboard 使用者選取 JSON；不需要常駐 Worker、shell 或 PowerShell 執行環境。
+- **舊 Agent session 啟動指令**：`agent_pipeline/AGENT_SESSION_PROMPT.md` 是先前跨 Agent 的可複用指令，含持續掃描與 Worker handoff 假設；網站第一階段不啟動 Worker，也不要求使用者安裝 Agent runtime。Agent 仍可由各自服務產生 JSON，使用者在 Dashboard 選取該檔案。
+- **舊 PowerShell 安全發布器**：`agent_pipeline/publish_agent_result.ps1` 僅供舊 Worker 相容性參考；部署網站不呼叫該檔案。瀏覽器版改由 Dashboard 的 JavaScript 接收選取檔案、檢查最新 handoff、比對音檔雜湊、驗證內容並自行提交 snapshot／狀態。
 - **合成驗收**：ISSUE-003 verifier 明確指定 `-MockAgentFixtureDirectory`，讓檔案型 mock adapter 讀取與音檔 SHA-256 綁定的合成結果。mock response 包含逐字稿來源與至少一個 `PENDING` action；不呼叫外部服務，也不驗證音訊辨識或語意品質。
 - **講者身分**：轉錄結果中的 `speaker_id` 只代表分群 ID。不得從 `speakers_directory.json` 自動挑一個姓名套用；只有 PM 已鎖定的對照可在發布時顯示為姓名。
 - **未來 agent adapter 契約**：部署後優先評估 agent 可用的音訊能力。adapter 必須回傳有時間範圍、原始文字及通用 `speaker_id` 的逐字稿，以及可回查該逐字稿的 action 候選；Worker 驗證 schema、SHA-256 與來源後才可寫入快照／狀態。高信心正式確認規則須由後續實作 issue 明確驗收。
