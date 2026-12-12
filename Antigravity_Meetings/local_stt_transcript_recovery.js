@@ -44,6 +44,8 @@
       transcript_text: transcript.segments.map(item => ({ ...item })),
       diarization_status: transcript.diarization_status || "unknown",
       recognition_language: transcript.recognition_language || "chinese",
+      recognition_timestamp_frame_scale: Number.isFinite(transcript.recognition_timestamp_frame_scale)
+        ? transcript.recognition_timestamp_frame_scale : null,
       created_at: transcript.created_at,
       case_task_context: {
         schema_version: 1,
@@ -66,6 +68,7 @@
         handoff.segment_id !== transcript.segment_id || handoff.audio_sha256 !== transcript.audio_sha256 ||
         handoff.transcript_id !== transcript.transcript_id || handoff.transcript_revision !== transcript.transcript_revision ||
         !sameSourceAudio(handoff.source_audio, transcript.source_audio || null) ||
+        (handoff.recognition_timestamp_frame_scale ?? null) !== (transcript.recognition_timestamp_frame_scale ?? null) ||
         !handoff.case_task_context || handoff.case_task_context.status !== "ready" ||
         !Number.isInteger(handoff.case_task_context.case_state_revision) || handoff.case_task_context.case_state_revision < 0 ||
         handoff.case_task_context.topic_slug !== topicSlug || !Array.isArray(handoff.case_task_context.open_tasks) ||

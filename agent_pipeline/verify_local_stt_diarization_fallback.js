@@ -17,7 +17,8 @@ async function runScenario(failureMode) {
         if (failureMode === "webgpu_inference" && options.device === "webgpu") throw new Error("synthetic WebGPU execution failed");
         return { chunks: [{ text: "保留的逐字稿", timestamp: [0, 0.8] }], text: "保留的逐字稿" };
       };
-      recognizer.model = {};
+      recognizer.model = { config: { max_source_positions: 1500 }, generate: async options => options };
+      recognizer.processor = { feature_extractor: { config: { chunk_length: 30, sampling_rate: 16000, hop_length: 160 } } };
       recognizer.tokenizer = null;
       return recognizer;
     },
@@ -65,7 +66,7 @@ async function runScenario(failureMode) {
 
   await self.onmessage({ data: {
     type: "transcribe", segmentId: `seg-${failureMode}`, sampleRate: 16000,
-    audioDurationMs: 1000, audio: new Float32Array(16000).buffer, caseTerms: []
+    audioDurationMs: 1000, audio: Float32Array.from({ length: 16000 }, () => 0.1).buffer, caseTerms: []
   } });
   const complete = messages.find(message => message.type === "complete");
   assert.ok(complete, `${failureMode}: successful ASR must be returned to the Dashboard`);

@@ -40,7 +40,8 @@ assert.doesNotMatch(dashboard.slice(directoryDetectionStart, directoryDetectionE
   "an unconfigured workspace must not force a directory picker prompt on page load");
 assert.match(dashboard, /本次將暫存於瀏覽器 OPFS/);
 assert.match(dashboard, /本次將保存至 \$\{workspaceRootHandle\.name\} · \$\{requestedTopicSlug\}\/\$\{requestedSessionId\}/);
-assert.match(dashboard, /未設定工作區目錄；麥克風可使用瀏覽器暫存/);
+assert.match(dashboard, /rootDirHandle = await window\.BrowserWorkspaceStore\.createTemporaryRootHandle\(\)/,
+  "the browser temporary workspace is the active no-folder root, so microphone recording does not require a local directory selection");
 const disableStart = dashboard.indexOf("function disableLocalStt()");
 const disableEnd = dashboard.indexOf("async function exportLocalTranscriptSrt", disableStart);
 assert.ok(disableStart >= 0 && disableEnd > disableStart);
@@ -135,6 +136,7 @@ async function verifyActivationRollback(failureMode) {
   const context = {
     rootDirHandle: {}, currentTopicSlug: "synthetic-topic", currentSessionId: "synthetic-session",
     localSttEnabled: false, localSttWorker: null, localSttPumpActive: true, localSttInitializationPromise: null,
+    isCurrentSessionModelReady() { return true; },
     window: { isSecureContext: true, Worker: FailingWorker, AudioContext: function AudioContext() {}, LocalSttTraditional: { ready: true } },
     Worker: FailingWorker, AudioContext: function AudioContext() {}, URL,
     crypto: { subtle: {} },
