@@ -41,7 +41,7 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
     "document", "navigator", "MediaRecorder", "Blob", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
     "ensureDirectoryAuthorized", "enumerateAudioInputs", "saveChunkToInbox", "showToast", "alert", "console", "disableLocalStt",
     "currentTopicSlug", "currentSessionId", "rootDirHandle", "isAudioImportActive", "mediaStream", "mediaRecorder",
-    "audioChunks", "isRecordingActive", "recordingStartTime", "timerIntervalId", "chunkIntervalSec", "chunkCounter",
+    "audioChunks", "isRecordingActive", "recordingStartTime", "timerIntervalId", "chunkIntervalSec", "workspaceArchiveSegmentSec", "chunkCounter",
     "autoChunkTimerId", "recordingTarget", "recordingPendingSaves", "recordingFinalizing", "recordingStopEventPending", "failedRecordingSave",
     "recordingStartPending", "streamingMicrophoneStarting", "activeStreamingMicrophone", "localSttEnabled", "localSttWorkerReady", "localSttStreamingMode", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration",
     "openRecordingSttPrompt", "setLocalSttStatus",
@@ -58,7 +58,7 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
     async () => true, async () => {},
     async (blob, _metadata, target) => { writes.push({ blob, target }); return writes.length === 1 ? pendingWrite.promise : true; },
     message => messages.push(message), message => { throw new Error(message); }, { warn() {} }, () => {},
-    "topic-A", "session-A", { name: "root-A", async queryPermission() { return "granted"; } }, false, null, null, [], false, 0, null, 60, 0, null, null, 0, false, false, null,
+    "topic-A", "session-A", { name: "root-A", async queryPermission() { return "granted"; } }, false, null, null, [], false, 0, null, 60, 60, 0, null, null, 0, false, false, null,
     false, false, null, true, true, false, null, null, null, 0, () => { throw new Error("STT prompt must not open for a ready workspace route"); }, () => {}
   );
 

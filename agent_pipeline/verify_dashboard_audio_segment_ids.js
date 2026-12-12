@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const dashboardPath = path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html");
 const html = fs.readFileSync(dashboardPath, "utf8");
 const start = html.indexOf("    function chunkNumberFromName(");
-const end = html.indexOf("\n    async function promptManualTranscript", start);
+const end = html.indexOf("\n    function promptManualTranscript", start);
 assert.notEqual(start, -1, "audio segment allocation functions exist");
 assert.notEqual(end, -1, "audio segment allocation functions have a boundary");
 

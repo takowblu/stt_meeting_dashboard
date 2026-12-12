@@ -9,11 +9,11 @@ const writerStart = html.indexOf("    async function writeBackPmState() {");
 const writerEnd = html.indexOf("\n    async function writeBackSpeakerDirectory", writerStart);
 const exportStart = html.indexOf("    function exportSummaryMarkdown() {");
 const exportEnd = html.indexOf("\n    function openManagementModal", exportStart);
-const archiveStart = html.indexOf("    async function toggleArchiveSession() {");
+const archiveStart = html.indexOf("    function toggleArchiveSession() {");
 const archiveEnd = html.indexOf("\n    function summaryMarkdownText", archiveStart);
 const createSessionStart = html.indexOf("    async function submitCreateSession() {");
 const createSessionEnd = html.indexOf("\n    async function submitCreateTopic", createSessionStart);
-const renameSpeakerStart = html.indexOf("    async function renameSpeakerPrompt(");
+const renameSpeakerStart = html.indexOf("    function renameSpeakerPrompt(");
 const renameSpeakerEnd = html.indexOf("\n    async function writeBackPmState", renameSpeakerStart);
 const pmLoadStart = html.indexOf("    async function loadPmStateFromWorkspace() {");
 const pmLoadEnd = html.indexOf("\n    function hasMatchingSessionModelIdentity", pmLoadStart);
@@ -21,10 +21,6 @@ const pmIdentityStart = html.indexOf("    function hasMatchingPmStateIdentity(")
 const pmIdentityEnd = html.indexOf("\n    function applyPmStateToSessionData", pmIdentityStart);
 const applyPmStart = html.indexOf("    function applyPmStateToSessionData(");
 const applyPmEnd = html.indexOf("\n    async function loadPmStateFromWorkspace", applyPmStart);
-const sessionPayloadBootstrapStart = html.indexOf("    try {\n      Object.defineProperty(window, \"__SESSION_DATA\"");
-const sessionPayloadBootstrapEnd = html.indexOf("\n    let rootDirHandle", sessionPayloadBootstrapStart);
-const scriptLoaderStart = html.indexOf("    function loadScriptDynamically(");
-const scriptLoaderEnd = html.indexOf("\n    function pmStateStorageKey", scriptLoaderStart);
 assert.ok(sessionStart >= 0 && sessionEnd > sessionStart, "session model loader functions exist");
 assert.ok(writerStart >= 0 && writerEnd > writerStart, "PM writer exists");
 assert.ok(exportStart >= 0 && exportEnd > exportStart, "export handler exists");
@@ -34,8 +30,10 @@ assert.ok(renameSpeakerStart >= 0 && renameSpeakerEnd > renameSpeakerStart, "spe
 assert.ok(pmLoadStart >= 0 && pmLoadEnd > pmLoadStart, "PM sidecar reader exists");
 assert.ok(pmIdentityStart >= 0 && pmIdentityEnd > pmIdentityStart, "PM sidecar identity validator exists");
 assert.ok(applyPmStart >= 0 && applyPmEnd > applyPmStart, "PM state merge exists");
-assert.ok(sessionPayloadBootstrapStart >= 0 && sessionPayloadBootstrapEnd > sessionPayloadBootstrapStart, "session payload request guard exists");
-assert.ok(scriptLoaderStart >= 0 && scriptLoaderEnd > scriptLoaderStart, "dynamic script loader exists");
+assert.match(html, /window\.BrowserWorkspaceStore\.loadSessionData\(capturedRoot, topicSlug, sessionId\)/,
+  "session models load from the selected browser workspace");
+assert.match(html, /generation !== sessionLoadGeneration \|\| topicSlug !== currentTopicSlug \|\| sessionId !== currentSessionId \|\| capturedRoot !== rootDirHandle/,
+  "a workspace read that resolves after a target or root change is ignored");
 
 class FakeElement {
   constructor() {
@@ -65,21 +63,53 @@ function createHarness({
   const document = { getElementById: id => elements.get(id) || null };
   const requests = [];
   let renderCount = 0;
-  const window = { __SESSION_DATA: null };
+  const window = {
+    BrowserWorkspaceStore: {
+      loadSessionData(rootHandle, topicSlug, sessionId) {
+        let resolveResponse, rejectResponse;
+        const response = new Promise((resolve, reject) => { resolveResponse = resolve; rejectResponse = reject; });
+        const request = { rootHandle, topicSlug, sessionId, data: null, done: Promise.resolve() };
+        const then = response.then.bind(response);
+        response.then = (onFulfilled, onRejected) => {
+          const continuation = then(onFulfilled, onRejected);
+          request.done = continuation.catch(() => {});
+          const originalCatch = continuation.catch.bind(continuation);
+          continuation.catch = onCatch => {
+            const handled = originalCatch(onCatch);
+            request.done = handled;
+            return handled;
+          };
+          return continuation;
+        };
+        request.callback = (data = request.data) => {
+          resolveResponse({ data });
+          return request.done;
+        };
+        request.onError = (error = new Error("synthetic workspace read failure")) => {
+          rejectResponse(error);
+          return request.done;
+        };
+        requests.push(request);
+        return response;
+      }
+    }
+  };
   const pmStateRef = { value: localPmState };
   const source = html.slice(sessionStart, sessionEnd);
   const api = new Function(
-    "document", "window", "loadScriptDynamically", "loadPmStateFromWorkspace", "renderAllViews", "showToast",
+    "document", "window", "loadPmState", "renderAllViews", "showToast", "loadCurrentCaseState",
+    "recoverBrowserAgentCommitOnLoad", "refreshStreamRunHistory",
     "readLocalPmState", "getSessionDirectoryHandle", "hasMatchingPmStateIdentity", "pmStateRef",
     `function isArchivedSession() { return currentSessionData && currentSessionData.status === "archived"; }
 ${source}
 let currentTopicSlug = "alpha";
 let currentSessionId = "session-a";
 let currentSessionData = { topic_slug: "alpha", session_id: "session-a", version: 1, pm_state_revision: 1, status: "active" };
+async function loadPmStateFromWorkspace() { return loadPmState(currentSessionData); }
 let currentSessionModelIdentity = { topicSlug: "alpha", sessionId: "session-a" };
 let currentSessionPublishedMeta = { version: 1, pmStateRevision: 1, status: "active" };
 let sessionModelReady = true;
-let rootDirHandle = null;
+let rootDirHandle = { name: "synthetic-root", isTemporaryWorkspace: true };
 let sessionLoadGeneration = 0;
 let backgroundRefreshGeneration = 0;
 let backgroundRefreshInFlight = false;
@@ -103,10 +133,12 @@ return {
   )(
     document,
     window,
-    (src, callback, onError) => { if (src.endsWith("dashboard_data.js")) window.__SESSION_DATA = null; requests.push({ src, callback, onError }); },
-    () => loadPmState(window.__SESSION_DATA),
+    loadPmState,
     () => { renderCount += 1; },
     () => {},
+    async () => {},
+    () => {},
+    () => Promise.resolve(),
     () => pmStateRef.value,
     directoryReader,
     () => true,
@@ -119,48 +151,43 @@ function sessionData(topic, session, version = 1, pmStateRevision = 1, status = 
   return { topic_slug: topic, session_id: session, version, pm_state_revision: pmStateRevision, status, pending_items: [], confirmed_items: [], speakers: [] };
 }
 
-function verifySessionPayloadIsBoundToLatestScriptRequest() {
-  const scripts = [];
-  const document = {
-    currentScript: null,
-    getElementById: id => scripts.find(script => script.id === id && !script.removed) || null,
-    createElement: () => ({ dataset: {}, remove() { this.removed = true; } }),
-    body: { appendChild(script) { scripts.push(script); } }
-  };
-  const window = {};
-  const loaderSource = html.slice(sessionPayloadBootstrapStart, sessionPayloadBootstrapEnd) +
-    html.slice(scriptLoaderStart, scriptLoaderEnd);
-  const api = new Function("document", "window", "console", `
-    let sessionDataLoadSequence = 0;
-    let sessionDataPayload = null;
-    ${loaderSource}
-    return { loadScriptDynamically, getPayload: () => window.__SESSION_DATA };
-  `)(document, window, { warn() {} });
+async function verifyWorkspaceReadIsBoundToLatestSameSessionLoad() {
+  const harness = createHarness();
+  harness.api.setTarget("beta", "session-b");
+  harness.api.loadCurrentSession();
+  const staleRead = harness.requests[0];
+  harness.api.loadCurrentSession(true);
+  const latestRead = harness.requests[1];
 
-  let secondPayload;
-  api.loadScriptDynamically("topics/alpha/sessions/session-a/dashboard_data.js", () => {}, () => {});
-  const oldRequest = scripts[0];
-  api.loadScriptDynamically("topics/alpha/sessions/session-a/dashboard_data.js", () => {
-    secondPayload = api.getPayload();
-  }, () => {});
-  const latestRequest = scripts[1];
-  document.currentScript = oldRequest;
-  window.__SESSION_DATA = sessionData("alpha", "session-a", 1);
-  document.currentScript = latestRequest;
-  latestRequest.onload();
-  assert.equal(secondPayload, null, "an older script execution cannot populate the newer request's payload");
+  staleRead.data = sessionData("beta", "session-b", 1);
+  await staleRead.callback();
+  assert.equal(harness.api.getState().currentSessionData, null,
+    "an older FSA/OPFS read for the same topic and session cannot restore its model");
+
+  latestRead.data = sessionData("beta", "session-b", 2);
+  await latestRead.callback();
+  assert.equal(harness.api.isReady(), true);
+  assert.equal(harness.api.getState().currentSessionData.version, 2,
+    "the latest workspace read supplies the model after a same-session reload");
 }
 
-async function verifyArchiveIndexWriteKeepsCapturedSessionAfterSwitch() {
-  const deferred = createDeferred();
+async function verifyArchiveConfirmationRejectsChangedSession() {
   const index = {
     topics: [
       { topic_slug: "alpha", sessions: [{ session_id: "session-a", status: "active" }] },
       { topic_slug: "beta", sessions: [{ session_id: "session-b", status: "active" }] }
     ]
   };
+  const classes = new Set();
+  const elements = new Map([
+    ["archiveConfirmTitle", { textContent: "" }], ["archiveConfirmDescription", { textContent: "" }],
+    ["archiveConfirmText", { textContent: "" }], ["archiveConfirmCheckbox", { checked: false, focus() {} }],
+    ["archiveConfirmModal", { classList: { add(value) { classes.add(value); }, remove(value) { classes.delete(value); } }, setAttribute() {} }],
+    ["archiveConfirmSubmit", { disabled: false }]
+  ]);
+  const writes = [];
   const source = html.slice(archiveStart, archiveEnd);
-  const api = new Function("writeBackPmState", "writeBackWorkspaceIndex", "confirm", "renderAllViews", "showToast", "stopAllRecording", "initialIndex", `
+  const api = new Function("document", "writeBackPmState", "writeBackWorkspaceIndex", "renderAllViews", "showToast", "stopAllRecording", "initialIndex", `
     let currentTopicSlug = "alpha";
     let currentSessionId = "session-a";
     let currentSessionData = { topic_slug: "alpha", session_id: "session-a", status: "active" };
@@ -170,24 +197,30 @@ async function verifyArchiveIndexWriteKeepsCapturedSessionAfterSwitch() {
     function isCurrentSessionModelReady() { return true; }
     ${source}
     return {
-      toggleArchiveSession,
+      toggleArchiveSession, submitArchiveChange,
       switchToB() {
         currentTopicSlug = "beta";
         currentSessionId = "session-b";
         currentSessionData = { topic_slug: "beta", session_id: "session-b", status: "active" };
       }
     };
-  `)(() => deferred.promise, async (targetIndex, root) => {
-    assert.equal(targetIndex, index);
-    assert.equal(root.name, "synthetic-root");
-  }, () => true, () => {}, () => {}, () => {}, index);
+  `)(
+    { getElementById: id => elements.get(id) },
+    async () => { writes.push("pm"); return true; },
+    async () => { writes.push("index"); return true; },
+    () => {}, message => writes.push(message), () => {}, index
+  );
 
-  const operation = api.toggleArchiveSession();
+  assert.equal(api.toggleArchiveSession(), true, "archiving first opens the explicit confirmation form");
+  assert.ok(classes.has("active"));
   api.switchToB();
-  deferred.resolve(true);
-  await operation;
-  assert.equal(index.topics[0].sessions[0].status, "archived", "the captured A index entry receives A's completed archive result");
-  assert.equal(index.topics[1].sessions[0].status, "active", "switching to B cannot redirect A's archive result");
+  elements.get("archiveConfirmCheckbox").checked = true;
+  assert.equal(await api.submitArchiveChange({ preventDefault() {} }), false,
+    "a confirmation opened for A is rejected after switching to B");
+  assert.equal(index.topics[0].sessions[0].status, "active", "stale confirmation does not archive A");
+  assert.equal(index.topics[1].sessions[0].status, "active", "stale confirmation cannot redirect to B");
+  assert.deepEqual(writes, ["場次已切換；未變更封存狀態，請重新操作。"]);
+  assert.equal(classes.has("active"), false, "stale confirmation closes the form");
 }
 
 async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
@@ -210,17 +243,19 @@ async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
     newSessionDate: { value: "2026-11-25" },
     newSessionCarryOver: { checked: true }
   };
+  const recordingCancellations = [];
   const document = { getElementById: id => fields[id] || { classList: { remove() {} } } };
   const source = html.slice(createSessionStart, createSessionEnd);
   const api = new Function(
-    "document", "ensureDirectoryAuthorized", "writeBackWorkspaceIndex", "closeManagementModal",
-    "renderTopicAndSessionSelectors", "refreshDashboardData", "showToast", "alert", "initialIndex", "sourceData", `
+    "document", "authorizeDirectory", "writeBackWorkspaceIndex", "closeManagementModal",
+    "renderTopicAndSessionSelectors", "refreshDashboardData", "showToast", "alert", "initialIndex", "sourceData", "cancelPendingRecordingStart", `
       let currentTopicSlug = "alpha";
       let currentSessionId = "session-a";
       let currentSessionData = sourceData;
       let currentWorkspaceIndex = initialIndex;
       let rootDirHandle = null;
       function isCurrentSessionModelReady() { return true; }
+      async function ensureDirectoryAuthorized() { rootDirHandle = await authorizeDirectory(); }
       ${source}
       return {
         submitCreateSession,
@@ -241,14 +276,20 @@ async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
     () => {},
     () => {},
     index,
-    sourceData
+    sourceData,
+    reason => recordingCancellations.push(reason)
   );
 
   const operation = api.submitCreateSession();
   api.switchToB();
-  authorization.resolve();
+  authorization.resolve({
+    name: "synthetic-root",
+    async getDirectoryHandle() { throw new Error("synthetic file-write fallback"); }
+  });
   await operation;
   const created = index.topics[0].sessions[0];
+  assert.deepEqual(recordingCancellations, ["主題或場次已切換；待啟動錄音已取消。"],
+    "after delayed authorization, creating A's session cancels a pending recording whose target changed to B");
   assert.equal(created.session_id, "new-session");
   assert.equal(created.carried_over_count, 1, "the new session uses A's captured pending item count after switching to B");
   assert.equal(sourceData.pending_items[0].source_session, undefined, "the original A source object remains unchanged");
@@ -257,20 +298,28 @@ async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
 async function verifySpeakerRenameStartsWritesForCapturedSource() {
   const writes = [];
   const speakerWrite = createDeferred();
-  const target = { topic: "alpha", session: "session-a" };
-  const data = { topic_slug: "alpha", session_id: "session-a", status: "active" };
+  const target = { topic: "alpha", session: "session-a", root: { name: "root-alpha" } };
+  const data = { topic_slug: "alpha", session_id: "session-a", status: "active", speakers: [{ id: "spk-1", name: "Original", role: "Member", locked: false }], pm_audit_history: [] };
+  const fields = new Map();
+  const element = id => {
+    if (!fields.has(id)) fields.set(id, { value: "", textContent: "", disabled: false, style: {}, focus() {}, reset() { for (const key of ["speakerEditId", "speakerEditActor", "speakerEditName", "speakerEditRole"]) element(key).value = ""; } });
+    return fields.get(id);
+  };
+  element("casePmActor").value = "PM-alpha";
   const source = html.slice(renameSpeakerStart, renameSpeakerEnd);
-  const api = new Function("prompt", "isArchivedSession", "renderSpeakerChips", "showToast", "writeBackPmState", "writeBackSpeakerDirectory", "initialData", "target", `
+  const api = new Function("document", "isCurrentSessionModelReady", "isArchivedSession", "renderSpeakerChips", "showToast", "writeBackPmState", "writeBackSpeakerDirectory", "initialData", "target", `
     let currentTopicSlug = "alpha";
     let currentSessionId = "session-a";
+    let rootDirHandle = target.root;
     let currentSessionData = initialData;
     ${source}
     return {
-      renameSpeakerPrompt,
+      renameSpeakerPrompt, submitSpeakerEdit,
       switchToB() { currentTopicSlug = "beta"; currentSessionId = "session-b"; currentSessionData = { topic_slug: "beta", session_id: "session-b" }; target.topic = "beta"; target.session = "session-b"; }
     };
   `)(
-    () => "Renamed speaker",
+    { getElementById: element },
+    () => true,
     () => false,
     () => {},
     () => {},
@@ -279,9 +328,12 @@ async function verifySpeakerRenameStartsWritesForCapturedSource() {
     data,
     target
   );
-  const speaker = { id: "spk-1", name: "Original" };
-  const operation = api.renameSpeakerPrompt(speaker);
-  assert.equal(writes.length, 2, "both writes start synchronously before the handler waits");
+  api.renameSpeakerPrompt(data.speakers[0]);
+  element("speakerEditActor").value = "PM-alpha";
+  element("speakerEditName").value = "Renamed speaker";
+  element("speakerEditRole").value = "Member";
+  const operation = api.submitSpeakerEdit({ preventDefault() {} });
+  assert.equal(writes.length, 2, "both writes start synchronously before the form handler waits");
   api.switchToB();
   assert.deepEqual(writes, [
     { type: "pm", topic: "alpha", session: "session-a" },
@@ -306,12 +358,12 @@ async function verifySwitchInvalidatesOldModelAndOutOfOrderCallbacks() {
   harness.api.setTarget("gamma", "session-c");
   harness.api.loadCurrentSession();
   const second = harness.requests[1];
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b");
+  first.data = sessionData("beta", "session-b");
   await first.callback();
   assert.equal(harness.api.getState().currentSessionData, null, "stale callback cannot restore the previous target");
   assert.equal(main.inert, true);
 
-  harness.window.__SESSION_DATA = sessionData("gamma", "session-c", 3);
+  second.data = sessionData("gamma", "session-c", 3);
   await second.callback();
   assert.equal(harness.api.isReady(), true, JSON.stringify(harness.api.getState()));
   assert.equal(harness.api.getState().currentSessionData.session_id, "session-c");
@@ -325,7 +377,7 @@ async function verifyIdentityMismatchFailureAndNoSessionStayLocked() {
   harness.api.setTarget("beta", "session-b");
   harness.api.loadCurrentSession();
   const mismatch = harness.requests[0];
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a");
+  mismatch.data = sessionData("alpha", "session-a");
   await mismatch.callback();
   assert.equal(harness.api.getState().currentSessionData, null);
   assert.equal(harness.elements.get("dashboardMain").inert, true);
@@ -334,7 +386,7 @@ async function verifyIdentityMismatchFailureAndNoSessionStayLocked() {
   harness.api.setTarget("beta", "session-c");
   harness.api.loadCurrentSession();
   const failed = harness.requests[1];
-  failed.onError();
+  await failed.onError();
   assert.equal(harness.api.getState().currentSessionData, null);
   assert.equal(harness.elements.get("btnToggleArchive").disabled, true);
 
@@ -346,15 +398,21 @@ async function verifyIdentityMismatchFailureAndNoSessionStayLocked() {
   assert.equal(harness.api.isReady(), false);
 }
 
-async function verifySameIdentityReloadRejectsStaleGlobalAndIndexMismatch() {
+async function verifySameIdentityReloadRejectsStaleWorkspaceReadAndIndexMismatch() {
   const harness = createHarness();
   harness.api.setTarget("beta", "session-b");
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b", 1);
   harness.api.loadCurrentSession();
-  assert.equal(harness.window.__SESSION_DATA, null, "a new script request clears the previous global payload");
-  await harness.requests[0].callback();
-  assert.equal(harness.api.isReady(), false, "an empty successful script load cannot restore the prior model");
-  assert.equal(harness.elements.get("dashboardMain").classList.contains("session-load-error"), true);
+  const staleRead = harness.requests[0];
+  harness.api.loadCurrentSession(true);
+  const latestRead = harness.requests[1];
+  staleRead.data = sessionData("beta", "session-b", 1);
+  await staleRead.callback();
+  assert.equal(harness.api.getState().currentSessionData, null,
+    "an older workspace read cannot replace a newer reload of the same session");
+  latestRead.data = sessionData("beta", "session-b", 2);
+  await latestRead.callback();
+  assert.equal(harness.api.isReady(), true);
+  assert.equal(harness.api.getState().currentSessionData.version, 2);
 
   const stale = createHarness();
   stale.api.setTarget("beta", "session-b");
@@ -372,7 +430,7 @@ async function verifyPmLoadRaceCannotUnlockStaleTarget() {
   harness.api.setTarget("beta", "session-b");
   harness.api.loadCurrentSession();
   const beta = harness.requests[0];
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b");
+  beta.data = sessionData("beta", "session-b");
   const betaCallback = beta.callback();
   assert.equal(harness.api.isReady(), false, "model remains unavailable while PM sidecar load is pending");
 
@@ -438,7 +496,7 @@ async function verifyBackgroundPollDoesNotLockOrCancelLoads() {
   // Polling is ignored while the selected model is still loading.
   harness.api.refreshSessionInBackground();
   assert.equal(harness.requests.length, requestCount, "background poll must not supersede an unfinished initial load");
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b");
+  harness.requests[0].data = sessionData("beta", "session-b");
   await harness.requests[0].callback();
   assert.equal(main.inert, false);
 
@@ -451,20 +509,20 @@ async function verifyBackgroundPollDoesNotLockOrCancelLoads() {
   const background = harness.requests[1];
   assert.equal(main.inert, false);
   assert.equal(harness.api.getState().currentSessionData.session_id, "session-b");
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b", 1);
+  background.data = sessionData("beta", "session-b", 1);
   await background.callback();
   assert.equal(main.inert, false);
   assert.equal(harness.getRenderCount(), 1, "an unchanged Worker version does not rerender or lock controls");
 
   harness.api.refreshSessionInBackground();
   const changedVersionCheck = harness.requests[2];
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b", 2);
+  changedVersionCheck.data = sessionData("beta", "session-b", 2);
   await changedVersionCheck.callback();
   assert.equal(harness.requests.length, 4, "a changed Worker version starts one full validated reload");
   assert.equal(main.inert, true, "only the actual data replacement locks the UI");
   assert.equal(harness.elements.get("btnStopRecordingDuringRefresh").hidden, false,
     "the recording stop control remains available during same-session refresh");
-  harness.window.__SESSION_DATA = sessionData("beta", "session-b", 2);
+  harness.requests[3].data = sessionData("beta", "session-b", 2);
   await harness.requests[3].callback();
   assert.equal(main.inert, false);
   assert.equal(harness.api.getState().currentSessionData.version, 2);
@@ -480,19 +538,19 @@ async function verifyBackgroundPollDuringRecordingAndPmRevision() {
   harness.api.setRecording(true);
   harness.api.refreshSessionInBackground();
   const workerPoll = harness.requests[0];
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1);
+  workerPoll.data = sessionData("alpha", "session-a", 1);
   await workerPoll.callback();
   assert.equal(harness.requests.length, 1, "unchanged Worker data does not reload during recording");
   assert.equal(harness.elements.get("btnStopRecordingDuringRefresh").hidden, false,
     "the recorder stop control remains visible outside the inert dashboard");
 
   harness.api.refreshSessionInBackground();
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1, 2, "archived");
+  harness.requests[1].data = sessionData("alpha", "session-a", 1, 2, "archived");
   await harness.requests[1].callback();
   assert.equal(harness.requests.length, 3, "a newer PM revision/status triggers a validated reload even when Worker version is unchanged");
   assert.equal(harness.elements.get("dashboardMain").inert, true);
   assert.equal(harness.elements.get("btnStopRecordingDuringRefresh").hidden, false);
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1, 2, "archived");
+  harness.requests[2].data = sessionData("alpha", "session-a", 1, 2, "archived");
   await harness.requests[2].callback();
   assert.equal(harness.api.getState().currentSessionData.status, "archived",
     "the final validated reload exposes the newly archived PM state");
@@ -516,7 +574,7 @@ async function verifySlowPmProbeSurvivesSubsequentPollTicks() {
   });
   harness.api.setRoot({});
   harness.api.refreshSessionInBackground();
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1, 1, "active");
+  harness.requests[0].data = sessionData("alpha", "session-a", 1, 1, "active");
   await harness.requests[0].callback();
   await readStarted.promise;
 
@@ -530,7 +588,7 @@ async function verifySlowPmProbeSurvivesSubsequentPollTicks() {
   }));
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
   assert.equal(harness.requests.length, 2, "the first completed slow probe starts a validated reload");
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1, 2, "archived");
+  harness.requests[1].data = sessionData("alpha", "session-a", 1, 2, "archived");
   await harness.requests[1].callback();
   assert.equal(harness.api.getState().currentSessionData.status, "archived");
 }
@@ -548,7 +606,7 @@ async function verifyNewerPmOverlayDoesNotCauseRepeatedReloads() {
     }
   });
   harness.api.loadCurrentSession();
-  harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1, 0, "active");
+  harness.requests[0].data = sessionData("alpha", "session-a", 1, 0, "active");
   await harness.requests[0].callback();
   assert.equal(harness.api.getState().currentSessionData.status, "archived");
   assert.equal(harness.api.getState().currentSessionPublishedMeta.status, "active",
@@ -558,7 +616,7 @@ async function verifyNewerPmOverlayDoesNotCauseRepeatedReloads() {
     const before = harness.requests.length;
     harness.api.refreshSessionInBackground();
     const probe = harness.requests[before];
-    harness.window.__SESSION_DATA = sessionData("alpha", "session-a", 1, 0, "active");
+    probe.data = sessionData("alpha", "session-a", 1, 0, "active");
     await probe.callback();
     for (let i = 0; i < 3; i += 1) await Promise.resolve();
     assert.equal(harness.requests.length, before + 1, "an unchanged published snapshot does not start a full reload");
@@ -658,11 +716,17 @@ async function verifyLateSidecarCannotApplyToReloadedSameIdentity() {
 }
 
 function verifyCapturedCrossSessionSideEffects() {
-  const archiveStart = html.indexOf("    async function toggleArchiveSession() {");
+  const archiveStart = html.indexOf("    function toggleArchiveSession() {");
   const archiveEnd = html.indexOf("\n    function summaryMarkdownText", archiveStart);
   const archive = html.slice(archiveStart, archiveEnd);
-  assert.ok(archive.indexOf("const targetTopicSlug = currentTopicSlug;") < archive.indexOf("await pmWrite;"));
-  assert.match(archive, /writeBackWorkspaceIndex\(targetWorkspaceIndex, targetRootHandle\)/);
+  assert.match(archive, /pendingArchiveChange\s*=\s*\{[\s\S]*?topicSlug:\s*currentTopicSlug,\s*sessionId:\s*currentSessionId,[\s\S]*?rootHandle:\s*rootDirHandle/,
+    "archive form retains the topic/session/workspace captured when it opened");
+  const archiveSubmitStart = html.indexOf("    async function submitArchiveChange(");
+  const archiveSubmitEnd = html.indexOf("\n    function summaryMarkdownText", archiveSubmitStart);
+  const archiveSubmit = html.slice(archiveSubmitStart, archiveSubmitEnd);
+  assert.match(archiveSubmit, /pending\.topicSlug !== currentTopicSlug \|\| pending\.sessionId !== currentSessionId/,
+    "archive confirmation is rejected if the user switched sessions");
+  assert.match(archiveSubmit, /writeBackWorkspaceIndex\(targetWorkspaceIndex, targetRootHandle\)/);
 
   const createStart = html.indexOf("    async function submitCreateSession() {");
   const createEnd = html.indexOf("\n    async function submitCreateTopic", createStart);
@@ -674,22 +738,24 @@ function verifyCapturedCrossSessionSideEffects() {
   assert.doesNotMatch(createAfterAwait, /currentSessionData/);
   assert.doesNotMatch(createAfterAwait, /source_session: currentSessionId/);
 
-  for (const name of ["promptAddSpeaker", "renameSpeakerPrompt"]) {
-    const start = html.indexOf(`    async function ${name}(`);
-    const end = html.indexOf("\n    async function ", start + 8);
-    const source = html.slice(start, end);
-    assert.ok(source.indexOf("const pmWrite = writeBackPmState();") < source.indexOf("await Promise.all([pmWrite, speakerWrite]);"), `${name} captures PM state before awaiting speaker write`);
-  }
+  const speakerStart = html.indexOf("    function promptAddSpeaker()");
+  const speakerEnd = html.indexOf("\n    async function writeBackPmState", speakerStart);
+  const speakerEditor = html.slice(speakerStart, speakerEnd);
+  assert.ok(speakerStart >= 0 && speakerEnd > speakerStart, "speaker form submit handler exists");
+  assert.match(speakerEditor, /pendingSpeakerEdit\s*=\s*\{[\s\S]*?topicSlug:\s*currentTopicSlug,\s*sessionId:\s*currentSessionId,\s*rootHandle:\s*rootDirHandle/,
+    "speaker edits retain the topic/session/workspace captured when the form opened");
+  assert.match(speakerEditor, /await Promise\.all\(\[writeBackPmState\(\), writeBackSpeakerDirectory\(speaker\)\]\)/,
+    "speaker edits start both scoped persistence writes together");
 }
 
 Promise.all([
   verifySwitchInvalidatesOldModelAndOutOfOrderCallbacks(),
-  Promise.resolve().then(verifySessionPayloadIsBoundToLatestScriptRequest),
-  verifyArchiveIndexWriteKeepsCapturedSessionAfterSwitch(),
+  verifyWorkspaceReadIsBoundToLatestSameSessionLoad(),
+  verifyArchiveConfirmationRejectsChangedSession(),
   verifySessionCarryOverKeepsCapturedSourceAfterSwitch(),
   verifySpeakerRenameStartsWritesForCapturedSource(),
   verifyIdentityMismatchFailureAndNoSessionStayLocked(),
-  verifySameIdentityReloadRejectsStaleGlobalAndIndexMismatch(),
+  verifySameIdentityReloadRejectsStaleWorkspaceReadAndIndexMismatch(),
   verifyPmLoadRaceCannotUnlockStaleTarget(),
   verifyWriteAndExportGuards(),
   verifyLateInboxResolutionCannotReplaceCurrentTarget(),
