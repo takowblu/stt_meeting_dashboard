@@ -3,6 +3,7 @@
   "private": true,
   "description": "Cross-platform JavaScript verification commands for the meeting dashboard",
   "scripts": {
+    "build:site": "node scripts/build-static-site.js",
     "verify:js": "node scripts/run-js-verifiers.js"
   }
 }

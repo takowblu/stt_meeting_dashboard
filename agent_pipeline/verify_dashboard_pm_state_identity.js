@@ -211,8 +211,8 @@ function verifyDirectoryGrantPreservesIdentityWarning() {
   const end = html.indexOf("\n    async function initDashboard", start);
   assert.notEqual(start, -1, "directory grant handler exists");
   const source = html.slice(start, end);
-  assert.ok(source.indexOf('document.getElementById("syncText").textContent = `目錄直寫已啟用') < source.indexOf("await loadPmStateFromWorkspace();"),
-    "directory grant status must be set before PM load so identity warnings survive");
+  assert.ok(source.indexOf('document.getElementById("syncText").textContent = usingTemporaryWorkspace') < source.indexOf("loadCurrentSession();"),
+    "workspace mode status must be set before session/PM load so identity warnings survive");
 }
 
 async function verifyMatchedWritesAndSessionSwitchStayScoped() {

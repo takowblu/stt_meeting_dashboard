@@ -1,6 +1,6 @@
 # 專案指引
 
-本專案目標是可部署的瀏覽器優先會議追蹤網站：Chrome 處理錄音、本機 STT、Agent 結果匯入／驗證與資料呈現。使用者不需安裝 PowerShell、Node.js 或桌面工具；本機 STT 模型是唯一允許額外下載的執行資料。現有 PowerShell Worker 是待由網站端 JavaScript 取代的過渡實作（GitHub #39）。依任務讀取必要文件，不要求每次變更都載入整份專案文件。
+本專案目標是可部署的瀏覽器優先會議追蹤網站：Chrome 處理錄音、本機 STT、Agent 結果匯入／驗證與資料呈現。不選本機資料夾時仍須以 OPFS 瀏覽器暫存區完整工作；選資料夾是可選的保存位置。使用者不需安裝 PowerShell、Node.js 或桌面工具；本機 STT 模型是唯一允許額外下載的執行資料。現有 PowerShell Worker 是待由網站端 JavaScript 取代的過渡實作（GitHub #39）。依任務讀取必要文件，不要求每次變更都載入整份專案文件。
 
 ## 開始工作
 

@@ -3,6 +3,8 @@
 > **適用對象**：Google Antigravity、Claude Code、Codex 或任何具備讀取文字交接與輸出結構化 JSON 能力的 AI Agent。
 > **目前目標架構（ISSUE-039）**：部署網站提供的 Chrome JavaScript 負責錄音／本機 STT、Agent JSON 匯入與驗證、狀態合併、保存和看板發布。使用者不安裝 PowerShell、Node.js、桌面程式或外掛；本機 STT 模型是唯一允許下載的執行資料。下方 PowerShell Worker 與發布器段落是尚待逐步退役的舊流程說明，不得列為部署網站的使用者操作或驗收要求。瀏覽器端合成驗證已涵蓋提交與恢復；Intel Mac、Apple Silicon、Windows Chrome 的實機驗收仍分別追蹤於 GitHub #36–#38。
 
+> **工作區讀寫邊界**：部署來源只提供網站程式與 vendored runtime。使用者未選本機資料夾時，網站以 OPFS 暫存工作區讀寫；選取本機資料夾後改用 FSA 工作區。`workspace_index.json`／`dashboard_data.json` 是新工作區格式；既有 `.js` 包裝檔只允許以瀏覽器端資料解析器讀取／寫回，不能用 `<script>` 執行工作區內容。模型資產是唯一外部執行資料下載；WASM/runtime 檔案由網站來源提供。
+
 ---
 
 ## 🔄 核心執行管線 (Pipeline Cycle)
