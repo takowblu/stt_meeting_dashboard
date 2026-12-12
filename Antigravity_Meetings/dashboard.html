@@ -1007,6 +1007,98 @@
       align-items: center;
       gap: 6px;
     }
+
+    /* Keep the two work areas readable when zoom or a narrow window reduces the CSS viewport. */
+    @media (max-width: 760px) {
+      html,
+      body {
+        height: auto;
+        min-height: 100%;
+      }
+      header.topbar {
+        position: static;
+        align-items: stretch;
+        padding: 10px 12px;
+      }
+      .brand-title,
+      .nav-selectors,
+      .nav-actions {
+        flex-wrap: wrap;
+      }
+      .nav-selectors {
+        justify-content: flex-start;
+      }
+      .nav-actions {
+        justify-content: flex-start;
+      }
+      main.dashboard-container {
+        height: auto;
+        min-height: calc(100vh - 58px);
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 10px 12px 18px;
+        overflow: visible;
+      }
+      .left-column,
+      .right-column {
+        width: 100% !important;
+        max-width: none;
+        height: auto;
+        min-width: 0;
+        overflow: visible;
+      }
+      .left-column {
+        flex: none;
+      }
+      #pendingSection,
+      #confirmedSection {
+        flex: none !important;
+        height: 320px !important;
+        min-height: 220px;
+      }
+      #mainVerticalGutter,
+      #leftGutter,
+      #rightGutter {
+        display: none;
+      }
+      #controlZone {
+        height: auto !important;
+        max-height: none;
+        min-height: 0;
+        overflow: visible;
+      }
+      #contentZone {
+        height: min(72vh, 720px);
+        min-height: 420px;
+        flex: none;
+      }
+      .card-header,
+      .control-header,
+      .speaker-drawer-title,
+      .filter-bar,
+      .tab-nav {
+        flex-wrap: wrap;
+      }
+      .tab-btn {
+        flex: 1 1 auto;
+        white-space: normal;
+      }
+      .filter-bar .search-input {
+        width: 100% !important;
+        max-width: 100%;
+      }
+      .toast-container {
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+      }
+      .toast {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+    }
+
     @keyframes fadeIn {
       from { opacity: 0; transform: translateY(8px); }
       to { opacity: 1; transform: translateY(0); }
@@ -1049,8 +1141,8 @@
       <button class="btn btn-manage" onclick="openManagementModal('session')" title="建立新會議場次、建立新專案主題或管理歷史場次">
         ⚙️ 專案與會議管理
       </button>
-      <button id="btnAuthDir" class="btn btn-pulse" onclick="requestWorkspaceDirectory()" title="授權工作區目錄，啟用自動音訊切檔存入 inbox 與 PM 狀態直接回寫">
-        📂 目錄授權
+      <button id="btnAuthDir" class="btn btn-pulse" onclick="requestWorkspaceDirectory()" title="選擇本機資料夾作為工作區；不選擇時仍可使用瀏覽器暫存工作區">
+        📂 選擇本機工作區
       </button>
       <button class="btn" onclick="resetSplitterLayout()" title="一鍵重設所有區塊至官方預設比例">
         📐 重設版面
@@ -1103,25 +1195,23 @@
       </div>
       <div>
         <h2 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">
-          尚未連結工作區目錄
+          工作區資料位置
         </h2>
         <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6;">
-          目前尚未連結 <b>Antigravity_Meetings</b> 工作區資料夾。<br />
-          麥克風錄音仍可使用本機 STT 暫存至瀏覽器；若要直接寫入場次、保存 PM 狀態或管理工作區，請授權目錄：
+          不選資料夾也能在此 Chrome 的瀏覽器暫存工作區建立與管理場次、錄音和本機 STT、匯入 Agent JSON、保存資料並在重新載入後繼續工作。瀏覽器暫存資料可能因清除網站資料或儲存空間回收而遺失；選擇本機資料夾是可選的保存位置。切換工作區不會自動搬移資料。
         </p>
         <div style="background: var(--bg-canvas); border: 1px solid var(--border-hairline); border-radius: 8px; padding: 10px 14px; margin-top: 12px; text-align: left; font-size: 12px; color: var(--text-primary); line-height: 1.8;">
-          <div>✅ <b>音訊切檔直接落盤</b>：工作區錄音或上傳音檔寫入 <code>audio/inbox/</code></div>
-          <div>✅ <b>PM 狀態更新寫入獨立檔案</b>：拍板確認與講者改名寫入 <code>pm_state.json</code>；Worker 處理狀態保存在 <code>session_state.json</code></div>
-          <div>✅ <b>專案與會議即時同步</b>：建立新主題或場次自動建立完整目錄階層</div>
+          <div>✅ <b>瀏覽器暫存工作區</b>：資料保存在此 Chrome 的網站儲存空間；同一網站來源重載後可繼續使用</div>
+          <div>📂 <b>本機資料夾（選用）</b>：授權後直接保存到指定資料夾；切換前後的資料各自獨立</div>
         </div>
 
       </div>
       <div style="display: flex; gap: 10px; justify-content: center; margin-top: 4px;">
         <button class="btn btn-primary" style="padding: 9px 20px; font-size: 13px; font-weight: 600;" onclick="handleAuthModalConfirm()">
-          📂 立即選取工作區資料夾授權
+          📂 選擇本機資料夾（選用）
         </button>
-        <button class="btn" style="padding: 9px 16px;" onclick="closeAuthPromptModal()">
-          稍後提醒
+        <button class="btn" style="padding: 9px 16px;" onclick="handleContinueInBrowserWorkspace()">
+          繼續使用瀏覽器暫存工作區
         </button>
       </div>
     </div>
@@ -2055,6 +2145,27 @@
     async function handleAuthModalConfirm() {
       closeAuthPromptModal();
       await requestWorkspaceDirectory();
+    }
+
+    async function handleContinueInBrowserWorkspace() {
+      if (isRecordingActive || recordingStopEventPending || recordingTarget || failedRecordingSave || activeStreamingMicrophone || streamingMicrophoneStarting || recordingStartPending || isAudioImportActive || localSttPumpActive) {
+        showToast("目前有錄音、匯入或辨識工作進行中；完成後再切換工作區。", "warning");
+        return;
+      }
+      if (rootDirHandle?.isTemporaryWorkspace) {
+        closeAuthPromptModal();
+        return;
+      }
+      const previousRoot = rootDirHandle;
+      try {
+        const temporaryRoot = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
+        rootDirHandle = temporaryRoot;
+        await onDirectoryGranted();
+        showToast("已切換至瀏覽器暫存工作區；本機資料夾中的資料不會自動複製。", "success");
+      } catch (error) {
+        rootDirHandle = previousRoot;
+        showToast(`無法使用瀏覽器暫存工作區：${error.message || error}`, "error");
+      }
     }
 
     async function onDirectoryGranted() {
