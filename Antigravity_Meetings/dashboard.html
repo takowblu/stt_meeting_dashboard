@@ -204,7 +204,20 @@
       display: flex;
       align-items: center;
       gap: 7px;
+      flex-wrap: wrap;
     }
+    .agent-result-import-status {
+      max-width: 340px;
+      flex: 0 1 340px;
+      min-width: 0;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+    .agent-result-import-status[data-state="working"] { color: var(--accent); }
+    .agent-result-import-status[data-state="success"] { color: var(--badge-confirmed-text); }
+    .agent-result-import-status[data-state="error"] { color: var(--badge-due-text); }
+    .agent-result-import-status[hidden] { display: none; }
 
     /* 按鈕系統 */
     .btn {
@@ -1193,6 +1206,7 @@
       <button id="btnImportAgentResult" class="btn" onclick="chooseAgentResultFile()" title="匯入並驗證目前場次的 Agent 結構化 JSON">
         🧠 匯入 Agent 結果
       </button>
+      <span id="agentResultImportStatus" class="agent-result-import-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
       <button id="btnToggleArchive" class="btn btn-archive" onclick="toggleArchiveSession()">
         🔒 封存場次
       </button>
@@ -4838,9 +4852,11 @@
         exportButton.disabled = !isCurrentSessionModelReady();
         const syncText = document.getElementById("syncText");
         if (syncText && syncText.textContent.startsWith("正在載入")) {
-          syncText.textContent = rootDirHandle
-            ? `目錄直寫已啟用 (${rootDirHandle.name})`
-            : "本地模式 (未授權)";
+          syncText.textContent = rootDirHandle?.isTemporaryWorkspace
+            ? "瀏覽器暫存工作區；資料保存在此 Chrome 的網站儲存空間"
+            : rootDirHandle
+              ? `目錄直寫已啟用 (${rootDirHandle.name})`
+              : "本地模式 (未授權)";
         }
         return;
       }
@@ -8269,6 +8285,8 @@
       const captured = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId, sessionData: currentSessionData };
       const button = document.getElementById("btnImportAgentResult");
       button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      setAgentResultImportStatus("正在匯入並驗證 Agent JSON；請保持此頁開啟直到發布完成。", "working");
       try {
         if (!await ensureDirectoryAuthorized()) throw new Error("尚未取得工作區讀寫授權。");
         const selectedResult = JSON.parse(await file.text());
@@ -8279,16 +8297,30 @@
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(true);
         const selectedRevisionId = `${selectedResult.segment_id}:r${selectedResult.transcript_revision}`;
-        showToast(imported.recovered && imported.journalId !== selectedRevisionId
+        const successMessage = imported.recovered && imported.journalId !== selectedRevisionId
           ? `✅ 已恢復先前未完成的發布：${imported.segmentId} r${imported.transcriptRevision}。請再次匯入目前選取的 Agent JSON。`
-          : `✅ Agent 結果已驗證並發布：${imported.segmentId} r${imported.transcriptRevision}。`);
+          : `✅ Agent 結果已驗證並發布：${imported.segmentId} r${imported.transcriptRevision}。`;
+        setAgentResultImportStatus(successMessage, "success");
+        showToast(successMessage);
       } catch (error) {
         console.error("Agent 結果匯入失敗：", error);
-        showToast(`❌ Agent 結果未完成發布：${error.message || error}`, "warning");
+        const errorMessage = `❌ Agent 結果尚未完成發布：${error.message || error}`;
+        setAgentResultImportStatus(errorMessage, "error");
+        showToast(errorMessage, "warning");
       } finally {
         button.disabled = false;
+        button.removeAttribute("aria-busy");
         input.value = "";
       }
+    }
+
+    function setAgentResultImportStatus(message, state = "info") {
+      const status = document.getElementById("agentResultImportStatus");
+      if (!status) return;
+      status.textContent = message;
+      status.dataset.state = state;
+      status.setAttribute("aria-live", state === "error" ? "assertive" : "polite");
+      status.hidden = !message;
     }
 
     async function recoverBrowserAgentCommitOnLoad(captured) {

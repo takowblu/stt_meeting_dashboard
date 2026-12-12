@@ -29,6 +29,26 @@ assert.match(html, /async function writeBackWorkspaceIndex\([\s\S]{0,500}Browser
   "workspace index writes stay in the active storage root");
 assert.match(html, /BrowserWorkspaceStore\.saveSessionData\(rootHandle, data\.topic_slug, data\.session_id, data\)/,
   "Agent projections write through the active workspace storage port");
+assert.match(html, /id="agentResultImportStatus"[^>]*role="status"[^>]*aria-live="polite"/,
+  "Agent import exposes a persistent accessible status region");
+assert.match(html, /\.nav-actions\s*\{[^}]*flex-wrap:\s*wrap/,
+  "the header action row can wrap when the visible import status needs space");
+assert.match(html, /\.agent-result-import-status\s*\{[^}]*flex:\s*0 1 340px;[^}]*min-width:\s*0/,
+  "the visible import status can shrink and wrap in mid-width layouts");
+const importHandlerStart = html.indexOf("    async function handleAgentResultFileSelected(event)");
+const importHandlerEnd = html.indexOf("\n    function setAgentResultImportStatus", importHandlerStart);
+assert.ok(importHandlerStart >= 0 && importHandlerEnd > importHandlerStart, "Agent import handler resolves");
+const importHandler = html.slice(importHandlerStart, importHandlerEnd);
+assert.match(importHandler, /button\.setAttribute\("aria-busy", "true"\)/,
+  "Agent import marks the action as busy while the page processes the result");
+assert.match(importHandler, /setAgentResultImportStatus\("正在匯入並驗證 Agent JSON；請保持此頁開啟直到發布完成。", "working"\)/,
+  "Agent import tells the user to keep the foreground page open");
+assert.match(importHandler, /setAgentResultImportStatus\(successMessage, "success"\)/,
+  "successful Agent import leaves a visible completion status");
+assert.match(importHandler, /setAgentResultImportStatus\(errorMessage, "error"\)/,
+  "failed Agent import leaves a visible error status");
+assert.match(html, /rootDirHandle\?\.isTemporaryWorkspace[\s\S]{0,150}瀏覽器暫存工作區；資料保存在此 Chrome 的網站儲存空間/,
+  "session readiness does not label the implicit OPFS workspace as a linked local directory");
 
 const uploadStart = html.indexOf("    async function handleAudioFileUpload(files) {");
 const uploadEnd = html.indexOf("\n    function promptManualTranscript()", uploadStart);
