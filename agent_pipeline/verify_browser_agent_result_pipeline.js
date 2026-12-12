@@ -8,7 +8,7 @@ const { validateAgentResult } = require("../Antigravity_Meetings/agent_result_va
 globalThis.AgentResultValidation = { validateAgentResult };
 
 class MemoryFile {
-  constructor(name, content) { this.name = name; this.content = content; this.kind = "file"; }
+  constructor(name, content) { this.name = name; this.content = content; this.kind = "file"; this.failNextClose = false; }
   async getFile() {
     const bytes = Buffer.from(this.content);
     return {
@@ -22,7 +22,13 @@ class MemoryFile {
     let next = "";
     return {
       write: async value => { next = typeof value === "string" ? value : await value.text(); },
-      close: async () => { this.content = next; },
+      close: async () => {
+        if (this.failNextClose) {
+          this.failNextClose = false;
+          throw new Error(`synthetic interrupted write: ${this.name}`);
+        }
+        this.content = next;
+      },
       abort: async () => {}
     };
   }
@@ -150,7 +156,51 @@ async function main() {
   await assert.rejects(() => importAgentResult({
     rootHandle: fixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile, sessionData
   }), /已匯入|已過期/);
-  console.log("Browser Agent result pipeline: synthetic commit, recovery, projection callback, hash-verified archive, and duplicate rejection passed.");
+
+  const staleFixture = await buildWorkspace();
+  const staleResult = structuredClone(staleFixture.result);
+  staleResult.transcript_revision = 2;
+  const staleText = JSON.stringify(staleResult);
+  const staleFile = { name: "seg_synthetic.r2.json", text: async () => staleText };
+  const staleStateHandle = await staleFixture.session.getFileHandle("session_state.json");
+  const staleStateBefore = await (await staleStateHandle.getFile()).text();
+  await assert.rejects(() => importAgentResult({
+    rootHandle: staleFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic", resultFile: staleFile, sessionData
+  }), /stale|不符/);
+  assert.equal(await staleFile.text(), staleText, "rejected source JSON remains unchanged for user correction or retry");
+  assert.equal(await (await staleStateHandle.getFile()).text(), staleStateBefore, "stale result leaves Worker state unchanged");
+  assert.equal(staleFixture.session.files.has(".browser_agent_result_commit.json"), false, "rejected stale data creates no journal");
+  assert.equal(staleFixture.session.directories.get("segments").files.size, 0, "rejected stale data creates no analysis snapshot");
+  assert.equal(staleFixture.inbox.files.has("seg_synthetic.webm"), true, "rejected stale result leaves source audio in inbox");
+
+  const interruptedFixture = await buildWorkspace();
+  const interruptedStateHandle = await interruptedFixture.session.getFileHandle("session_state.json");
+  const interruptedStateBefore = await (await interruptedStateHandle.getFile()).text();
+  interruptedStateHandle.failNextClose = true;
+  await assert.rejects(() => importAgentResult({
+    rootHandle: interruptedFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic",
+    resultFile, sessionData
+  }), /synthetic interrupted write: session_state\.json/);
+  assert.equal(await (await interruptedStateHandle.getFile()).text(), interruptedStateBefore,
+    "interrupted Worker-state write leaves the previous valid state intact");
+  const interruptedJournal = JSON.parse(await (await (await interruptedFixture.session.getFileHandle(".browser_agent_result_commit.json")).getFile()).text());
+  assert.equal(interruptedJournal.stage, "snapshot_written", "journal records the exact recoverable commit boundary");
+  assert.equal(interruptedFixture.inbox.files.has("seg_synthetic.webm"), true, "interrupted commit keeps the source audio in inbox");
+  const interruptedRecovery = await recoverPendingCommit({
+    rootHandle: interruptedFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic"
+  });
+  assert.equal(interruptedRecovery.workerState.version, 2, "reload recovery completes the journaled Worker-state commit");
+  let interruptedProjectionPublished = false;
+  await publishPendingCommit({
+    rootHandle: interruptedFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic",
+    journalId: interruptedRecovery.journalId,
+    publish: async () => { interruptedProjectionPublished = true; return true; }
+  });
+  assert.equal(interruptedProjectionPublished, true, "recovered import publishes its dashboard projection before archive");
+  const interruptedProcessed = await interruptedFixture.audio.getDirectoryHandle("processed");
+  assert.equal(interruptedProcessed.files.has("seg_synthetic.webm"), true, "recovered import archives only after projection succeeds");
+  assert.equal(interruptedFixture.session.files.has(".browser_agent_result_commit.json"), false, "completed recovery clears the journal");
+  console.log("Browser Agent result pipeline: synthetic commit/recovery, hash-verified archive, duplicate and stale rejection, source preservation, and interrupted-write recovery passed.");
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
