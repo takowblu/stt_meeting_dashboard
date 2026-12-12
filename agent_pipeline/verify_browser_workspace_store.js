@@ -110,10 +110,17 @@ seedParent.children.set("Antigravity_Meetings", seedBase);
   assert.match(freshParent.children.get("Antigravity_Meetings").children.get("workspace_index.json").rawText(), /^\{\s*"version"/);
 
   const opfsRoot = directory("opfs");
-  const temporaryStorage = { getDirectory: async () => opfsRoot };
+  let grantedPersistCalls = 0;
+  const temporaryStorage = {
+    getDirectory: async () => opfsRoot,
+    persisted: async () => true,
+    persist: async () => { grantedPersistCalls += 1; return true; }
+  };
   const temporaryHandle = await store.createTemporaryRootHandle(temporaryStorage);
   assert.equal(temporaryHandle.isTemporaryWorkspace, true);
   assert.equal(temporaryHandle.kind, "directory", "temporary storage satisfies the shared browser directory contract");
+  assert.equal(temporaryHandle.persistenceStatus, "granted", "existing persistent-storage grant is reported");
+  assert.equal(grantedPersistCalls, 0, "persist is not requested when the browser already granted persistence");
   const temporaryIndex = await store.loadWorkspaceIndex(temporaryHandle);
   temporaryIndex.index.topics.push({
     topic_slug: "temporary-topic", topic_name: "Temporary", sessions: [{ session_id: "temporary-session" }]
@@ -125,7 +132,52 @@ seedParent.children.set("Antigravity_Meetings", seedBase);
   const temporaryReload = await store.createTemporaryRootHandle(temporaryStorage);
   assert.equal((await store.loadWorkspaceIndex(temporaryReload)).index.topics[0].topic_slug, "temporary-topic");
   assert.equal((await store.loadSessionData(temporaryReload, "temporary-topic", "temporary-session")).data.version, 1);
-  console.log("Browser workspace store: selected-folder reads, safe legacy parsing, fresh JSON workspace, and persistence passed.");
+
+  let deniedPersistCalls = 0;
+  const deniedHandle = await store.createTemporaryRootHandle({
+    getDirectory: async () => opfsRoot,
+    persisted: async () => false,
+    persist: async () => { deniedPersistCalls += 1; return false; }
+  });
+  assert.equal(deniedHandle.persistenceStatus, "denied", "browser denial is reported without blocking OPFS");
+  assert.equal(deniedPersistCalls, 1);
+  assert.equal((await store.loadWorkspaceIndex(deniedHandle)).index.topics[0].topic_slug, "temporary-topic");
+
+  const unsupportedHandle = await store.createTemporaryRootHandle({ getDirectory: async () => opfsRoot });
+  assert.equal(unsupportedHandle.persistenceStatus, "unsupported", "missing persistence APIs are reported without blocking OPFS");
+  assert.equal((await store.loadWorkspaceIndex(unsupportedHandle)).index.topics[0].topic_slug, "temporary-topic");
+
+  const persistedOnlyHandle = await store.createTemporaryRootHandle({
+    getDirectory: async () => opfsRoot,
+    persisted: async () => true
+  });
+  assert.equal(persistedOnlyHandle.persistenceStatus, "granted", "a reported existing grant is retained without a request API");
+
+  const requestOnlyHandle = await store.createTemporaryRootHandle({
+    getDirectory: async () => opfsRoot,
+    persist: async () => true
+  });
+  assert.equal(requestOnlyHandle.persistenceStatus, "unsupported", "persist() is not requested without a persisted() status check");
+
+  let persistedThrowRequestCalls = 0;
+  const persistedThrowHandle = await store.createTemporaryRootHandle({
+    getDirectory: async () => opfsRoot,
+    persisted: async () => { throw new Error("persisted unavailable"); },
+    persist: async () => { persistedThrowRequestCalls += 1; return true; }
+  });
+  assert.equal(persistedThrowHandle.persistenceStatus, "error", "a thrown persisted() call is normalized");
+  assert.equal(persistedThrowRequestCalls, 0, "persist() is not requested when the status check throws");
+  assert.equal((await store.loadWorkspaceIndex(persistedThrowHandle)).index.topics[0].topic_slug, "temporary-topic");
+
+  const persistThrowHandle = await store.createTemporaryRootHandle({
+    getDirectory: async () => opfsRoot,
+    persisted: async () => false,
+    persist: async () => { throw new Error("persist unavailable"); }
+  });
+  assert.equal(persistThrowHandle.persistenceStatus, "error", "a thrown persist() call is normalized");
+  assert.equal((await store.loadWorkspaceIndex(persistThrowHandle)).index.topics[0].topic_slug, "temporary-topic");
+
+  console.log("Browser workspace store: selected-folder reads, safe legacy parsing, fresh JSON workspace, and granted/denied/unsupported/error OPFS persistence handling passed.");
 })().catch(error => {
   console.error("FAIL: browser workspace store", error);
   process.exitCode = 1;
