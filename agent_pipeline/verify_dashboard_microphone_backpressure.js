@@ -121,6 +121,7 @@ function verifyWorkletBufferOverflowBoundary() {
   assert.ok(aborted, "a failed run reports its endpoint only after stop-confirm");
   assert.equal(aborted.sourceStartFrame, overflow.sourceStartFrame);
   assert.equal(aborted.sourceEndFrame, stopEndpoint);
+  assert.equal(outboundMessages.find(message => message.type === "endpoint-confirmed")?.sourceEndFrame, stopEndpoint, "the Worklet publishes its confirmed endpoint before draining persisted PCM");
   assert.equal(outboundMessages.some(message => message.type === "drained"), false, "a failed run is not reported as a normal drain");
   const savedChunks = outboundMessages.filter(message => message.type === "pcm");
   const savedPcm = Float32Array.from(savedChunks.flatMap(message => [...new Float32Array(message.samples)]));
@@ -229,9 +230,12 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
           if (message.type === "abort") {
             aborted = true;
           }
-          if (message.type === "stop-confirm") queueMicrotask(() => this.onmessage?.({ data: aborted
-            ? { type: "aborted", sourceStartFrame: messages.find(item => item.type === "abort")?.sourceStartFrame ?? 0, sourceEndFrame: lastReceivedFrame }
-            : { type: "drained" } }));
+          if (message.type === "stop-confirm") {
+            queueMicrotask(() => this.onmessage?.({ data: { type: "endpoint-confirmed", sourceEndFrame: lastReceivedFrame } }));
+            queueMicrotask(() => this.onmessage?.({ data: aborted
+              ? { type: "aborted", sourceStartFrame: messages.find(item => item.type === "abort")?.sourceStartFrame ?? 0, sourceEndFrame: lastReceivedFrame }
+              : { type: "drained" } }));
+          }
         }
       };
     }
@@ -305,6 +309,7 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   assert.ok(maxInferenceBatchFrames <= framesPerBlock, "inference retains a bounded one-second read batch");
   assert.equal(maxActiveInferenceCalls, 1, "inference calls remain strictly sequential");
   assert.equal(api.getMicrophone(), null, "stop closes the microphone lifecycle after the saved backlog drains");
+  assert.equal(microphoneBeforeStop.capture.state.endpointFrames, expectedFrames, "the Worklet's confirmed source endpoint reaches the main-thread coordinator");
   assert.equal(contextInstance.state, "closed", "stop closes the AudioContext");
   console.log("PASS: 12 seconds of PCM are persisted in order while the first inference call is blocked, exceeding the 10-second Worklet buffer duration.");
   console.log("PASS: inference catches up sequentially in bounded one-second reads with exact PCM integrity and separate saved/read/committed cursors.");

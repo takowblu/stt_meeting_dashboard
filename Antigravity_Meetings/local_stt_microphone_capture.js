@@ -14,7 +14,8 @@
       savedCursorFrames: Number(options.startFrame || 0),
       lostRange: null,
       error: null,
-      finishPromise: null
+      finishPromise: null,
+      endpointFrames: null
     };
     const safeCursor = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -78,6 +79,8 @@
         void finishDrain();
       } else if (message.type === "drained") {
         void finishDrain();
+      } else if (message.type === "endpoint-confirmed") {
+        if (safeCursor(message.sourceEndFrame)) state.endpointFrames = message.sourceEndFrame;
       }
     }
 
