@@ -3807,7 +3807,8 @@
         glossary_prompt_error: inference.glossaryPromptError || null,
         case_term_ids_used: Array.isArray(inference.glossaryTermIds) ? [...inference.glossaryTermIds] : [],
         case_terms_used: Array.isArray(inference.glossaryTerms) ? [...inference.glossaryTerms] : [],
-        diarization_status: inference.diarizationStatus || "unknown", diarization_error: inference.diarizationError || null, segments, raw_stt_text: segments.map(item => item.text).join(" "),
+        diarization_status: inference.diarizationStatus || "unknown", diarization_error: inference.diarizationError || null, segments,
+        raw_stt_text: typeof inference.rawText === "string" ? inference.rawText : segments.map(item => item.text).join(" "),
         corrections: prior?.corrections || []
       };
       const handoff = window.LocalSttTranscriptRecovery.buildHandoff(transcript, captured.topicSlug, caseState);
@@ -4536,7 +4537,10 @@
         const streamPending = localSttStreamingPending.get(streamKey);
         if (!streamPending) return;
         localSttStreamingPending.delete(streamKey);
-        streamPending.resolve(window.LocalSttTraditional.toTraditionalSegments(message.segments || []));
+        streamPending.resolve({
+          segments: window.LocalSttTraditional.toTraditionalSegments(message.segments || []),
+          rawText: typeof message.rawText === "string" ? message.rawText : ""
+        });
       } else if (message.type === "complete") {
         const pending = localSttPending.get(message.segmentId);
         if (!pending) return;

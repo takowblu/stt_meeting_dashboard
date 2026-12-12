@@ -151,6 +151,7 @@
     const id = String(recordingId || "recording");
     const rows = new Map();
     const failedWindows = new Map();
+    const rawModelOutputs = new Map();
     let nextRow = 1;
     let lastSequence = 0;
     let finalizedThroughMs = 0;
@@ -161,6 +162,20 @@
       lastSequence = Number(initialSnapshot.window_seq);
       if (initialSnapshot.failed_windows !== undefined && !Array.isArray(initialSnapshot.failed_windows)) {
         throw new Error("Initial transcript snapshot has invalid failed window records.");
+      }
+      if (initialSnapshot.raw_model_outputs !== undefined && !Array.isArray(initialSnapshot.raw_model_outputs)) {
+        throw new Error("Initial transcript snapshot has invalid raw model output records.");
+      }
+      for (const output of initialSnapshot.raw_model_outputs || []) {
+        const sequence = Number(output?.window_seq);
+        if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > lastSequence ||
+            typeof output.raw_text !== "string" || !Number.isFinite(Number(output.analysis_start_ms)) ||
+            !Number.isFinite(Number(output.analysis_end_ms)) || Number(output.analysis_end_ms) <= Number(output.analysis_start_ms) ||
+            !Number.isFinite(Number(output.core_start_ms)) || !Number.isFinite(Number(output.core_end_ms)) ||
+            Number(output.core_end_ms) <= Number(output.core_start_ms) || rawModelOutputs.has(sequence)) {
+          throw new Error("Initial transcript snapshot contains an invalid raw model output record.");
+        }
+        rawModelOutputs.set(sequence, { ...output });
       }
       for (const failure of initialSnapshot.failed_windows || []) {
         if (!failure || !Number.isSafeInteger(Number(failure.window_seq)) || Number(failure.window_seq) < 1 ||
@@ -222,7 +237,7 @@
       return failedWindows.size ? Math.min(...[...failedWindows.values()].map(item => Number(item.core_start_ms))) : Number.POSITIVE_INFINITY;
     }
 
-    function acceptWindow(window, localWords, failure = null) {
+    function acceptWindow(window, localWords, failure = null, rawModelText = null) {
       if (!window || String(window.recording_id) !== id) throw new Error("Window belongs to a different recording.");
       const seq = Number(window.window_seq);
       if (!Number.isSafeInteger(seq) || seq !== lastSequence + 1) throw new Error("Window sequence is missing, duplicated, or out of order.");
@@ -241,6 +256,16 @@
         });
       }
       lastSequence = seq;
+      if (!failure && typeof rawModelText === "string") {
+        rawModelOutputs.set(seq, {
+          window_seq: seq,
+          analysis_start_ms: Number(window.analysis_start_ms),
+          analysis_end_ms: Number(window.analysis_end_ms),
+          core_start_ms: Number(window.core_start_ms),
+          core_end_ms: Number(window.core_end_ms),
+          raw_text: rawModelText
+        });
+      }
       const candidates = localWords.map(word => ({
         start_ms: Math.max(0, Math.round(Number(word.start_ms) + Number(window.analysis_start_ms))),
         end_ms: Math.max(0, Math.round(Number(word.end_ms) + Number(window.analysis_start_ms))),
@@ -316,6 +341,7 @@
         finalized_through_ms: finalizedThroughMs,
         transcript_revision: lastSequence,
         failed_windows: [...failedWindows.values()].sort((a, b) => a.window_seq - b.window_seq).map(item => ({ ...item })),
+        raw_model_outputs: [...rawModelOutputs.values()].sort((a, b) => a.window_seq - b.window_seq).map(item => ({ ...item })),
         rows: ordered,
         finalized_rows: ordered.filter(row => row.status === "final"),
         provisional_rows: ordered.filter(row => row.status === "provisional")
@@ -736,7 +762,7 @@
         }
       }
       const rows = failure ? [] : (Array.isArray(result) ? result : result?.segments);
-      const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts: attemptsMade, error: failure?.message || failure } : null);
+      const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts: attemptsMade, error: failure?.message || failure } : null, result?.rawText);
       await options.store.saveTranscript(recordingId, snapshot);
       await options.store.saveCheckpoint(recordingId, {
         recording_id: recordingId,

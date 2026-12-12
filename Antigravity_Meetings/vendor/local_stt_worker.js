@@ -259,6 +259,7 @@ self.onmessage = async event => {
       : [{ transcript_id: `${segmentId}-t0001`, start_ms: 0, end_ms: Number(message.audioDurationMs) || 1, speaker_id: "unknown", speaker_status: "unknown", text: String(output.text || "").trim() }];
     post("complete", {
       segmentId, ...(isStreamWindow ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), segments,
+      rawText: typeof output.text === "string" ? output.text : "",
       durationMs: Math.round(performance.now() - started), recognitionLanguage: ASR_LANGUAGE,
       glossaryPromptStatus: glossary.enabled ? "applied" : (glossary.reason ? "unavailable" : "no_active_terms"),
       glossaryTerms: glossary.terms || [], glossaryTermIds: glossary.termIds || [], glossaryPromptTokenCount: glossary.promptTokenCount || 0,

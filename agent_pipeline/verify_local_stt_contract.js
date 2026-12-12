@@ -48,7 +48,7 @@ assert.ok(disableStart >= 0 && disableEnd > disableStart);
 assert.match(dashboard.slice(disableStart, disableEnd), /const target = \{ rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId \}/, "stopping STT must persist against the current authorized workspace key");
 assert.match(transcriptRecovery, /adapter: "local-stt-transcript"/);
 assert.match(transcriptRecovery, /instruction: "Analyze transcript text only/);
-assert.match(dashboard, /raw_stt_text: segments\.map/);
+assert.match(dashboard, /raw_stt_text: typeof inference\.rawText === "string" \? inference\.rawText : segments\.map/);
 assert.match(dashboard, /corrected_by: actor/);
 assert.match(dashboard, /transcript_revision: revision/);
 assert.match(dashboard, /recognition_language: inference\.recognitionLanguage \|\| "chinese"/);
