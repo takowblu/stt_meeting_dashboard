@@ -35,6 +35,11 @@ let diarizationLoadPromise = null;
 
 function post(type, payload = {}) { self.postMessage({ type, ...payload }); }
 
+function hasUnicodeReplacement(output) {
+  if (typeof output?.text === "string" && output.text.includes("\uFFFD")) return true;
+  return Array.isArray(output?.chunks) && output.chunks.some(chunk => String(chunk?.text || "").includes("\uFFFD"));
+}
+
 async function initialize({ streaming = false } = {}) {
   await loadLocalRuntime();
   runtimeModules = self.__TRANSFORMERS_RUNTIME || {};
@@ -166,7 +171,7 @@ async function fallbackToWasm(error) {
   const fallback = { adapter: ACTIVE_ASR_ADAPTER_ID, device: "wasm", model: ACTIVE_ASR_ADAPTER.model, revision: ACTIVE_ASR_ADAPTER.revision, dtype: ACTIVE_ASR_ADAPTER.wasmDtype };
   post("status", {
     status: "fallback", ...fallback,
-    reason: `WebGPU 推論失敗，改用 WASM/CPU 重試：${error?.message || String(error)}`
+    reason: `WebGPU 結果不可用，改用 WASM/CPU 重試：${error?.message || String(error)}`
   });
   const fallbackRecognizer = await pipeline("automatic-speech-recognition", fallback.model, {
     revision: fallback.revision, device: "wasm", dtype: fallback.dtype,
@@ -250,6 +255,18 @@ self.onmessage = async event => {
       glossary = prepareGlossary(message);
       output = await recognizer(audio, recognitionOptions);
     }
+    if (hasUnicodeReplacement(output)) {
+      if (activeConfig?.device === "webgpu") {
+        await fallbackToWasm(new Error("辨識輸出含 Unicode 替代字元 U+FFFD"));
+        glossary = prepareGlossary(message);
+        output = await recognizer(audio, recognitionOptions);
+      }
+      if (hasUnicodeReplacement(output)) {
+        const error = new Error("本機語音辨識仍輸出 Unicode 替代字元 U+FFFD；已拒絕發布並保留來源音訊。 ");
+        error.retryable = false;
+        throw error;
+      }
+    }
     const diarizationResult = await diarizationPromise;
     const diarization = diarizationResult.segments;
     const currentDiarizationError = diarizationResult.error || diarizationError;
@@ -275,6 +292,6 @@ self.onmessage = async event => {
       diarizationRevision: DIARIZATION_REVISION, diarizationStatus: diarization.length ? "complete" : "unknown", diarizationError: currentDiarizationError || null
     });
   } catch (error) {
-    post("error", { segmentId: message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`, ...(message.type === "transcribe_window" ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), message: error?.message || String(error) });
+    post("error", { segmentId: message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`, ...(message.type === "transcribe_window" ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), message: error?.message || String(error), ...(error?.retryable === false ? { retryable: false } : {}) });
   }
 };

@@ -26,6 +26,10 @@ for (const control of ["enableLocalStt", "disableLocalStt", "exportLocalTranscri
 assert.match(dashboard, /stt_state\.json/);
 assert.match(dashboard, /LocalSttQueuePolicy\.beginAttempt\(activeJob\)/);
 assert.match(dashboard, /LocalSttQueuePolicy\.failAttempt\(activeJob/);
+assert.match(dashboard, /if \(message\.retryable === false\) error\.retryable = false/,
+  "Dashboard must preserve the worker's non-retryable error marker");
+assert.match(dashboard, /LocalSttQueuePolicy\.failAttempt\(activeJob, error\)/,
+  "Dashboard must pass error metadata to the retry policy");
 assert.match(dashboard, /LocalSttQueuePolicy\.recoverInterruptedJobs\(queueState\)/);
 assert.match(queuePolicy, /MAX_ATTEMPTS = 3/);
 assert.doesNotMatch(dashboard, /attempts = Math\.max\(0, Number\(pending\.job\.attempts/);

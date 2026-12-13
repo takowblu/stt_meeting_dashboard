@@ -4525,7 +4525,7 @@
         } finally { await context.close(); }
       } catch (error) {
         if (activeJob && queueState) {
-          window.LocalSttQueuePolicy.failAttempt(activeJob, error.message || error);
+          window.LocalSttQueuePolicy.failAttempt(activeJob, error);
           await persistLocalSttQueue(target).catch(() => {});
         }
         setLocalSttStatus(`本機 STT 錯誤：${error.message || error}`);
@@ -4580,11 +4580,18 @@
         const streamPending = localSttStreamingPending.get(streamKey);
         if (!streamPending) return;
         localSttStreamingPending.delete(streamKey);
-        streamPending.reject(new Error(message.message || "串流視窗辨識失敗。"));
+        const error = new Error(message.message || "串流視窗辨識失敗。");
+        if (message.retryable === false) error.retryable = false;
+        streamPending.reject(error);
       } else if (message.type === "error") {
         localSttWorkerReady = false;
         const pending = localSttPending.get(message.segmentId);
-        if (pending) { localSttPending.delete(message.segmentId); pending.reject(new Error(message.message)); }
+        if (pending) {
+          localSttPending.delete(message.segmentId);
+          const error = new Error(message.message || "本機語音辨識失敗。");
+          if (message.retryable === false) error.retryable = false;
+          pending.reject(error);
+        }
         else {
           disableLocalStt();
           setLocalSttStatus(`本機 STT 初始化失敗：${message.message}`);
@@ -4612,7 +4619,7 @@
             showToast("⚠️ STT 已就緒，但這次錄音未能啟動；請檢查狀態後重試。", "warning");
           }).finally(() => pumpLocalSttQueue());
         } else pumpLocalSttQueue();
-      } else if (message.type === "status") setLocalSttStatus(`本機模型載入中：${message.model}${message.reason ? `；WebGPU 故障，切換 WASM：${message.reason}` : ""}；準備下載到 Chrome 快取。`);
+      } else if (message.type === "status") setLocalSttStatus(`本機模型載入中：${message.model}${message.reason ? `；${message.reason}` : ""}；準備下載到 Chrome 快取。`);
       else if (message.type === "error") setLocalSttStatus(`本機 STT 錯誤：${message.message}`);
     }
 
