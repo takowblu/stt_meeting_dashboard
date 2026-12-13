@@ -50,6 +50,21 @@ Ran visibly in ChatGPT's in-app Chromium (not standalone desktop Chrome); hardwa
 
 All twelve window inference times (ms): `18313, 18565, 18511, 18919, 18586, 19040, 18483, 19289, 19181, 18901, 18665, 17979`. The actual 5-second scheduler therefore does not keep up on this browser/device. It does persist the entire synthetic source and finalize it after about 2 minutes 50 seconds of catch-up; this validates the scheduler-to-OPFS drain path under load, not live-latency acceptance or recognition quality. The uniquely named synthetic OPFS run was removed after capturing results, and test port 8766 was closed.
 
+## 30-second run with the 2+5+0.5-second window (2026-12-13)
+
+Ran one visible diagnostic in ChatGPT's in-app Chromium, using the pinned large-v3-turbo revision with WebGPU/q4 and the synthetic baseline fixture. This was not standalone desktop Chrome; browser version and hardware/GPU identity were not captured. The run used 2,000 ms left context, a 5,000 ms core hop, and 500 ms lookahead. The 30-second synthetic PCM hash was `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`.
+
+| Measure | Result |
+|---|---:|
+| Scheduled windows | 6 |
+| Mean / maximum window wall time | 21,392.7 / 24,702.8 ms |
+| Backlog when 30-second feed ended | 20,000 ms |
+| Time to drain after feed ended | 103,777 ms |
+| Total wall time / real-time factor | 133,778 ms / 4.46× |
+| OPFS checkpoint | finalized; 30,000 ms source cursor; 6 windows; 83 rows; 0 failed windows; synthetic run removed |
+
+This run shows delayed transcript availability under this browser's observed throughput. It did not lose the buffered source: all windows drained and the transcript checkpoint became durable. Backlog is therefore recorded as a latency/throughput observation, not a data-loss failure or a universal device gate. A stronger target device may behave differently. The run used repeated synthetic TTS and does not establish natural-speech quality, microphone capture, or standalone Chrome acceptance.
+
 ## Left-context A/B (30-second scheduled input)
 
 Historical 2026-12-13 left-context A/B runs used `?durationMs=30000&lookaheadMs=200&leftContextMs=2000` or `?durationMs=30000&lookaheadMs=200&leftContextMs=500`. Four visible runs were interleaved as 2,000 ms, 500 ms, 2,000 ms, 500 ms; each fed the same 30-second 16 kHz PCM (SHA-256 `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`) through the product 5-second scheduler and Worker. The model revision, WebGPU/q4 backend, hop, and 200 ms lookahead were held constant; only left context changed. Each run produced six windows.
