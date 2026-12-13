@@ -26,6 +26,8 @@ const DIARIZATION_MODEL = "onnx-community/pyannote-segmentation-3.0";
 const DIARIZATION_REVISION = "733a93b6473d019a773298e08cefa686894b1854";
 const ASR_LANGUAGE = ACTIVE_ASR_ADAPTER.language;
 const ASR_SAMPLE_RATE = 16000;
+// The retained test_workspace harness can request WASM/q8 for same-input comparison; Dashboard never sets this.
+const DIAGNOSTIC_DEVICE = new URL(self.location.href).searchParams.get("diagnostic-device");
 let recognizer = null;
 let diarizationProcessor = null;
 let diarizationModel = null;
@@ -48,7 +50,7 @@ async function initialize({ streaming = false } = {}) {
   let device = "wasm";
   let model = ACTIVE_ASR_ADAPTER.model;
   let dtype = ACTIVE_ASR_ADAPTER.wasmDtype;
-  if (self.navigator.gpu && self.isSecureContext) {
+  if (DIAGNOSTIC_DEVICE !== "wasm" && self.navigator.gpu && self.isSecureContext) {
     try {
       const adapter = await self.navigator.gpu.requestAdapter();
       if (adapter) { device = "webgpu"; dtype = ACTIVE_ASR_ADAPTER.webgpuDtype; }

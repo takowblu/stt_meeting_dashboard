@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>本機 STT 固定輸入診斷</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+    body { max-width: 920px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.5rem; }
+    .note { padding: .8rem 1rem; border-left: 4px solid #b98224; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+    button { margin: .4rem .5rem .4rem 0; padding: .65rem .9rem; cursor: pointer; }
+    #progress { min-height: 1.5em; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; background: color-mix(in srgb, CanvasText 6%, Canvas); border-radius: .5rem; }
+  </style>
+</head>
+<body>
+  <h1>本機 STT 固定輸入診斷</h1>
+  <p class="note">此頁使用合成語音與專案固定模型；不會上傳音訊。第一次跑 q8 可能需下載約 1.1 GB 模型資產。此單視窗測試不等同 Dashboard 錄音或跨平台驗收。</p>
+  <p>預期句：我現在要測試本機語音辨識。會議開始前，先確認錄音、逐字稿和待辦事項都已準備完成。</p>
+  <p><button id="run-webgpu">執行 q4 / WebGPU（實際不支援時依 Worker fallback）</button><button id="run-wasm">執行 q8 / WASM</button></p>
+  <div id="progress" role="status" aria-live="polite">準備固定輸入中…</div>
+  <pre id="output" aria-label="診斷結果"></pre>
+  <script src="../../../Antigravity_Meetings/local_stt_stream.js"></script>
+  <script>
+    (() => {
+      "use strict";
+      const model = "onnx-community/whisper-large-v3-turbo_timestamped";
+      const revision = "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a";
+      const sourcePath = "./meijia-known-utterance.wav";
+      const sourceSha256 = "66301d7abd281e14b4dc68ef0676e7529c42d6a0c20840ce1aeed1086c1ca7a9";
+      const progress = document.getElementById("progress");
+      const output = document.getElementById("output");
+      let inputPromise;
+      let sequence = 0;
+
+      async function sha256(buffer) {
+        const digest = await crypto.subtle.digest("SHA-256", buffer);
+        return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+      }
+
+      async function getInput() {
+        if (inputPromise) return inputPromise;
+        inputPromise = (async () => {
+          const response = await fetch(sourcePath);
+          if (!response.ok) throw new Error(`無法載入固定 WAV（HTTP ${response.status}）。`);
+          const wav = await response.arrayBuffer();
+          const actualSourceHash = await sha256(wav);
+          if (actualSourceHash !== sourceSha256) throw new Error(`WAV SHA-256 不符：${actualSourceHash}`);
+          const audioContext = new AudioContext();
+          let decoded;
+          try { decoded = await audioContext.decodeAudioData(wav.slice(0)); }
+          finally { await audioContext.close(); }
+          const mono = new Float32Array(decoded.getChannelData(0));
+          const samples = LocalSttStream.resampleMonoLinear(mono, decoded.sampleRate, 16000);
+          const sampleBytes = samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.byteLength);
+          return {
+            sourceSha256: actualSourceHash,
+            sourceRate: decoded.sampleRate,
+            sourceFrames: mono.length,
+            sourceDurationMs: decoded.duration * 1000,
+            sampleRate: 16000,
+            samples,
+            sampleSha256: await sha256(sampleBytes)
+          };
+        })();
+        return inputPromise;
+      }
+
+      async function run(device) {
+        const runId = ++sequence;
+        document.getElementById("run-webgpu").disabled = true;
+        document.getElementById("run-wasm").disabled = true;
+        try {
+          const input = await getInput();
+          const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
+          if (device === "wasm") workerUrl.searchParams.set("diagnostic-device", "wasm");
+          const worker = new Worker(workerUrl, { type: "module" });
+          let ready = false;
+          let sent = false;
+          const timeout = setTimeout(() => {
+            worker.terminate();
+            progress.textContent = `Run ${runId}: Worker 等待逾時；請確認模型載入狀態。`;
+            document.getElementById("run-webgpu").disabled = false;
+            document.getElementById("run-wasm").disabled = false;
+          }, 1800000);
+          worker.onerror = event => {
+            clearTimeout(timeout);
+            worker.terminate();
+            progress.textContent = `Run ${runId}: Worker 錯誤：${event.message || "未知錯誤"}`;
+            document.getElementById("run-webgpu").disabled = false;
+            document.getElementById("run-wasm").disabled = false;
+          };
+          worker.onmessage = event => {
+            const message = event.data || {};
+            if (message.type === "progress") {
+              const name = message.event?.file || "模型檔";
+              const percent = Number(message.event?.progress);
+              progress.textContent = `Run ${runId}: 載入 ${name}${Number.isFinite(percent) ? ` ${Math.round(percent)}%` : ""}`;
+              return;
+            }
+            if (message.type === "ready" && !sent) {
+              ready = true;
+              sent = true;
+              progress.textContent = `Run ${runId}: ${message.device}/${message.dtype} 已就緒，開始辨識…`;
+              const samples = input.samples.slice();
+              worker.postMessage({
+                type: "transcribe_window", recordingId: `diagnostic-${runId}`, windowSeq: 1,
+                analysisStartMs: 0, analysisEndMs: input.sourceDurationMs,
+                sampleRate: input.sampleRate, audioDurationMs: Math.round(input.sourceDurationMs),
+                audio: samples.buffer
+              }, [samples.buffer]);
+              return;
+            }
+            if (message.type === "status") {
+              progress.textContent = `Run ${runId}: ${message.status} — ${message.device || ""}/${message.dtype || ""}`;
+              return;
+            }
+            if (message.type === "complete") {
+              clearTimeout(timeout);
+              worker.terminate();
+              progress.textContent = `Run ${runId}: 完成（${message.device}/${message.dtype}，${message.durationMs} ms）`;
+              const result = {
+                runId, requestedPath: device, sourceSha256: input.sourceSha256, sourceRate: input.sourceRate,
+                sourceFrames: input.sourceFrames, sourceDurationMs: input.sourceDurationMs,
+                resampledRate: input.sampleRate, resampledFrames: input.samples.length,
+                resampledDurationMs: input.samples.length * 1000 / input.sampleRate,
+                resampledFloat32Sha256: input.sampleSha256, model, revision,
+                device: message.device, dtype: message.dtype, durationMs: message.durationMs,
+                rawText: message.rawText, segments: message.segments
+              };
+              output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
+              document.getElementById("run-webgpu").disabled = false;
+              document.getElementById("run-wasm").disabled = false;
+              return;
+            }
+            if (message.type === "error") {
+              clearTimeout(timeout);
+              worker.terminate();
+              progress.textContent = `Run ${runId}: 辨識錯誤：${message.message}${message.retryable === false ? "（輸入不可重試）" : ""}`;
+              const result = { runId, requestedPath: device, sourceSha256: input.sourceSha256, resampledFloat32Sha256: input.sampleSha256, model, revision, error: message.message, retryable: message.retryable };
+              output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
+              document.getElementById("run-webgpu").disabled = false;
+              document.getElementById("run-wasm").disabled = false;
+            }
+          };
+          worker.postMessage({ type: "init", streaming: true });
+        } catch (error) {
+          progress.textContent = `準備輸入失敗：${error.message || error}`;
+          document.getElementById("run-webgpu").disabled = false;
+          document.getElementById("run-wasm").disabled = false;
+        }
+      }
+
+      document.getElementById("run-webgpu").addEventListener("click", () => run("webgpu"));
+      document.getElementById("run-wasm").addEventListener("click", () => run("wasm"));
+      getInput().then(input => {
+        progress.textContent = `固定音訊已就緒：WAV ${input.sourceSha256}；16 kHz PCM ${input.sampleSha256}；${input.samples.length} samples。`;
+      }).catch(error => { progress.textContent = `準備輸入失敗：${error.message || error}`; });
+    })();
+  </script>
+</body>
+</html>

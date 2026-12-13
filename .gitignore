@@ -40,6 +40,7 @@ test_workspace/profiles/
 !topics/**/audio/inbox/.gitkeep
 !topics/**/audio/processed/.gitkeep
 !docs/evidence/issue-003/**/*.wav
+!test_workspace/local_stt/q4-input-guard/*.wav
 
 # Extracted temporary files
 extracted_spec.txt
