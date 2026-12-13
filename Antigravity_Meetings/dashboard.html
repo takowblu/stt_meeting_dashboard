@@ -2336,6 +2336,17 @@
       setAgentRecoveryNotice(`Agent 發布尚待恢復或確認：${targets.join("、")}。請重新選取原資料夾並切換至列出的場次；目前仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。`);
     }
 
+    async function clearAgentRecoveryMarkersAndRefresh(keys) {
+      const cleared = await clearAgentRecoveryMarkersFromIDB(keys);
+      await refreshAgentRecoveryNotice();
+      if (!cleared) {
+        const notice = document.getElementById("agentRecoveryNotice");
+        const message = "Agent 結果已發布，但恢復提示清理未完成；資料已保存，重新載入或再次連結工作區時會重試清理。";
+        setAgentRecoveryNotice([notice?.textContent, message].filter(Boolean).join(" "));
+      }
+      return cleared;
+    }
+
     async function areSameDirectoryHandles(left, right) {
       if (!left || !right) return false;
       if (left === right) return true;
@@ -8760,12 +8771,14 @@
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(true);
         const completedMarkerKeys = [...priorRecoveryMarkers.map(entry => entry.key), pendingMarkerKey].filter(Boolean);
-        if (completedMarkerKeys.length) await clearAgentRecoveryMarkersFromIDB(completedMarkerKeys);
-        await refreshAgentRecoveryNotice();
+        const recoveryMarkersCleared = completedMarkerKeys.length
+          ? await clearAgentRecoveryMarkersAndRefresh(completedMarkerKeys)
+          : true;
         const selectedRevisionId = `${selectedResult.segment_id}:r${selectedResult.transcript_revision}`;
-        const successMessage = imported.recovered && imported.journalId !== selectedRevisionId
+        const successMessage = (imported.recovered && imported.journalId !== selectedRevisionId
           ? `✅ 已恢復先前未完成的發布：${imported.segmentId} r${imported.transcriptRevision}。請再次匯入目前選取的 Agent JSON。`
-          : `✅ Agent 結果已驗證並發布：${imported.segmentId} r${imported.transcriptRevision}。`;
+          : `✅ Agent 結果已驗證並發布：${imported.segmentId} r${imported.transcriptRevision}。`)
+          + (recoveryMarkersCleared ? "" : " 另有恢復提示待清理；發布資料已保存，請稍後重新載入或連結工作區。");
         setAgentResultImportStatus(successMessage, "success");
         showToast(successMessage);
       } catch (error) {
@@ -8817,16 +8830,14 @@
         });
         if (!imported) {
           if (targetMarkerKeys.length) {
-            await clearAgentRecoveryMarkersFromIDB(targetMarkerKeys);
-            await refreshAgentRecoveryNotice();
+            await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys);
           }
           return false;
         }
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(false);
         if (targetMarkerKeys.length) {
-          await clearAgentRecoveryMarkersFromIDB(targetMarkerKeys);
-          await refreshAgentRecoveryNotice();
+          await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys);
         }
         showToast(`✅ 已恢復前次中斷的 Agent 發布：${imported.segmentId} r${imported.transcriptRevision}。`);
         return true;

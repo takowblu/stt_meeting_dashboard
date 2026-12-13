@@ -68,6 +68,16 @@ assert.match(html, /if \(!Array\.isArray\(markers\)\)[\s\S]{0,180}無法讀取 A
   "recovery marker read failures remain visible to the user");
 assert.match(html, /async function areSameDirectoryHandles\([\s\S]{0,260}isSameEntry/,
   "recovery state is cleared only after the original folder is selected");
+const clearMarkersStart = html.indexOf("    async function clearAgentRecoveryMarkersAndRefresh(keys)");
+const clearMarkersEnd = html.indexOf("\n    async function areSameDirectoryHandles", clearMarkersStart);
+assert.ok(clearMarkersStart >= 0 && clearMarkersEnd > clearMarkersStart, "recovery marker cleanup helper resolves");
+const clearMarkersHelper = html.slice(clearMarkersStart, clearMarkersEnd);
+assert.match(clearMarkersHelper, /const cleared = await clearAgentRecoveryMarkersFromIDB\(keys\)/,
+  "the helper observes IndexedDB cleanup success instead of discarding it");
+assert.match(clearMarkersHelper, /if \(!cleared\)[\s\S]{0,300}恢復提示清理未完成/,
+  "failed marker cleanup leaves an accurate, persistent recovery notice");
+assert.match(clearMarkersHelper, /return cleared/,
+  "callers can distinguish completed publication from marker cleanup failure");
 const recoveryStart = html.indexOf("    async function recoverBrowserAgentCommitOnLoad(captured)");
 const recoveryEnd = html.indexOf("\n    function openManagementModal", recoveryStart);
 assert.ok(recoveryStart >= 0 && recoveryEnd > recoveryStart, "Agent commit recovery handler resolves");
@@ -76,8 +86,8 @@ assert.match(recoveryHandler, /setAgentRecoveryNotice\(`本機工作區已重新
   "failed recovery leaves a persistent user-facing status");
 assert.match(recoveryHandler, /getAgentRecoveryMarkers\(captured\.rootHandle, captured\.topicSlug, captured\.sessionId\)/,
   "recovery checks are scoped to the exact original workspace and session");
-assert.match(recoveryHandler, /clearAgentRecoveryMarkersFromIDB\(targetMarkerKeys\)/,
-  "only markers observed for the checked workspace and session are cleared");
+assert.match(recoveryHandler, /clearAgentRecoveryMarkersAndRefresh\(targetMarkerKeys\)/,
+  "only markers observed for the checked workspace and session are cleared and refreshed");
 
 const uploadStart = html.indexOf("    async function handleAudioFileUpload(files) {");
 const uploadEnd = html.indexOf("\n    function promptManualTranscript()", uploadStart);
