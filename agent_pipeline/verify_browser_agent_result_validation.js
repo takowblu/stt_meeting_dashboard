@@ -58,6 +58,18 @@ assert.equal(accepted.case_task_closure_candidates[0].source_ref.case_state_revi
 assert.equal(accepted.case_task_closure_candidates[0].source_ref.start_ms, 5000);
 validateAgentResult(deepFreeze(input())); // The validator must not mutate its input.
 
+const sourceRefInput = input();
+const sourceRefCandidate = sourceRefInput.result.case_task_closure_candidates[0];
+sourceRefCandidate.source_ref = {
+  transcript_id: sourceRefCandidate.source_transcript_id,
+  quote: sourceRefCandidate.source_quote
+};
+delete sourceRefCandidate.source_transcript_id;
+delete sourceRefCandidate.source_quote;
+const sourceRefAccepted = validateAgentResult(sourceRefInput);
+assert.equal(sourceRefAccepted.case_task_closure_candidates[0].source_ref.transcript_id, "t001");
+assert.equal(sourceRefAccepted.case_task_closure_candidates[0].source_ref.quote, "Synthetic transcript citation.");
+
 rejects("result schema version", (v) => { v.result.schema_version = 2; });
 rejects("result adapter", (v) => { v.result.adapter = "other"; });
 rejects("result segment", (v) => { v.result.segment_id = "other"; });
