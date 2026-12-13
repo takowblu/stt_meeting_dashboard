@@ -23,6 +23,10 @@ The visible ChatGPT in-app Chromium page (not standalone desktop Chrome) ran the
 
 All three used the same 9,367.75 ms input and had no invalid or out-of-range timestamps. q4 repeated the same text; on this one synthetic sentence it was closer to the expected words than q8. Both paths were slower than real time (about 2.2–2.5× for q4 and 13.9× for q8). This is a useful same-input backend comparison, not a Mandarin quality pilot, live scheduler test, physical microphone test, or acceptance evidence for standalone Chrome / Apple Silicon / Windows.
 
+### Additional visible q4 repeat
+
+The fixed-input button was run again in the visible ChatGPT in-app Chromium page. It used the same WAV SHA-256 (`66301d7abd281e14b4dc68ef0676e7529c42d6a0c20840ce1aeed1086c1ca7a9`) and resampled PCM SHA-256 (`7450759365e8628ad9032685c18a42e5bf1f0b80a05452c773daf3b07dc4118a`). WebGPU/q4 returned in 20,469 ms with raw text `我现在要测试本机语音辨识,会议开始前,先确认录音,逐字稿和待办事项都已准备完成。`; the output contains no U+FFFD replacement character and matches the earlier q4 run. The page passed the Worker `rawText` string directly into its JSON result. This repeat did not expose the browser's GPU adapter or OS identity, so it does not establish a cross-platform result or explain the earlier q4f16 incident.
+
 ## 60-second scheduler benchmark
 
 The **60-second sliding-window** button exercises the product `LocalSttStream.createStreamingRun`, persisted-PCM inference pump, fixed 5-second scheduler, actual Worker, and OPFS run store. It repeats the fixed resampled phrase into exactly 60 seconds of 16 kHz PCM, writes one-second blocks to OPFS on a one-second cadence, and lets the inference pump consume persisted audio independently. It records per-window wall time versus the 5-second arrival interval, average and maximum window latency, queued-audio duration when the feed ends, catch-up and EOF-finalization time, total real-time factor, and the finalized OPFS checkpoint. The page removes only its uniquely named synthetic run after it captures the result.
@@ -45,6 +49,21 @@ Ran visibly in ChatGPT's in-app Chromium (not standalone desktop Chrome); hardwa
 | OPFS final checkpoint | `finalized`, transcript durable, source cursor 60,000 ms, 12 windows, 152 transcript rows, no failed windows; diagnostic run removed |
 
 All twelve window inference times (ms): `18313, 18565, 18511, 18919, 18586, 19040, 18483, 19289, 19181, 18901, 18665, 17979`. The actual 5-second scheduler therefore does not keep up on this browser/device. It does persist the entire synthetic source and finalize it after about 2 minutes 50 seconds of catch-up; this validates the scheduler-to-OPFS drain path under load, not live-latency acceptance or recognition quality. The uniquely named synthetic OPFS run was removed after capturing results, and test port 8766 was closed.
+
+## Left-context A/B (30-second scheduled input)
+
+The test-only page accepts `?durationMs=30000&leftContextMs=2000` or `?durationMs=30000&leftContextMs=500`. Four visible runs were interleaved as 2,000 ms, 500 ms, 2,000 ms, 500 ms; each fed the same 30-second 16 kHz PCM (SHA-256 `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`) through the product 5-second scheduler and Worker. The model revision, WebGPU/q4 backend, hop, and 200 ms lookahead were held constant; only left context changed. Each run produced six windows.
+
+| Run | Left context | Mean window wall | Max window wall | Backlog at feed end | Total wall / RTF |
+|---|---:|---:|---:|---:|---:|
+| A1 | 2,000 ms | 18,651.5 ms | 19,027.3 ms | 20,000 ms | 117,125.4 ms / 3.904 |
+| B1 | 500 ms | 18,221.9 ms | 18,623.9 ms | 20,000 ms | 114,547.4 ms / 3.818 |
+| A2 | 2,000 ms | 18,643.7 ms | 18,958.1 ms | 20,000 ms | 117,085.7 ms / 3.903 |
+| B2 | 500 ms | 18,294.2 ms | 19,029.3 ms | 20,000 ms | 114,996.2 ms / 3.833 |
+
+The per-setting means were 18,647.6 ms/window and RTF 3.904 at 2,000 ms, versus 18,258.0 ms/window and RTF 3.826 at 500 ms: about 2.1% faster despite reducing typical window audio from 7.2 seconds to 5.7 seconds. Feed-end backlog remained 20 seconds in every run. This is below the experiment's 10% diagnostic discrimination level (not a product acceptance threshold), so the evidence does not justify changing the product's 2-second context. Both settings remain far slower than the 5-second hop.
+
+All four OPFS checkpoints were finalized and durable at source cursor 30,000 ms with six windows and no failed windows; each synthetic run was removed. Per-window text contains recognition substitutions, and this repeated TTS fixture is not an accuracy evaluation. Runs were visible in ChatGPT in-app Chromium, not standalone Chrome. The host reported x86_64/macOS 13.7.6, but browser version, CPU model, RAM, GPU, and VRAM were not captured; this is not cross-platform acceptance. No performance gate was set or marked passed.
 
 ## Browser procedure
 
