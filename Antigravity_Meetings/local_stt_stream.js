@@ -721,7 +721,9 @@
       };
       let result = null;
       let failure = null;
+      let attempts = 0;
       for (let attempt = 1; attempt <= maxWindowRetries + 1; attempt++) {
+        attempts = attempt;
         try {
           // A worker adapter may transfer/detach the sample buffer. Give every retry
           // a fresh copy so one failed attempt cannot poison later attempts.
@@ -731,13 +733,14 @@
         } catch (error) {
           if (error?.name === "AbortError") throw error;
           failure = error;
+          if (error?.retryable === false) break;
           if (attempt <= maxWindowRetries && typeof options.onWindowRetry === "function") {
             options.onWindowRetry({ recordingId, windowSeq: window.window_seq, attempt, retriesRemaining: maxWindowRetries - attempt + 1, error });
           }
         }
       }
       const rows = failure ? [] : (Array.isArray(result) ? result : result?.segments);
-      const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts: maxWindowRetries + 1, error: failure?.message || failure } : null, result?.rawText);
+      const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts, error: failure?.message || failure } : null, result?.rawText);
       await options.store.saveTranscript(recordingId, snapshot);
       await options.store.saveCheckpoint(recordingId, {
         recording_id: recordingId,

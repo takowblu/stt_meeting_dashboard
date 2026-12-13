@@ -25,6 +25,7 @@ const [ACTIVE_ASR_ADAPTER_ID, ACTIVE_ASR_ADAPTER] = selectedAdapter || [DEFAULT_
 const DIARIZATION_MODEL = "onnx-community/pyannote-segmentation-3.0";
 const DIARIZATION_REVISION = "733a93b6473d019a773298e08cefa686894b1854";
 const ASR_LANGUAGE = ACTIVE_ASR_ADAPTER.language;
+const ASR_SAMPLE_RATE = 16000;
 let recognizer = null;
 let diarizationProcessor = null;
 let diarizationModel = null;
@@ -172,9 +173,22 @@ self.onmessage = async event => {
   try {
     if (message.type === "init") return await initialize({ streaming: message.streaming === true });
     if (message.type !== "transcribe" && message.type !== "transcribe_window") return;
+    const inputSampleRate = Number(message.sampleRate);
+    if (inputSampleRate !== ASR_SAMPLE_RATE) {
+      const error = new Error(`音訊取樣率 ${Number.isFinite(inputSampleRate) ? inputSampleRate : "未提供"} Hz 與模型要求的 ${ASR_SAMPLE_RATE} Hz 不符；請先重採樣後再辨識。`);
+      error.retryable = false;
+      throw error;
+    }
+    const audio = new Float32Array(message.audio);
+    const reportedDurationMs = Number(message.audioDurationMs);
+    const measuredDurationMs = audio.length * 1000 / ASR_SAMPLE_RATE;
+    if (!Number.isFinite(reportedDurationMs) || reportedDurationMs <= 0 || Math.abs(measuredDurationMs - reportedDurationMs) > 5) {
+      const error = new Error(`音訊樣本推算時長 ${measuredDurationMs.toFixed(2)} ms 與來源時長 ${Number.isFinite(reportedDurationMs) ? reportedDurationMs : "未提供"} ms 不符；請確認已用正確取樣率重採樣。已停止辨識以避免錯誤文字與時間戳。`);
+      error.retryable = false;
+      throw error;
+    }
     if (!recognizer) await initialize({ streaming: message.type === "transcribe_window" });
     const started = performance.now();
-    const audio = new Float32Array(message.audio);
     const isStreamWindow = message.type === "transcribe_window";
     const segmentId = message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`;
     currentSegmentId = segmentId;
@@ -227,6 +241,6 @@ self.onmessage = async event => {
       diarizationRevision: DIARIZATION_REVISION, diarizationStatus: diarization.length ? "complete" : "unknown", diarizationError: currentDiarizationError || null
     });
   } catch (error) {
-    post("error", { segmentId: message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`, ...(message.type === "transcribe_window" ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), message: error?.message || String(error) });
+    post("error", { segmentId: message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`, ...(message.type === "transcribe_window" ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), ...(error?.retryable === false ? { retryable: false } : {}), message: error?.message || String(error) });
   }
 };

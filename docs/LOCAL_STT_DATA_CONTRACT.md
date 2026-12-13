@@ -25,6 +25,8 @@ Runtime 套件授權檔位於 `Antigravity_Meetings/vendor/`。模型首次下�
 
 **WebGPU dtype 決策（2026-12-13，Issue #36）**：#39 產品預設改用 `q4`，保留同一模型 revision 的 WASM `q8` 路徑。依據是同一份產品重採樣後的 16 kHz 合成輸入曾在 `q4f16`/WebGPU 輸出不可讀文字，而 `q8`/WASM 接近已知句；另一固定 fixture 的 `q4`/WebGPU 可讀，且 ORT 1.22.0-dev 與 1.30.0 的 q4 結果相同。原始 q4f16 失敗音訊已刪除，沒有同音訊 q4 對照；因此此設定是風險降低選擇，不宣稱已定位或修復根因。q4 的重複穩定性、時間戳、即時吞吐及其他硬體仍待產品路徑驗證。
 
+Worker 在下載或初始化模型前，拒絕非 16 kHz 輸入，以及樣本數推算時長與呼叫端標示時長相差超過 5 ms 的音訊。此契約可攔截常見的「48 kHz 樣本被標為 16 kHz」及不一致緩衝區，避免產生錯誤文字與時間戳；確定性輸入錯誤會標記為不可重試並送 PM 處理。這只能驗證輸入契約，不能判斷一般辨識品質或 Unicode 解碼問題。
+
 初始稿優選為固定 revision 的 large-v3-turbo。WebGPU 載入或推論不可用時，只可用同一模型及 revision 的 WASM／CPU adapter；逐字稿 metadata 記錄實際 device、model 與 revision。優選路徑不可用時不自動載入 Breeze；備案須另有產品決定。啟用本機 STT 先載入 ASR；Live streaming worker 處理閒置的已保存音檔佇列時才按需載入 pyannote，若載入或分群失敗仍保留 ASR 逐字稿並將講者標記未知。佇列與即時串流共用單一 worker，麥克風或 OPFS file-stream 使用中時暫停佇列，避免併發推論。fallback 仍受佇列最多三次政策約束，實際瀏覽器相容性與品質依 #11／#23／#28 各自驗收。
 
 ## 持久佇列

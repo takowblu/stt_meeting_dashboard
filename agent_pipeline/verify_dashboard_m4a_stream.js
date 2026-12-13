@@ -266,7 +266,7 @@ const exportFunctionForHarness = extractFunction(app, "    async function export
   worker.setDiarization(null);
   await worker.onMessage({
     type: "transcribe_window", recordingId: "run-m4a-test", windowSeq: 2, analysisStartMs: 1000,
-    sampleRate: 16000, audioDurationMs: 1000, audio: Float32Array.from([0.1, 0.2]).buffer
+    sampleRate: 16000, audioDurationMs: 1000, audio: new Float32Array(16000).fill(0.1).buffer
   });
   const completion = posted.find(message => message.type === "complete");
   assert.ok(completion, "Worker completes a stream window");

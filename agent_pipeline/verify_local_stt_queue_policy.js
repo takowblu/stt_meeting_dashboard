@@ -20,6 +20,9 @@ assert.equal(interrupted.attempts, 2, "recovery must preserve attempts already s
 assert.equal(beginAttempt(interrupted), true);
 assert.equal(interrupted.attempts, 3);
 failAttempt(interrupted, "PM stopped the third attempt");
+const invalidInput = { status: "processing", attempts: 1 };
+assert.equal(failAttempt(invalidInput, Object.assign(new Error("Invalid sample rate"), { retryable: false })), "failed_pm");
+assert.equal(invalidInput.last_error, "Invalid sample rate");
 assert.equal(interrupted.status, "failed_pm");
 
 const interruptedAtLimit = { status: "processing", attempts: 3 };

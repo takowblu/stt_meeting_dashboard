@@ -4044,8 +4044,8 @@
           localSttStreamingPending.set(key, { resolve, reject });
           localSttWorker.postMessage({
             type: "transcribe_window", recordingId, windowSeq: request.windowSeq,
-            analysisStartMs: request.analysisStartMs, sampleRate: request.sampleRate,
-            audioDurationMs: Math.max(1, Math.round(request.samples.length * 1000 / request.sampleRate)),
+            analysisStartMs: request.analysisStartMs, analysisEndMs: request.analysisEndMs, sampleRate: request.sampleRate,
+            audioDurationMs: Math.max(1, Math.round(request.analysisEndMs - request.analysisStartMs)),
             audio: request.samples.buffer
           }, [request.samples.buffer]);
         })
@@ -4493,7 +4493,7 @@
         } finally { await context.close(); }
       } catch (error) {
         if (activeJob && queueState) {
-          window.LocalSttQueuePolicy.failAttempt(activeJob, error.message || error);
+          window.LocalSttQueuePolicy.failAttempt(activeJob, error);
           await persistLocalSttQueue(target).catch(() => {});
         }
         setLocalSttStatus(`本機 STT 錯誤：${error.message || error}`);
@@ -4541,12 +4541,19 @@
         const streamPending = localSttStreamingPending.get(streamKey);
         if (!streamPending) return;
         localSttStreamingPending.delete(streamKey);
-        streamPending.reject(new Error(message.message || "串流視窗辨識失敗。"));
+        const error = new Error(message.message || "串流視窗辨識失敗。");
+        if (message.retryable === false) error.retryable = false;
+        streamPending.reject(error);
       } else if (message.type === "error") {
-        localSttWorkerReady = false;
         const pending = localSttPending.get(message.segmentId);
-        if (pending) { localSttPending.delete(message.segmentId); pending.reject(new Error(message.message)); }
+        if (pending) {
+          localSttPending.delete(message.segmentId);
+          const error = new Error(message.message || "本機 STT 辨識失敗。");
+          if (message.retryable === false) error.retryable = false;
+          pending.reject(error);
+        }
         else {
+          localSttWorkerReady = false;
           disableLocalStt();
           setLocalSttStatus(`本機 STT 初始化失敗：${message.message}`);
         }

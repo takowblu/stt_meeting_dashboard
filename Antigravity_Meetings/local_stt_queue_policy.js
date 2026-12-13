@@ -9,8 +9,10 @@
 
   function failAttempt(job, error) {
     if (!job || typeof job !== "object") throw new Error("本機 STT 佇列項目無效。");
-    job.last_error = String(error || "本機辨識未完成。");
-    job.status = Number(job.attempts || 0) >= MAX_ATTEMPTS ? "failed_pm" : "queued";
+    const message = error && typeof error === "object" ? error.message : error;
+    const retryable = error?.retryable !== false;
+    job.last_error = String(message || "本機辨識未完成。");
+    job.status = !retryable || Number(job.attempts || 0) >= MAX_ATTEMPTS ? "failed_pm" : "queued";
     return job.status;
   }
 
