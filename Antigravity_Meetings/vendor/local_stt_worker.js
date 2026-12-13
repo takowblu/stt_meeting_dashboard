@@ -1,7 +1,7 @@
 /* Local-only inference bridge. Model files are fetched from the pinned Hub revisions. */
 async function loadLocalRuntime() {
   if (self.__TRANSFORMERS_RUNTIME) return;
-  await import("./transformers-3.8.1.js");
+  self.__TRANSFORMERS_RUNTIME = await import("./transformers-3.8.1-ort-1.30.0.mjs");
   await import("./whisper_prompt_support.js");
 }
 
@@ -217,6 +217,13 @@ self.onmessage = async event => {
       throw new Error(`音訊取樣率 ${Number.isFinite(inputSampleRate) ? inputSampleRate : "未提供"} Hz 與模型要求的 ${expectedSampleRate} Hz 不符；請先重採樣後再辨識。`);
     }
     const audio = new Float32Array(message.audio);
+    const reportedDurationMs = Number(message.audioDurationMs);
+    const measuredDurationMs = audio.length * 1000 / expectedSampleRate;
+    if (!Number.isFinite(reportedDurationMs) || reportedDurationMs <= 0 || Math.abs(measuredDurationMs - reportedDurationMs) > 5) {
+      const error = new Error(`音訊樣本推算時長 ${measuredDurationMs.toFixed(2)} ms 與來源時長 ${Number.isFinite(reportedDurationMs) ? reportedDurationMs : "未提供"} ms 不符；請確認已用正確取樣率重採樣。已停止辨識以避免錯誤文字與時間戳。`);
+      error.retryable = false;
+      throw error;
+    }
     const isStreamWindow = message.type === "transcribe_window";
     const segmentId = message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`;
     currentSegmentId = segmentId;

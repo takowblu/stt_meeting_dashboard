@@ -1,0 +1,11 @@
+{
+  "transformersJs": "3.8.1",
+  "onnxRuntimeWeb": "1.30.0",
+  "esbuild": "0.25.6",
+  "buildCommand": "esbuild transformers.web.min.js --bundle --format=esm --platform=browser --target=es2022 --outfile=transformers-3.8.1-ort-1.30.0.mjs",
+  "assets": {
+    "transformers-3.8.1-ort-1.30.0.mjs": "971a48c8ec82e472013f9996c4779c5ca6de2e34ea69a9c5518c8fbc513ad156",
+    "ort-wasm-simd-threaded.jsep.mjs": "709853412fd1ffc34247af1e73569227b5b79629c5ca3f59cc39cf7e500e4947",
+    "ort-wasm-simd-threaded.jsep.wasm": "3ad23231b5bd6d9dda55a7f84606315e0bf35b6750c28ee993c987c54cacab0f"
+  }
+}

@@ -262,7 +262,9 @@ const exportFunctionForHarness = extractFunction(app, "    async function export
   };`)(
     fakeSelf, { now: () => 1 }, { prepare: () => ({ enabled: false, terms: [], termIds: [], promptTokenCount: 0, reason: null }) }
   );
-  worker.setRecognizer(async () => ({ text: "hello", chunks: [{ text: " hello", timestamp: [0.1, 0.4] }] }));
+  const recognizer = async () => ({ text: "hello", chunks: [{ text: " hello", timestamp: [0.1, 0.4] }] });
+  recognizer.processor = { feature_extractor: { config: { sampling_rate: 16000 } } };
+  worker.setRecognizer(recognizer);
   worker.setDiarization(null);
   await worker.onMessage({
     type: "transcribe_window", recordingId: "run-m4a-test", windowSeq: 2, analysisStartMs: 1000,
