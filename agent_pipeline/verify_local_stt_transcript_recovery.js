@@ -13,7 +13,8 @@ const row = { transcript_id: "seg_001-r1-t001", start_ms: 0, end_ms: 800, speake
 const transcript = {
   schema_version: 1, segment_id: "seg_001", transcript_id: "seg_001-r1", transcript_revision: 1,
   audio_sha256: job.audio_sha256, source_audio: sourceAudio, created_at: "2026-11-25T00:00:00.000Z",
-  recognition_language: "chinese", diarization_status: "unknown", segments: [row]
+  recognition_language: "chinese", recognition_timestamp_frame_scale: 0.5,
+  diarization_status: "unknown", segments: [row]
 };
 const caseState = { state: { topic_slug: "synthetic-case", revision: 7, case_tasks: [{
   task_id: "task-1", status: "open", agent: { title: "Agent title" },
@@ -28,6 +29,7 @@ const latest = { ...transcript, transcript_id: "seg_001-r2", transcript_revision
 assert.equal(recovery.findRecoverableTranscript([transcript, latest], job), latest, "recovery must select the newest immutable revision");
 
 const handoff = recovery.buildHandoff(transcript, "synthetic-case", caseState);
+assert.equal(handoff.recognition_timestamp_frame_scale, 0.5, "handoff preserves adapter frame correction provenance");
 assert.deepEqual(handoff.case_task_context.open_tasks, [{
   task_id: "task-1", title: "PM title", closure_target: "Confirm outcome", completion_conditions: ["Synthetic proof"]
 }]);

@@ -9,12 +9,12 @@ const ASR_ADAPTERS = Object.freeze({
   "large-v3-turbo": Object.freeze({
     model: "onnx-community/whisper-large-v3-turbo_timestamped",
     revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a",
-    language: "chinese", webgpuDtype: "q4f16", wasmDtype: "q8"
+    language: "chinese", webgpuDtype: "q4f16", wasmDtype: "q8", timestampFrameScale: 0.5
   }),
   "breeze-asr-25": Object.freeze({
     model: "markno5/Breeze-ASR-25-ONNX",
     revision: "0b36e70f4eeb88a5c0c14124cdf530511bb222e3",
-    language: "zh", webgpuDtype: "q4", wasmDtype: "q8"
+    language: "zh", webgpuDtype: "q4", wasmDtype: "q8", timestampFrameScale: 1
   })
 });
 const DEFAULT_ASR_ADAPTER_ID = "large-v3-turbo";
@@ -66,7 +66,8 @@ async function initialize({ streaming = false } = {}) {
     device = "wasm"; dtype = ACTIVE_ASR_ADAPTER.wasmDtype;
     recognizer = await pipeline("automatic-speech-recognition", model, loadOptions({ device, model, dtype }));
   }
-  activeConfig = { adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision };
+  const recognitionTimestampFrameScale = installWhisperTimestampFrameScale(recognizer);
+  activeConfig = { adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, recognitionTimestampFrameScale };
   if (streaming) {
     diarizationProcessor = null;
     diarizationModel = null;
@@ -75,9 +76,36 @@ async function initialize({ streaming = false } = {}) {
     await ensureDiarizationModel();
   }
   post("ready", {
-    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, diarizationModel: DIARIZATION_MODEL,
+    ...activeConfig, diarizationModel: DIARIZATION_MODEL,
     diarizationRevision: DIARIZATION_REVISION, diarizationStatus: streaming ? "skipped" : (diarizationError ? "unknown" : "ready"), diarizationError
   });
+}
+
+function installWhisperTimestampFrameScale(currentRecognizer) {
+  const requestedScale = ACTIVE_ASR_ADAPTER.timestampFrameScale;
+  if (requestedScale === 1) return 1;
+  const model = currentRecognizer?.model;
+  const featureConfig = currentRecognizer?.processor?.feature_extractor?.config;
+  const maxEncoderFrames = Number(model?.config?.max_source_positions);
+  const chunkLengthSeconds = Number(featureConfig?.chunk_length);
+  const sampleRate = Number(featureConfig?.sampling_rate);
+  const hopLength = Number(featureConfig?.hop_length);
+  const featureFrameCount = chunkLengthSeconds * sampleRate / hopLength;
+  const derivedScale = maxEncoderFrames / featureFrameCount;
+  if (!model || typeof model.generate !== "function" || !Number.isSafeInteger(maxEncoderFrames) ||
+      !Number.isFinite(featureFrameCount) || featureFrameCount <= 0 ||
+      !Number.isFinite(derivedScale) || Math.abs(derivedScale - requestedScale) > 1e-9) {
+    throw new Error("固定 Whisper 模型的 timestamp frame 設定與已驗證比例不符；已停止辨識以避免錯誤時間戳。");
+  }
+  const originalGenerate = model.generate;
+  model.generate = function (...args) {
+    const options = args[0];
+    if (options && Number.isSafeInteger(options.num_frames) && options.num_frames >= 0) {
+      args[0] = { ...options, num_frames: Math.min(maxEncoderFrames, Math.floor(options.num_frames * requestedScale)) };
+    }
+    return originalGenerate.apply(this, args);
+  };
+  return requestedScale;
 }
 
 async function ensureDiarizationModel() {
@@ -145,7 +173,8 @@ async function fallbackToWasm(error) {
     progress_callback: event => post("progress", { event })
   });
   recognizer = fallbackRecognizer;
-  activeConfig = fallback;
+  const recognitionTimestampFrameScale = installWhisperTimestampFrameScale(recognizer);
+  activeConfig = { ...fallback, recognitionTimestampFrameScale };
 }
 
 function assignSpeakers(words, diarization) {

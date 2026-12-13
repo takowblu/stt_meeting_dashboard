@@ -3792,6 +3792,8 @@
         diarization_model_id: inference.diarizationModel, diarization_model_revision: inference.diarizationRevision,
         device: inference.device, transcript_revision: revision, created_at: timestamp,
         recognition_duration_ms: inference.durationMs, recognition_language: inference.recognitionLanguage || "chinese", language_hint: "zh-TW+Taiwanese+en",
+        recognition_timestamp_frame_scale: Number.isFinite(inference.recognitionTimestampFrameScale)
+          ? inference.recognitionTimestampFrameScale : null,
         glossary_prompt_status: inference.glossaryPromptStatus || "no_active_terms",
         glossary_prompt_token_count: Number(inference.glossaryPromptTokenCount) || 0,
         glossary_prompt_error: inference.glossaryPromptError || null,

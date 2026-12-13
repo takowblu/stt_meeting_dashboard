@@ -24,6 +24,7 @@ const transcript = {
   diarization_model_revision: "diarization-revision-1",
   device: "webgpu",
   recognition_language: "chinese",
+  recognition_timestamp_frame_scale: 0.5,
   timestamp_precision: "word",
   timestamp_review_required: false,
   source_audio: sourceAudio,
@@ -41,6 +42,7 @@ assert.equal(derived.srt_origin, "derived");
 assert.equal(derived.time_basis, "recording_local");
 assert.equal(derived.prompt_version, "prompt-v1");
 assert.equal(derived.model_provenance.model_id, "synthetic-asr");
+assert.equal(derived.model_provenance.recognition_timestamp_frame_scale, 0.5, "export package preserves timestamp alignment provenance");
 assert.match(derived.srt_text, /00:00:01,020 --> 00:00:01,800/);
 assert.match(derived.srt_text, /\[speaker_1\] Synthetic first line/);
 assert.deepEqual(derived.cue_map, [
@@ -63,6 +65,9 @@ assert.throws(() => buildAgentSrtPackage({ project_id: "p", meeting_id: "m", rec
 assert.throws(() => buildAgentSrtPackage({ project_id: "p", meeting_id: "m", recording_id: "r", transcript: {
   ...transcript, segments: [{ ...transcript.segments[0], transcript_id: "" }]
 } }), /transcript row 1 ID/);
+assert.throws(() => buildAgentSrtPackage({ project_id: "p", meeting_id: "m", recording_id: "r", transcript: {
+  ...transcript, recognition_timestamp_frame_scale: 0
+} }), /recognition_timestamp_frame_scale/);
 assert.throws(() => buildAgentSrtPackage({ project_id: "p", meeting_id: "m", recording_id: "r", transcript, native_srt: nativeSrt.replace("Synthetic first line", "Changed text") }), /不一致/);
 assert.throws(() => buildAgentSrtPackage({ project_id: "p", meeting_id: "m", recording_id: "r", transcript, native_srt: "1\n00:00:00,000 --> 00:00:00,000\ninvalid\n" }), /時間或文字無效/);
 

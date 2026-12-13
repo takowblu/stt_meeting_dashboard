@@ -60,16 +60,16 @@ const sampleRate = 1000;
 assert.deepEqual(Stream.DEFAULTS, { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 200, maxBufferedMs: 15000 }, "stream defaults use 5s hop + 2s left context + 0.2s lookahead");
 const firstBatch = scheduler.push(new Float32Array(5500), sampleRate);
 const secondBatch = scheduler.push(new Float32Array(5000), sampleRate);
-assert.equal(firstBatch.length + secondBatch.length, 2, "5-second hop with 0.5-second lookahead emits two windows from 10.5 seconds");
+assert.equal(firstBatch.length + secondBatch.length, 2, "5-second hop with 0.2-second lookahead emits two windows from 10.5 seconds");
 const firstWindows = [...firstBatch, ...secondBatch];
 assert.equal(firstWindows.length, 2);
 assert.deepEqual(firstWindows.map(window => window.window_seq), [1, 2]);
 assert.equal(firstWindows[0].analysis_start_ms, 0);
-assert.equal(firstWindows[0].analysis_end_ms, 5500);
+assert.equal(firstWindows[0].analysis_end_ms, 5200);
 assert.equal(firstWindows[0].core_start_ms, 0);
 assert.equal(firstWindows[0].core_end_ms, 5000);
-assert.equal(firstWindows[1].analysis_start_ms, 4000, "the second 5-second core keeps the configured 1-second left context");
-assert.equal(firstWindows[1].analysis_end_ms, 10500);
+assert.equal(firstWindows[1].analysis_start_ms, 3000, "the second 5-second core keeps the configured 2-second left context");
+assert.equal(firstWindows[1].analysis_end_ms, 10200);
 assert.equal(firstWindows[1].core_start_ms, 5000);
 assert.equal(firstWindows[1].core_end_ms, 10000);
 assert.equal(scheduler.push(new Float32Array(1500), sampleRate).length, 0);
@@ -77,7 +77,7 @@ const tail = scheduler.flush();
 assert.equal(tail.length, 1, "EOF drains the lookahead tail");
 assert.equal(tail[0].final, true);
 assert.equal(tail[0].core_end_ms, 12000);
-assert.equal(tail[0].analysis_start_ms, 9000);
+assert.equal(tail[0].analysis_start_ms, 8000);
 assert.equal(tail[0].analysis_end_ms, 12000);
 assert.throws(() => scheduler.push(new Float32Array(1), sampleRate), /closed/);
 
@@ -87,7 +87,7 @@ assert.deepEqual(Stream.resampleMonoLinear(new Float32Array([0, 1]), 2, 4), new 
 const resumedScheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", startBufferMs: 1000, startCursorMs: 3000, startWindowSeq: 4 });
 const resumedWindows = resumedScheduler.push(new Float32Array(7500), 1000);
 assert.equal(resumedWindows[0].window_seq, 5, "resumed window numbering continues from the durable checkpoint");
-assert.equal(resumedWindows[0].analysis_start_ms, 2000, "resumed windows retain the configured 1-second left-context pre-roll");
+assert.equal(resumedWindows[0].analysis_start_ms, 1000, "resumed windows use the persisted start buffer as available pre-roll");
 assert.equal(resumedWindows[0].core_start_ms, 3000, "resumed core begins at the durable source cursor");
 
 const stitcher = Stream.createTranscriptStitcher("synthetic-run");
@@ -192,7 +192,7 @@ assert.equal(afterResume.rows.at(-1).text, "continued");
 const opfsRoot = new FakeDirectoryHandle();
 let opfsCalls = 0;
 const opfs = Stream.createOpfsRunStore({ async getDirectory() { opfsCalls += 1; return opfsRoot; } });
-console.log("PASS: bounded rolling windows, 5s hop / 1s left context / 0.5s lookahead, backpressure, ordered stitching, stable-prefix finalization, overlap deduplication, true repeated words, EOF drain, and finalized-only SRT.");
+console.log("PASS: bounded rolling windows, 5s hop / 2s left context / 0.2s lookahead, backpressure, ordered stitching, stable-prefix finalization, overlap deduplication, true repeated words, EOF drain, and finalized-only SRT.");
 console.log("PASS: word-level Chinese and English rows group into sentence display rows with punctuation, pause/speaker boundaries, original start times, and provisional status.");
 async function verifyOpfs() {
   await opfs.saveSourceBlob("opfs-run", new Blob(["approved local source"], { type: "audio/mp4" }), { source_name: "synthetic.m4a" });
@@ -281,6 +281,33 @@ async function verifyOpfs() {
   const restoredRetryStitcher = Stream.createTranscriptStitcher("retry-run", restoredRetrySnapshot);
   assert.equal(restoredRetryStitcher.snapshot().failed_windows[0].status, "failed_pm", "PM failure survives committed transcript recovery");
   await assert.rejects(() => opfs.removeFinalizedRun("retry-run", retryCheckpoint), /before finalized/);
+
+  await opfs.saveSourceBlob("invalid-timestamp-run", new Blob(["synthetic"], { type: "audio/mp4" }), { source_name: "invalid-timestamp.m4a" });
+  let invalidTimestampCalls = 0;
+  let invalidTimestampRetries = 0;
+  const invalidTimestampRun = Stream.createStreamingRun({
+    recordingId: "invalid-timestamp-run", store: opfs,
+    schedulerOptions: { hopMs: 1000, leftContextMs: 0, lookaheadMs: 0 },
+    onWindowRetry: () => { invalidTimestampRetries += 1; },
+    transcribeWindow: async request => {
+      invalidTimestampCalls += 1;
+      return request.windowSeq === 1
+        ? { segments: [{ text: "outside source", start_ms: 1050, end_ms: 1100 }] }
+        : { segments: [] };
+    }
+  });
+  await invalidTimestampRun.push(new Float32Array(1100), 1000);
+  const invalidTimestampSnapshot = await invalidTimestampRun.finish();
+  assert.equal(invalidTimestampCalls, 2, "an invalid timestamp window is recorded as one PM failure and later windows continue");
+  assert.equal(invalidTimestampRetries, 0, "deterministically invalid timestamps do not spend three automatic model retries");
+  assert.equal(invalidTimestampSnapshot.failed_windows.length, 1);
+  assert.equal(invalidTimestampSnapshot.failed_windows[0].window_seq, 1);
+  assert.equal(invalidTimestampSnapshot.failed_windows[0].attempts, 1);
+  assert.equal(invalidTimestampSnapshot.failed_windows[0].retries, 0);
+  assert.match(invalidTimestampSnapshot.failed_windows[0].error, /超出音訊視窗/);
+  assert.equal(invalidTimestampSnapshot.rows.some(row => row.text === "outside source"), false, "out-of-window model text is never written as a transcript row");
+  const invalidTimestampCheckpoint = await opfs.loadCheckpoint("invalid-timestamp-run");
+  assert.equal(invalidTimestampCheckpoint.status, "finalized_pm", "invalid timestamp gap remains visible for PM review after source finalization");
 
   await opfs.initializeMicrophone("mic-manifest-run", { topic_slug: "synthetic-topic", session_id: "synthetic-session" });
   await opfs.appendMicrophonePcm("mic-manifest-run", new Float32Array([0.1, 0.2]), 16000);
@@ -379,9 +406,9 @@ async function verifyOpfs() {
   await packetResumeRun.push(packetPcm, 16000, { sourceStartMs: 1983.125 });
   await packetResumeRun.finish();
   assert.ok(packetResumeRequests.length > 0, "resumed packet produces an inference window");
-  assert.equal(packetResumeRequests[0].analysisStartMs, 3000);
-  assert.ok(Math.abs(packetResumeRequests[0].samples[0] - packetPcm[16270]) < 0.000001,
-    "non-packet-aligned resume skips audio before 3000ms using the actual 1983.125ms decoder packet start; labeling the packet as the 3000ms seek request would wrongly include frame zero");
+  assert.equal(packetResumeRequests[0].analysisStartMs, 2000);
+  assert.ok(Math.abs(packetResumeRequests[0].samples[0] - packetPcm[270]) < 0.000001,
+    "non-packet-aligned resume skips audio before 2000ms using the actual 1983.125ms decoder packet start; labeling the packet as the 2000ms seek request would wrongly include frame zero");
   await opfs.removeFinalizedRun("nonaligned-packet-resume", await opfs.loadCheckpoint("nonaligned-packet-resume"));
   assert.ok(opfsCalls > 0, "storage is acquired through browser-managed OPFS only");
   console.log("PASS: OPFS store source/transcript/checkpoint persistence, microphone PCM range reads, exact storage-failure boundary, guarded cleanup, and per-window retry-to-PM continuation using a synthetic storage adapter.");
