@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const dashboard = fs.readFileSync(path.join(root, "Antigravity_Meetings", "dashboard.html"), "utf8");
 const worker = fs.readFileSync(path.join(root, "Antigravity_Meetings", "vendor", "local_stt_worker.js"), "utf8");
+const localSttStream = fs.readFileSync(path.join(root, "Antigravity_Meetings", "local_stt_stream.js"), "utf8");
 const agentAdapter = fs.readFileSync(path.join(root, "agent_pipeline", "agent_result_adapter.psm1"), "utf8");
 const runtimePath = path.join(root, "Antigravity_Meetings", "vendor", "transformers-3.8.1-ort-1.30.0.mjs");
 const runtime = fs.readFileSync(runtimePath, "utf8");
@@ -74,7 +75,15 @@ for (const [name, source] of [["Dashboard", dashboard], ["local STT worker", wor
   assert.doesNotMatch(source, /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\s*\(|\bWebSocket\b/, `${name} must not implement an audio/network transport`);
 }
 assert.match(dashboard, /localSttWorker\.postMessage\(\{[\s\S]*?audio: audio\.buffer \}, \[audio\.buffer\]\)/, "Audio must cross only the same-origin worker boundary via transferable memory");
+assert.match(dashboard, /LocalSttStream\.resampleMonoLinear\(source, buffer\.sampleRate, 16000\)/, "Queued audio must be resampled from the decoded AudioBuffer rate to the model rate");
+assert.match(dashboard, /sampleRate: 16000, audioDurationMs: Math\.max\(1, Math\.round\(decoded\.duration \* 1000\)\)/, "Queued audio must report the original duration and resampled model rate");
+assert.match(localSttStream, /resampleMonoLinear\(window\.samples, lastInputRate, 16000\)/, "Streaming audio must be resampled before it reaches the model");
+assert.match(localSttStream, /sampleRate: 16000/, "Streaming inference requests must declare the resampled sample rate");
 assert.match(worker, /const audio = new Float32Array\(message\.audio\)/, "The local worker must consume transferred audio memory directly");
+assert.match(worker, /inputSampleRate !== expectedSampleRate/, "The worker must reject a declared sample rate that differs from the model rate");
+assert.match(worker, /const measuredDurationMs = audio\.length \* 1000 \/ expectedSampleRate/);
+assert.match(worker, /Math\.abs\(measuredDurationMs - reportedDurationMs\) > 5/, "The worker must reject sample buffers whose duration contradicts the supplied source duration");
+assert.match(worker, /error\.retryable = false/, "Invalid audio sample rate/duration inputs must not be retried as model failures");
 assert.match(worker, /output = await recognizer\(audio, recognitionOptions\)/, "Recognition must run against in-memory audio in the local worker");
 assert.match(transcriptRecovery, /transcript_text: transcript\.segments\.map/, "Agent handoff must serialize transcript text rather than audio");
 assert.doesNotMatch(transcriptRecovery, /arrayBuffer|Blob|audio_bytes|base64/i, "Agent handoff builder must not serialize audio bytes");
@@ -177,8 +186,34 @@ async function verifyActivationRollback(failureMode) {
   if (failureMode === "postMessage") assert.equal(workerTerminated, true, "partially initialized worker must be terminated");
 }
 
-Promise.all([verifyActivationRollback("constructor"), verifyActivationRollback("postMessage")]).then(() => {
+async function verifyWorkerRejectsMislabeledSampleDuration() {
+  const messages = [];
+  const self = {
+    location: { href: "http://localhost/Antigravity_Meetings/vendor/local_stt_worker.js" },
+    postMessage(message) { messages.push(message); }
+  };
+  const context = { self, URL, performance: { now: () => 0 } };
+  vm.runInNewContext(`${worker}\nrecognizer = { processor: { feature_extractor: { config: { sampling_rate: 16000 } } } };`, context);
+  await self.onmessage({ data: {
+    type: "transcribe",
+    segmentId: "synthetic-mislabeled-rate",
+    sampleRate: 16000,
+    audioDurationMs: 1000,
+    audio: new Float32Array(48000).buffer
+  } });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "error");
+  assert.equal(messages[0].retryable, false);
+  assert.match(messages[0].message, /樣本推算時長 3000\.00 ms 與來源時長 1000 ms 不符/);
+}
+
+Promise.all([
+  verifyActivationRollback("constructor"),
+  verifyActivationRollback("postMessage"),
+  verifyWorkerRejectsMislabeledSampleDuration()
+]).then(() => {
   console.log("PASS: Worker construction and init-message failures roll back Dashboard STT activation and leave retry available.");
+  console.log("PASS: Worker rejects synthetic 48 kHz PCM mislabeled as 16 kHz before inference.");
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
 const wasm = fs.statSync(path.join(root, "Antigravity_Meetings", "vendor", "ort-wasm-simd-threaded.jsep.wasm"));

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whisper token / decoder boundary diagnostic</title>
+<style>
+  body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; color: #18212b; }
+  label, button { margin-right: .75rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; background: #f1f4f7; border-radius: .5rem; }
+  progress { width: 100%; }
+</style>
+<h1>Whisper token／decoder 邊界診斷</h1>
+<p>只使用 test_workspace 的合成國語 WAV。捕捉 tokenizer 收到的 token IDs 與它原本產生的文字，不改寫辨識流程。</p>
+<label for="path">推論路徑</label>
+<select id="path">
+  <option value="q4">WebGPU q4</option>
+  <option value="q8">WASM q8</option>
+</select>
+<button id="run">載入模型並辨識</button>
+<progress id="progress" max="100" value="0"></progress>
+<p id="status">待命</p>
+<pre id="summary">尚無結果</pre>
+<details>
+  <summary>完整 token IDs 與逐字稿區段</summary>
+  <pre id="evidence">尚無完整證據</pre>
+</details>
+<script src="../../Antigravity_Meetings/local_stt_stream.js"></script>
+<script type="module">
+  const MODEL = "onnx-community/whisper-large-v3-turbo_timestamped";
+  const REVISION = "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a";
+  const WAV_URL = "./q4-runtime-ab/known_mandarin_utterance.wav";
+  const RUNTIME_URL = "../../Antigravity_Meetings/vendor/transformers-3.8.1-ort-1.30.0.mjs";
+  const status = document.querySelector("#status");
+  const summary = document.querySelector("#summary");
+  const evidence = document.querySelector("#evidence");
+  const progress = document.querySelector("#progress");
+  const runButton = document.querySelector("#run");
+  const select = document.querySelector("#path");
+
+  runButton.addEventListener("click", async () => {
+    runButton.disabled = true;
+    progress.value = 0;
+    summary.textContent = "執行中…";
+    evidence.textContent = "執行中…";
+    try {
+      const { pipeline, env } = await import(RUNTIME_URL);
+      env.allowRemoteModels = true;
+      env.allowLocalModels = false;
+      env.useBrowserCache = true;
+      env.backends.onnx.wasm.wasmPaths = new URL("../../Antigravity_Meetings/vendor/", location.href).href;
+
+      const path = select.value;
+      const device = path === "q4" ? "webgpu" : "wasm";
+      const dtype = path === "q4" ? "q4" : "q8";
+      if (device === "webgpu" && !navigator.gpu) throw new Error("此 Chrome 未提供 WebGPU；本次不會暗中改跑 q8。");
+      status.textContent = `載入固定模型 ${MODEL}@${REVISION}（${device}/${dtype}）…`;
+      const asr = await pipeline("automatic-speech-recognition", MODEL, {
+        revision: REVISION, device, dtype,
+        progress_callback(event) {
+          if (Number.isFinite(event?.progress)) progress.value = Math.max(0, Math.min(100, event.progress));
+          status.textContent = `模型資產：${event?.file || event?.status || "載入中"} ${Number.isFinite(event?.progress) ? `${event.progress.toFixed(1)}%` : ""}`;
+        }
+      });
+
+      // Match the product worker's pinned model timestamp-frame adjustment.
+      const maxFrames = Number(asr.model?.config?.max_source_positions);
+      const feature = asr.processor?.feature_extractor?.config;
+      const frameCount = Number(feature?.chunk_length) * Number(feature?.sampling_rate) / Number(feature?.hop_length);
+      if (!Number.isSafeInteger(maxFrames) || !Number.isFinite(frameCount) || Math.abs(maxFrames / frameCount - 0.5) > 1e-9) {
+        throw new Error(`固定模型 timestamp frame scale 不符：maxFrames=${maxFrames}, featureFrames=${frameCount}`);
+      }
+      const originalGenerate = asr.model.generate;
+      asr.model.generate = function (...args) {
+        const options = args[0];
+        if (options && Number.isSafeInteger(options.num_frames) && options.num_frames >= 0) {
+          args[0] = { ...options, num_frames: Math.min(maxFrames, Math.floor(options.num_frames * 0.5)) };
+        }
+        return originalGenerate.apply(this, args);
+      };
+
+      const captures = [];
+      const tokenizer = asr.tokenizer;
+      const originalDecode = tokenizer._decode_asr;
+      tokenizer._decode_asr = function (modelOutputs, options) {
+        const chunks = modelOutputs.map(chunk => ({
+          tokens: Array.from(chunk.tokens || [], Number),
+          tokenTimestamps: chunk.token_timestamps ? Array.from(chunk.token_timestamps, Number) : null,
+          stride: chunk.stride ? Array.from(chunk.stride, Number) : null
+        }));
+        const decoded = originalDecode.call(this, modelOutputs, options);
+        captures.push({ chunks, decodedText: decoded[0], decodedChunks: decoded[1]?.chunks || [] });
+        return decoded;
+      };
+
+      status.textContent = "讀取固定合成 WAV…";
+      const audioBuffer = await (await fetch(WAV_URL)).arrayBuffer();
+      const audioContext = new AudioContext();
+      const decodedAudio = await audioContext.decodeAudioData(audioBuffer.slice(0));
+      if (!window.LocalSttStream?.resampleMonoLinear) throw new Error("產品音訊重採樣模組未載入。");
+      const sourceSampleRate = decodedAudio.sampleRate;
+      const audio = window.LocalSttStream.resampleMonoLinear(decodedAudio.getChannelData(0), sourceSampleRate, 16000);
+      status.textContent = `執行 ${device}/${dtype} 推論…`;
+      const output = await asr(audio, {
+        sampling_rate: 16000,
+        language: "chinese", task: "transcribe",
+        return_timestamps: "word", chunk_length_s: 30, stride_length_s: 5
+      });
+      await audioContext.close();
+      const report = {
+        capturedAt: new Date().toISOString(),
+        browser: navigator.userAgent,
+        secureContext: isSecureContext,
+        webgpuAvailable: Boolean(navigator.gpu),
+        model: `${MODEL}@${REVISION}`,
+        runtime: "Transformers.js 3.8.1 + ONNX Runtime Web 1.30.0",
+        device, dtype,
+        audio: {
+          url: WAV_URL,
+          sha256: "2b8a724be6258799bd2400decc33d3c89cfb16fa9bc96b7959c398e53de077f9",
+          decodedSourceSampleRate: sourceSampleRate,
+          inferenceSampleRate: 16000,
+          samples: audio.length,
+          seconds: audio.length / 16000,
+          decodedDurationSeconds: decodedAudio.duration
+        },
+        captures,
+        pipelineOutput: { text: output.text, chunks: output.chunks || [] },
+        replacementChar: "�",
+        outputHasReplacement: (output.text || "").includes("�") || (output.chunks || []).some(chunk => String(chunk.text || "").includes("�"))
+      };
+      localStorage.setItem(`q4-token-boundary-${path}`, JSON.stringify(report));
+      const capture = captures.at(-1);
+      summary.textContent = JSON.stringify({
+        capturedAt: report.capturedAt,
+        browser: report.browser,
+        device: report.device,
+        dtype: report.dtype,
+        model: report.model,
+        audio: report.audio,
+        tokenCount: capture?.chunks.reduce((count, chunk) => count + chunk.tokens.length, 0) || 0,
+        tokenizerText: capture?.decodedText || "",
+        pipelineText: output.text || "",
+        tokenizerMatchesPipeline: capture?.decodedText === output.text,
+        outputHasReplacement: report.outputHasReplacement
+      }, null, 2);
+      evidence.textContent = JSON.stringify(report, null, 2);
+      status.textContent = `完成 ${device}/${dtype}；結果已保存在此瀏覽器分頁的 localStorage。`;
+    } catch (error) {
+      status.textContent = "診斷未完成";
+      summary.textContent = `${error?.stack || error}`;
+      evidence.textContent = "診斷未完成。";
+    } finally {
+      runButton.disabled = false;
+    }
+  });
+
+  const savedReports = ["q4", "q8"].map(path => {
+    const value = localStorage.getItem(`q4-token-boundary-${path}`);
+    return value ? JSON.parse(value) : null;
+  }).filter(report => report?.audio?.inferenceSampleRate === 16000 && report.audio.sha256 === "2b8a724be6258799bd2400decc33d3c89cfb16fa9bc96b7959c398e53de077f9")
+    .sort((left, right) => String(right.capturedAt || "").localeCompare(String(left.capturedAt || "")));
+  if (savedReports.length) {
+    const report = savedReports[0];
+    const capture = report.captures.at(-1);
+    summary.textContent = JSON.stringify({
+      capturedAt: report.capturedAt,
+      browser: report.browser,
+      device: report.device,
+      dtype: report.dtype,
+      model: report.model,
+      audio: report.audio,
+      tokenCount: capture?.chunks.reduce((count, chunk) => count + chunk.tokens.length, 0) || 0,
+      tokenizerText: capture?.decodedText || "",
+      pipelineText: report.pipelineOutput?.text || "",
+      tokenizerMatchesPipeline: capture?.decodedText === report.pipelineOutput?.text,
+      outputHasReplacement: report.outputHasReplacement
+    }, null, 2);
+    evidence.textContent = JSON.stringify(report, null, 2);
+  }
+</script>
+</html>

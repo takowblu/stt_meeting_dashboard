@@ -29,6 +29,12 @@ Runtime 套件授權檔位於 `Antigravity_Meetings/vendor/`。模型首次下�
 
 2026-12-13 以固定測試音訊 [known_mandarin_utterance.wav](../test_workspace/local_stt/q4-runtime-ab/known_mandarin_utterance.wav) 做 q4 runtime A/B。音訊為合成國語句「會議測試，請在明天下午三點前確認預算，並通知負責人。」；SHA-256 為 `2b8a724be6258799bd2400decc33d3c89cfb16fa9bc96b7959c398e53de077f9`。在同一可見 IAB、同一 WebGPU 裝置、模型 revision 與 timestamp frame scale 下，比較舊 Transformers.js 3.8.1 + ONNX Runtime Web 1.22.0-dev 和目前 Transformers.js 3.8.1 + ONNX Runtime Web 1.30.0。兩者輸出相同的 40 個 token IDs、相同解碼文字與 timestamp chunks；沒有 U+FFFD，chunks 串接結果等於完整文字。輸出為「会议测试,请在明天下午3点前确认预算,并通知负责人。」。這只表示該固定合成語音在該次 IAB q4 對照中沒有 runtime 差異，不能排除其他音訊或裝置觸發問題，也不構成目標桌面 Chrome 驗收。
 
+2026-12-13 以同一 WAV、同一模型 revision 和 ONNX Runtime Web 1.30.0，在可見 IAB 分別執行 WebGPU q4 與 WASM q8，並在 tokenizer 的 `_decode_asr` 邊界捕捉各 40 個 token IDs。音訊經 Dashboard 實際使用的 `LocalSttStream.resampleMonoLinear` 從 AudioContext 解碼取樣率 48 kHz 重採樣至 16 kHz，模型輸入時長 6.046 秒。q4 decoder 與 pipeline 文字相同：「会议测试,请在明天下午3点前确认预算,并通知负责人。」；q8 decoder 與 pipeline 文字相同：「会议测试,请在明天下午三点前确认预算,并通知负责人。」。q4/q8 對「三」使用阿拉伯數字或中文字的 token 有差異，但兩者完整表達同一句；都沒有 U+FFFD，逐字稿區段與完整文字一致。使用的可重跑網頁診斷為 [q4-tokenizer-boundary.html](../test_workspace/local_stt/q4-tokenizer-boundary.html)；它只讀取合成 fixture，並把完整 token 記錄保存在該瀏覽器的 localStorage。
+
+同一診斷頁的初版曾把 AudioContext 產生的 48 kHz PCM 陣列直接標記成 16 kHz，導致 6.046 秒音訊被 pipeline 當成 18.13875 秒並產生不相干文字。這是測試頁的取樣率錯誤，已改用產品重採樣模組後重跑；初版輸出作廢，不代表產品模型或 tokenizer 故障。這證明取樣率／PCM 輸入邊界能造成類似亂碼的結果，但尚未重現 Issue #36 的原始失敗輸入。以上皆為可見 IAB 證據，未在獨立桌面 Chrome 驗收。
+
+2026-12-13 根據 Issue #36 過往失敗紀錄補強 Worker 輸入契約：除了比對 `sampleRate` 與模型取樣率，現在也要求 `audio.length / expectedSampleRate` 推算時長與 `audioDurationMs` 相差不超過 5 ms；不符時以不可重試錯誤拒絕辨識。這會攔截「48 kHz 樣本數被錯標為 16 kHz、但時長仍採原始 AudioBuffer」的輸入，避免再保存錯誤文字或時間戳。Dashboard queue 與 streaming 目前都先重採樣至 16 kHz 並傳遞相同來源時長；JavaScript 靜態契約驗證覆蓋這些接線與 Worker 防線。
+
 ## 持久佇列
 
 `stt/queue/stt_state.json` 的頂層欄位：
