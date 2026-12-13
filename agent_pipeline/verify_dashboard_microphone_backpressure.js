@@ -207,7 +207,6 @@ async function verifyCoordinatorStopsOnDelayedAppendWarning() {
   const workletMessages = [];
   let capture;
   let warnings = 0;
-  let finishState = null;
   let finishResponse;
   capture = Capture.createPcmCoordinator({
     appendPcm() { appendStarted.resolve(); return append.promise; },
@@ -220,7 +219,7 @@ async function verifyCoordinatorStopsOnDelayedAppendWarning() {
       capture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 9000 });
       finishResponse = capture.finishDrainWithin(1000);
     },
-    async finish(state) { finishState = state; return { finalized: true }; }
+    async finish() { return { finalized: true }; }
   });
   capture.handleMessage({ type: "pcm", sourceStartFrame: 0, sourceEndFrame: 1000, sampleRate: 1000, samples: new Float32Array(1000).buffer });
   await appendStarted.promise;
@@ -233,12 +232,12 @@ async function verifyCoordinatorStopsOnDelayedAppendWarning() {
 
   append.resolve(1000);
   const response = await finishResponse;
-  assert.equal(response.status, "finished");
-  assert.equal(finishState.savedCursorFrames, 1000);
-  assert.equal(finishState.endpointFrames, 9000);
-  assert.equal(finishState.lostRange, null, "the controlled pre-overflow stop records no lost PCM range");
+  assert.equal(response.status, "capture_partial");
+  assert.equal(response.value.savedCursorFrames, 1000);
+  assert.equal(response.value.endpointFrames, 9000);
+  assert.deepEqual(response.value.lostRange, { sourceStartFrame: 1000, sourceEndFrame: 9000 }, "the confirmed endpoint makes the unsaved ring tail explicit");
   assert.equal(workletMessages.filter(message => message.type === "ack").length, 1, "the delayed block is acknowledged only after OPFS append resolves");
-  console.log("PASS: the capture coordinator converts the pre-overflow warning into one controlled stop, preserves the confirmed endpoint, and acknowledges the delayed PCM only after persistence.");
+  console.log("PASS: the capture coordinator handles one pre-overflow stop, preserves the confirmed endpoint, reports its unsaved tail, and acknowledges delayed PCM only after persistence.");
 }
 
 async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() {
@@ -414,7 +413,7 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   assert.ok(lifecycle.indexOf("track-stop") >= 0 && lifecycle.indexOf("stop-confirm") > lifecycle.indexOf("track-stop"), "the main thread stops microphone tracks before confirming the endpoint to the Worklet");
   assert.equal(microphoneBeforeStop.stopRequested, true, "the Worklet backpressure warning enters the normal stop path while the saved backlog drains");
   assert.ok(microphoneBeforeStop, "the run remains represented while durable capture and transcript drain finish");
-  await stopDrain;
+  await waitFor(() => microphoneBeforeStop.opfsFinalizationStatus === "capture_saved_stt_draining", "stop response did not report saved capture while inference remained blocked");
   assert.equal(microphoneBeforeStop.opfsFinalizationStatus, "capture_saved_stt_draining", "a saved endpoint is reported separately while inference remains blocked");
   assert.equal(microphoneBeforeStop.capture.state.finalizationPending, false, "slow inference does not mark OPFS finalization as unknown");
   assert.ok(statusMessages.some(message => /原始音訊已保存至 12000 ms；逐字稿待完成/.test(message)), "Dashboard reports saved audio with transcript completion pending");
