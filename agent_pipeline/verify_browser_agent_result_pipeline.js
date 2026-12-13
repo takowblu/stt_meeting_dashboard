@@ -283,6 +283,22 @@ async function main() {
     "the persistent recovery target matches the exact journal left by the interrupted commit");
   assert.equal(interruptedJournal.stage, "snapshot_written", "journal records the exact recoverable commit boundary");
   assert.equal(interruptedFixture.inbox.files.has("seg_synthetic.webm"), true, "interrupted commit keeps the source audio in inbox");
+  const interruptedJournalTextBeforeStalePublish = await (await (await interruptedFixture.session.getFileHandle(".browser_agent_result_commit.json")).getFile()).text();
+  const interruptedSnapshot = await interruptedFixture.session.directories.get("segments").getFileHandle("seg_synthetic.r1.json");
+  const interruptedSnapshotTextBeforeStalePublish = await (await interruptedSnapshot.getFile()).text();
+  let staleProjectionPublished = false;
+  await assert.rejects(() => publishPendingCommit({
+    rootHandle: interruptedFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic",
+    journalId: "seg_synthetic:r999",
+    publish: async () => { staleProjectionPublished = true; return true; }
+  }), /過期 projection/);
+  assert.equal(staleProjectionPublished, false, "a stale publish identity never invokes the projection callback");
+  assert.equal(await (await interruptedStateHandle.getFile()).text(), interruptedStateBefore,
+    "a stale publish identity cannot recover the Worker-state write as a side effect");
+  assert.equal(await (await (await interruptedSnapshot.getFile()).text()), interruptedSnapshotTextBeforeStalePublish,
+    "a stale publish identity cannot rewrite the immutable snapshot");
+  assert.equal(await (await (await interruptedFixture.session.getFileHandle(".browser_agent_result_commit.json")).getFile()).text(), interruptedJournalTextBeforeStalePublish,
+    "a stale publish identity leaves its pending journal untouched");
   const interruptedRecovery = await recoverPendingCommit({
     rootHandle: interruptedFixture.root, topicSlug: "synthetic-topic", sessionId: "session_synthetic"
   });
