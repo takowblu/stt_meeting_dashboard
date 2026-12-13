@@ -8665,7 +8665,8 @@
             throw new Error("發布期間場次已切換；journal 已保留，切回原場次後可自動恢復。");
           }
           const sessionHandle = await getSessionDirectoryHandle(captured.rootHandle, captured.topicSlug, captured.sessionId, false);
-          let pmState = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
+          const pmStateOnDisk = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
+          let pmState = pmStateOnDisk;
           if (pmState && !hasMatchingPmStateIdentity(pmState, captured.sessionId, captured.topicSlug)) {
             throw new Error("pm_state.json 缺少有效的場次識別；journal 保留，尚未發布看板。");
           }
@@ -8713,13 +8714,9 @@
               segmentId: commit.segmentId, transcriptRevision: commit.transcriptRevision
             });
             const latestPmState = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
-            if (JSON.stringify(latestPmState) !== JSON.stringify(pmState) && latestPmState !== null) {
-              throw new Error("PM 狀態在發布期間已更新；dashboard 未覆寫，journal 保留。");
-            }
+            projectionModule.assertSidecarSnapshotUnchanged(pmStateOnDisk, latestPmState, "PM 狀態");
             const latestSpeakersState = await readSessionJsonFile(topicHandle, "speakers_directory.json", false);
-            if (JSON.stringify(latestSpeakersState) !== JSON.stringify(speakersState)) {
-              throw new Error("主題講者在發布期間已更新；dashboard 未覆寫，journal 保留。");
-            }
+            projectionModule.assertSidecarSnapshotUnchanged(speakersState, latestSpeakersState, "主題講者");
             await writeSessionProjection(captured.rootHandle, projection);
           });
           return true;

@@ -16,6 +16,11 @@
     if (!Array.isArray(value)) fail(`${label} 必須是陣列。`);
     return value;
   }
+  function assertSidecarSnapshotUnchanged(initialSnapshot, latestSnapshot, label) {
+    if (JSON.stringify(latestSnapshot) !== JSON.stringify(initialSnapshot)) {
+      fail(`${label} 在發布期間已變更；dashboard 未覆寫，journal 保留。`);
+    }
+  }
   function hasPmEdits(item) {
     return !!item && (
       (Array.isArray(item.pm_changes) && item.pm_changes.length > 0) ||
@@ -159,5 +164,5 @@
     return projection;
   }
 
-  return { buildDashboardProjection };
+  return { assertSidecarSnapshotUnchanged, buildDashboardProjection };
 });

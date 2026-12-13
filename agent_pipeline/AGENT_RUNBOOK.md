@@ -121,5 +121,5 @@ flowchart LR
 - Worker 寫 `session_state.json` 時，以同目錄暫存檔取代正式檔；不要以部分欄位物件覆寫 PM 狀態。
 - PM 狀態若只存在 `localStorage`，不得把它當成工作區或 Worker 已保存的資料。
 - 讀取既有 `pm_state.json` 時，前端與 Worker 都要核對 `topic_slug`／`session_id` 與目前場次一致；Worker 並須拒絕非字串識別值及欄位名稱大小寫不符的 JSON。錯配側檔不自動修復；PM 編輯只保存在該場次 scoped localStorage 並提示未同步。前端可為目前場次建立缺少的 PM 側檔；Worker 遇到 schema v2 缺少配對側檔時 fail closed。舊場次唯讀 fallback 只供讀取，明確封存操作將已驗證的識別寫入新側檔。
-- 第一階段假設每個場次由一個 PM 編輯端操作；多個 PM 分頁同時寫入 `pm_state.json` 尚未支援。
+- 同一瀏覽器來源下的多個 PM 分頁以 Web Locks 序列化 `pm_state.json` 寫入，並以 revision 比對拒絕舊快照覆寫。衝突草稿保留於該瀏覽器並由持久面板明確處理；不自動合併。Web Locks 不協調不同裝置、瀏覽器 profile 或離線同步副本，這些情境仍需單一編輯者或另行提供同步保證。
 - Worker 的獨占檔案鎖僅在共用同一個具檔案分享鎖語意的路徑時有效；離線同步副本或鎖語意不確定的同步服務不提供跨主機互斥保證。
