@@ -18,6 +18,7 @@
       finishPromise: null,
       endpointFrames: null,
       inFlightRange: null,
+      backpressureStopRequested: false,
       finalizationPending: false,
       finalizationMarkerSaved: false,
       finalizationMarkerError: null,
@@ -134,6 +135,10 @@
         state.lostRange = { sourceStartFrame: Number(message.sourceStartFrame), sourceEndFrame: Number(message.sourceEndFrame) };
         options.onWorkletError?.(state.error, state);
         options.onStop?.(state.error);
+      } else if (message.type === "backpressure-warning") {
+        if (state.backpressureStopRequested) return;
+        state.backpressureStopRequested = true;
+        options.onBackpressureWarning?.(message, state);
       } else if (message.type === "aborted") {
         if (state.lostRange) state.lostRange.sourceEndFrame = Number(message.sourceEndFrame);
         void finishDrain();

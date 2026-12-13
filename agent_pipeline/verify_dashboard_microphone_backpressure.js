@@ -38,6 +38,8 @@ assert.match(source, /pause_reason:\s*String\(error\.message\s*\|\|\s*error\)/, 
 assert.doesNotMatch(source, /await\s+workspaceArchiveStop/, "an optional workspace archive write cannot gate the bounded OPFS microphone finalization response");
 assert.match(source, /sourceStartFrame:\s*durableCursorFrames/, "the pending interval starts at the confirmed durable cursor, including queued PCM blocks");
 assert.match(source, /opfsFinalizationStatus\s*=\s*"pending"/, "a workspace archive result preserves the distinct unknown OPFS finalization state");
+assert.match(source, /onBackpressureWarning:\s*warning\s*=>[\s\S]*?void stopStreamingMicrophone\(\)/,
+  "a rising OPFS append backlog automatically stops microphone capture through the normal stop-confirm path");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const end = source.indexOf("\n    let localSttPumpActive", start);
@@ -137,8 +139,111 @@ function verifyWorkletBufferOverflowBoundary() {
   console.log("PASS: the failed endpoint extends through the bounded stop-confirm window and is not frozen at the first overflow event.");
 }
 
+function verifyWorkletPreOverflowWarning() {
+  const declaration = /const workletSource = (\[[\s\S]*?\])\.join\("\\n"\);/.exec(handlers);
+  assert.ok(declaration, "the microphone AudioWorklet source is present in the Dashboard handler");
+  const workletSource = new Function(`return (${declaration[1]});`)().join("\n");
+  const outbound = [];
+  class FakeAudioWorkletProcessor {
+    constructor() { this.port = { onmessage: null, postMessage(message) { outbound.push(message); } }; }
+  }
+  const sampleRate = 1000;
+  const blockFrames = sampleRate;
+  const Processor = new Function("sampleRate", "AudioWorkletProcessor", "registerProcessor",
+    `${workletSource}\nreturn LocalSttPcmStream;`)(sampleRate, FakeAudioWorkletProcessor, (_name, processor) => processor);
+  const processor = new Processor();
+  let receivedFrames = 0;
+  const appendSecond = () => {
+    const input = Float32Array.from({ length: blockFrames }, (_, index) => receivedFrames + index + 1);
+    processor.process([[input]], [[new Float32Array(blockFrames)]]);
+    receivedFrames += blockFrames;
+  };
+
+  appendSecond(); // This PCM is now in an OPFS append that deliberately receives no acknowledgement.
+  const firstPcm = outbound.find(message => message.type === "pcm");
+  assert.equal(firstPcm.sourceEndFrame, sampleRate);
+  while (!outbound.some(message => message.type === "backpressure-warning") && processor.length < processor.capacity) appendSecond();
+
+  const warning = outbound.find(message => message.type === "backpressure-warning");
+  assert.ok(warning, "the Worklet warns before the hard ring capacity is reached");
+  assert.equal(warning.highWatermarkFrames, Math.floor(processor.capacity * 0.8));
+  assert.equal(warning.bufferedFrames, warning.highWatermarkFrames);
+  assert.equal(warning.capacityFrames, processor.capacity);
+  assert.ok(warning.bufferedFrames < warning.capacityFrames, "the warning leaves reserved capacity for track shutdown and stop-confirm");
+  assert.equal(warning.sourceStartFrame, sampleRate);
+  assert.equal(warning.sourceEndFrame, receivedFrames);
+  assert.equal(outbound.some(message => message.type === "error"), false, "slow persistence is handled before any input block is lost");
+
+  if (!processor.finishConfirmed) {
+    processor.port.onmessage({ data: { type: "stop-confirm" } });
+  }
+  const endpoint = outbound.find(message => message.type === "endpoint-confirmed");
+  assert.ok(endpoint, "a simulated Dashboard stop-confirm freezes the source endpoint before draining the accepted PCM");
+  assert.equal(endpoint?.sourceEndFrame, receivedFrames);
+  assert.equal(processor.receivedFrames, receivedFrames);
+  assert.equal(processor.failed, false);
+
+  let priorPcmCount = outbound.filter(message => message.type === "pcm").length;
+  for (let attempts = 0; attempts < 12 && !outbound.some(message => message.type === "drained"); attempts++) {
+    processor.port.onmessage({ data: { type: "ack" } });
+    const nextPcmCount = outbound.filter(message => message.type === "pcm").length;
+    if (nextPcmCount === priorPcmCount && !outbound.some(message => message.type === "drained")) {
+      assert.fail("Worklet did not drain previously accepted PCM after acknowledgement");
+    }
+    priorPcmCount = nextPcmCount;
+  }
+  const chunks = outbound.filter(message => message.type === "pcm");
+  const saved = Float32Array.from(chunks.flatMap(message => [...new Float32Array(message.samples)]));
+  assert.deepEqual(saved, Float32Array.from({ length: receivedFrames }, (_, index) => index + 1), "all PCM accepted before the confirmed endpoint drains in order");
+  assert.equal(processor.flushedFrames, receivedFrames);
+  assert.equal(processor.length, 0);
+  assert.equal(outbound.some(message => message.type === "drained"), true);
+  console.log(`PASS: a stalled OPFS acknowledgement emits the ${warning.bufferedFrames}/${warning.capacityFrames}-frame pre-overflow warning; after simulated stop-confirm, all accepted PCM drains intact.`);
+}
+
+async function verifyCoordinatorStopsOnDelayedAppendWarning() {
+  const append = deferred();
+  const appendStarted = deferred();
+  const workletMessages = [];
+  let capture;
+  let warnings = 0;
+  let finishState = null;
+  let finishResponse;
+  capture = Capture.createPcmCoordinator({
+    appendPcm() { appendStarted.resolve(); return append.promise; },
+    inferencePump: { inferenceCursorFrames: 0, publishSavedCursor() {}, async waitUntilCaughtUp() {} },
+    postToWorklet(message) { workletMessages.push(message); },
+    onBackpressureWarning(_warning, state) {
+      warnings += 1;
+      assert.equal(state.backpressureStopRequested, true);
+      // The Dashboard stop-handler integration below verifies tracks stop before this endpoint message.
+      capture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 9000 });
+      finishResponse = capture.finishDrainWithin(1000);
+    },
+    async finish(state) { finishState = state; return { finalized: true }; }
+  });
+  capture.handleMessage({ type: "pcm", sourceStartFrame: 0, sourceEndFrame: 1000, sampleRate: 1000, samples: new Float32Array(1000).buffer });
+  await appendStarted.promise;
+  capture.handleMessage({ type: "backpressure-warning", sourceStartFrame: 1000, sourceEndFrame: 9000, bufferedFrames: 8000, highWatermarkFrames: 8000, capacityFrames: 10000 });
+  capture.handleMessage({ type: "backpressure-warning", sourceStartFrame: 1000, sourceEndFrame: 9000, bufferedFrames: 8000, highWatermarkFrames: 8000, capacityFrames: 10000 });
+  assert.equal(warnings, 1, "repeated Worklet warnings cannot start concurrent stop/finalization flows");
+  assert.equal(capture.state.endpointFrames, 9000);
+  assert.equal(capture.state.savedCursorFrames, 0, "an unresolved OPFS append never advances the durable cursor");
+  assert.equal(workletMessages.some(message => message.type === "ack"), false, "the pending append is not acknowledged before it settles");
+
+  append.resolve(1000);
+  const response = await finishResponse;
+  assert.equal(response.status, "finished");
+  assert.equal(finishState.savedCursorFrames, 1000);
+  assert.equal(finishState.endpointFrames, 9000);
+  assert.equal(finishState.lostRange, null, "the controlled pre-overflow stop records no lost PCM range");
+  assert.equal(workletMessages.filter(message => message.type === "ack").length, 1, "the delayed block is acknowledged only after OPFS append resolves");
+  console.log("PASS: the capture coordinator converts the pre-overflow warning into one controlled stop, preserves the confirmed endpoint, and acknowledges the delayed PCM only after persistence.");
+}
+
 async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() {
   verifyWorkletBufferOverflowBoundary();
+  verifyWorkletPreOverflowWarning();
   const elements = new Map();
   const document = { getElementById(id) {
     if (!elements.has(id)) elements.set(id, { value: "", hidden: false, disabled: false, className: "", innerHTML: "", textContent: "" });
@@ -299,14 +404,14 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   assert.ok(statusMessages.some(message => /OPFS 已保存至 12000 ms/.test(message) && /辨識已讀取至/.test(message) && /串流已提交至/.test(message)), "Dashboard reports separate saved, read, and committed cursors");
 
   const microphoneBeforeStop = api.getMicrophone();
-  const stopDrain = api.stopStreamingMicrophone();
+  audioNode.emit({ type: "backpressure-warning", sourceStartFrame: expectedFrames - 10, sourceEndFrame: expectedFrames, bufferedFrames: 8, highWatermarkFrames: 8, capacityFrames: 10 });
   assert.equal(trackStopCount, 1, "stop confirmation releases the microphone track before inference drains");
   assert.ok(lifecycle.indexOf("track-stop") >= 0 && lifecycle.indexOf("stop-confirm") > lifecycle.indexOf("track-stop"), "the main thread stops microphone tracks before confirming the endpoint to the Worklet");
-  assert.equal(microphoneBeforeStop.stopRequested, true, "repeated stop requests are guarded while the saved backlog drains");
+  assert.equal(microphoneBeforeStop.stopRequested, true, "the Worklet backpressure warning enters the normal stop path while the saved backlog drains");
   assert.ok(microphoneBeforeStop, "the run remains represented while durable capture and transcript drain finish");
   firstInference.resolve();
   await waitFor(() => microphoneBeforeStop.inferencePump.inferenceCursorFrames === expectedFrames, "sequential inference pump did not read the saved backlog after the slow call completed");
-  await stopDrain;
+  await waitFor(() => api.getMicrophone() === null, "warning-triggered microphone stop did not finish after the saved backlog drained");
   assert.deepEqual(Float32Array.from(persisted), expectedPcm, "OPFS receives the complete source PCM sequence");
   assert.deepEqual(Float32Array.from(inferenceCalls.flatMap(chunk => [...chunk])), expectedPcm, "inference receives the exact persisted PCM sequence");
   assert.ok(maxInferenceBatchFrames <= framesPerBlock, "inference retains a bounded one-second read batch");
@@ -416,5 +521,6 @@ async function verifyBoundedPendingFinalizationResponse() {
 }
 
 verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference()
+  .then(verifyCoordinatorStopsOnDelayedAppendWarning)
   .then(verifyBoundedPendingFinalizationResponse)
   .catch(error => { console.error(error); process.exitCode = 1; });

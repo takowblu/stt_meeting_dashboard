@@ -55,7 +55,7 @@ class FakeDirectoryHandle {
   }
 }
 
-const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000 });
+const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000, leftContextMs: 1000, lookaheadMs: 500 });
 const sampleRate = 1000;
 assert.deepEqual(Stream.DEFAULTS, { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 200, maxBufferedMs: 15000 }, "stream defaults use 5s hop + 2s left context + 0.2s lookahead");
 const firstBatch = scheduler.push(new Float32Array(5500), sampleRate);
@@ -84,7 +84,7 @@ assert.throws(() => scheduler.push(new Float32Array(1), sampleRate), /closed/);
 const bounded = Stream.createWindowScheduler({ maxBufferedMs: 2 });
 assert.throws(() => bounded.push(new Float32Array(3), 1000), /backpressure/);
 assert.deepEqual(Stream.resampleMonoLinear(new Float32Array([0, 1]), 2, 4), new Float32Array([0, 0.5, 1, 1]));
-const resumedScheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", startBufferMs: 1000, startCursorMs: 3000, startWindowSeq: 4 });
+const resumedScheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", leftContextMs: 1000, startBufferMs: 1000, startCursorMs: 3000, startWindowSeq: 4 });
 const resumedWindows = resumedScheduler.push(new Float32Array(7500), 1000);
 assert.equal(resumedWindows[0].window_seq, 5, "resumed window numbering continues from the durable checkpoint");
 assert.equal(resumedWindows[0].analysis_start_ms, 2000, "resumed windows retain the configured 1-second left-context pre-roll");
@@ -354,7 +354,7 @@ async function verifyOpfs() {
   };
   const resumedRequests = [];
   const resumedLiveRun = Stream.createStreamingRun({
-    recordingId: "resume-run", store: opfs, initialSnapshot: resumedSnapshot, startCursorMs: 4000,
+    recordingId: "resume-run", store: opfs, initialSnapshot: resumedSnapshot, schedulerOptions: { leftContextMs: 1000 }, startCursorMs: 4000,
     startBufferMs: 2000, startWindowSeq: 4,
     transcribeWindow: async request => { resumedRequests.push(request); return { segments: request.windowSeq === 5 ? [{ text: "continued", start_ms: 2100, end_ms: 2300 }] : [] }; }
   });
@@ -372,7 +372,7 @@ async function verifyOpfs() {
   const packetResumeRequests = [];
   const packetResumeRun = Stream.createStreamingRun({
     recordingId: "nonaligned-packet-resume", store: opfs,
-    startCursorMs: 4000, startBufferMs: 2000,
+    schedulerOptions: { leftContextMs: 1000 }, startCursorMs: 4000, startBufferMs: 2000,
     transcribeWindow: async request => { packetResumeRequests.push(request); return { segments: [] }; }
   });
   const packetPcm = Float32Array.from({ length: 120000 }, (_, index) => (index + 1) / 150000);
