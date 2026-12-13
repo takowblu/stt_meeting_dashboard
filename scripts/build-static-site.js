@@ -37,6 +37,21 @@ for (const relativePath of scriptPaths) {
     throw new Error(`Dashboard script dependency is missing: ${relativePath}`);
   }
 }
+const firstPartyRuntimePaths = [
+  ...scriptPaths.filter(relativePath => !relativePath.startsWith("vendor/")),
+  "vendor/local_stt_worker.js",
+  "vendor/whisper_prompt_support.js"
+];
+const networkRequestPattern = /\bfetch\s*\(|\bnew\s+XMLHttpRequest\b|\bnew\s+(?:WebSocket|EventSource)\s*\(|\bnavigator\.sendBeacon\s*\(/;
+for (const relativePath of firstPartyRuntimePaths) {
+  const sourcePath = path.join(sourceRoot, relativePath);
+  if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
+    throw new Error(`First-party browser runtime dependency is missing: ${relativePath}`);
+  }
+  if (networkRequestPattern.test(fs.readFileSync(sourcePath, "utf8"))) {
+    throw new Error(`First-party browser code must not add network clients; model downloads stay in the vendored STT runtime: ${relativePath}`);
+  }
+}
 const vendorSource = path.join(sourceRoot, "vendor");
 if (!fs.existsSync(vendorSource)) throw new Error("Vendored browser runtime directory is missing.");
 
