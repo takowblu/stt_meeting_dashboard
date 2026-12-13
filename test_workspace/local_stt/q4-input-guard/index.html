@@ -24,6 +24,7 @@
   <pre id="output" aria-label="診斷結果"></pre>
   <script src="../../../Antigravity_Meetings/local_stt_stream.js"></script>
   <script src="../../../Antigravity_Meetings/vendor/opencc-js-1.4.2.js"></script>
+  <script src="../../../Antigravity_Meetings/local_stt_traditional.js"></script>
   <script>
     (() => {
       "use strict";
@@ -98,6 +99,53 @@
       async function sha256(buffer) {
         const digest = await crypto.subtle.digest("SHA-256", buffer);
         return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+      }
+
+      function describeText(value) {
+        const text = String(value ?? "");
+        return {
+          text,
+          codePoints: Array.from(text, character => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`),
+          containsReplacementCharacter: text.includes("\uFFFD")
+        };
+      }
+
+      function traceProductTranscriptPath(message, audioDurationMs, runId) {
+        const workerSegments = Array.isArray(message.segments) ? message.segments : [];
+        const convertedSegments = window.LocalSttTraditional.toTraditionalSegments(workerSegments);
+        const segmentEndMs = convertedSegments.reduce((latest, item) => Math.max(latest, Number(item.end_ms) || 0), 0);
+        const boundaryMs = Math.max(Math.round(audioDurationMs), Math.ceil(segmentEndMs)) + 1;
+        const stitcher = window.LocalSttStream.createTranscriptStitcher(`diagnostic-boundary-${runId}`);
+        const stitched = stitcher.acceptWindow({
+          recording_id: `diagnostic-boundary-${runId}`,
+          window_seq: 1,
+          analysis_start_ms: 0,
+          analysis_end_ms: boundaryMs,
+          core_start_ms: 0,
+          core_end_ms: boundaryMs,
+          left_context_target_ms: 0,
+          final: true
+        }, convertedSegments);
+        const displayRows = window.LocalSttStream.groupTranscriptRowsIntoSentences(stitched.rows);
+        const domText = displayRows.map(row => {
+          const node = document.createElement("span");
+          node.append(document.createTextNode(String(row.text || "")));
+          return node.textContent;
+        });
+        const decodedText = message.diagnosticTokenTrace?.calls
+          ?.map(call => call.decodedText)
+          .filter(value => typeof value === "string") || [];
+        return {
+          tokenizerDecoded: decodedText.map(describeText),
+          workerRawText: describeText(message.rawText),
+          rawTextMatchesTokenizerDecoded: decodedText.length === 1 && decodedText[0] === message.rawText,
+          transformerChunkTexts: (message.diagnosticTokenTrace?.outputChunkTexts || []).map(describeText),
+          workerSegmentTexts: workerSegments.map(item => describeText(item.text)),
+          convertedSegmentTexts: convertedSegments.map(item => describeText(item.text)),
+          stitchedRows: stitched.rows.map(item => ({ status: item.status, text: describeText(item.text) })),
+          displayedSentences: displayRows.map(item => describeText(item.text)),
+          domTextContent: domText.map(describeText)
+        };
       }
 
       function normalizeCerText(value) {
@@ -280,6 +328,7 @@
                 rawText: message.rawText,
                 rawTextCodePoints: Array.from(message.rawText || "", character => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`),
                 diagnosticTokenTrace: message.diagnosticTokenTrace || { status: "missing" },
+                transcriptBoundaryTrace: traceProductTranscriptPath(message, input.samples.length * 1000 / input.sampleRate, runId),
                 quality: scoreQuality(message.rawText), segments: message.segments
               };
               output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
