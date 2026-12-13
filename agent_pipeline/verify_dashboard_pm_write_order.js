@@ -50,7 +50,7 @@ function createHarness({ failWorkspaceWrite = false } = {}) {
       async getFileHandle(name, options = {}) {
         resolvedFilePaths.push([...pathParts, name].join("/"));
         if (!children.has(name)) {
-          if (!options.create) {
+          if (!options.create && storedValue === null) {
             const error = new Error("synthetic sidecar missing");
             error.name = "NotFoundError";
             throw error;
@@ -100,6 +100,7 @@ function createHarness({ failWorkspaceWrite = false } = {}) {
     savedFiles,
     resolvedFilePaths,
     get storedValue() { return storedValue; },
+    set storedValue(value) { storedValue = value; },
     get maxActiveWrites() { return maxActiveWrites; }
   };
 }
@@ -125,10 +126,47 @@ async function verifyWorkspaceWriteOrdering() {
 async function verifyFallbackOrdering() {
   const harness = createHarness({ failWorkspaceWrite: true });
   await runConcurrentUpdates(harness);
-  const fallback = JSON.parse(harness.localValues.get("pm_state_v2_synthetic-topic::synthetic-session"));
+  const fallbackEnvelope = JSON.parse(harness.localValues.get("pm_state_v2_synthetic-topic::synthetic-session"));
+  const fallback = fallbackEnvelope.state;
+  assert.equal(fallbackEnvelope.__pm_local_draft, 1, "local fallback retains its workspace base metadata");
   assert.equal(fallback.revision, 2, "localStorage fallback keeps the latest revision");
   assert.equal(fallback.pending_items.length, 2, "localStorage fallback retains both updates");
   assert.equal(fallback.pending_items[1].id, "PEND-02");
+}
+
+async function verifyStaleTabConflictPreservesDraftAndWorkspace() {
+  const harness = createHarness();
+  const otherTabState = {
+    schema_version: 1,
+    revision: 1,
+    session_id: "synthetic-session",
+    topic_slug: "synthetic-topic",
+    status: "active",
+    pending_items: [{ id: "PEND-OTHER-TAB", title: "Synthetic other-tab update" }],
+    confirmed_items: [],
+    speakers: [],
+    formal_risks: [],
+    escalations: [],
+    pm_audit_history: []
+  };
+  harness.storedValue = otherTabState;
+  await harness.context.writeBackPmState();
+  assert.deepEqual(harness.storedValue, otherTabState, "a stale tab must not overwrite the newer workspace sidecar");
+  const envelope = JSON.parse(harness.localValues.get("pm_state_v2_synthetic-topic::synthetic-session"));
+  assert.equal(envelope.__pm_local_draft, 1);
+  assert.equal(envelope.conflict, true, "the stale tab must persist a durable conflict marker");
+  assert.equal(envelope.baseRevision, 0, "the recovery draft records the revision on which it was based");
+  assert.equal(envelope.workspaceRevision, 1, "the recovery draft records the newer workspace revision");
+  assert.equal(envelope.state.pending_items[0].id, "PEND-01", "the stale tab's edit remains recoverable");
+  await harness.context.writeBackPmState();
+  assert.deepEqual(harness.storedValue, otherTabState, "ordinary saves during conflict resolution must not touch the workspace");
+  const updatedEnvelope = JSON.parse(harness.localValues.get("pm_state_v2_synthetic-topic::synthetic-session"));
+  assert.equal(updatedEnvelope.conflict, true, "ordinary saves keep the conflict unresolved");
+  assert.equal(updatedEnvelope.state.revision, 2, "ordinary saves update the local draft revision only");
+  const recovered = harness.context.readLocalPmDraft("synthetic-session", "synthetic-topic");
+  assert.equal(recovered.meta.conflict, true, "reload parsing retains the conflict state");
+  assert.equal(recovered.state.pending_items[0].id, "PEND-01");
+  assert.equal(recovered.state.revision, 2);
 }
 
 async function verifyTopicSwitchIsolation() {
@@ -161,8 +199,8 @@ async function verifyTopicScopedFallbackKeys() {
     currentSessionModelIdentity = { topicSlug: "other-synthetic-topic", sessionId: "synthetic-session" };
   `, harness.context);
   await harness.context.writeBackPmState();
-  const topicA = JSON.parse(harness.localValues.get("pm_state_v2_synthetic-topic::synthetic-session"));
-  const topicB = JSON.parse(harness.localValues.get("pm_state_v2_other-synthetic-topic::synthetic-session"));
+  const topicA = JSON.parse(harness.localValues.get("pm_state_v2_synthetic-topic::synthetic-session")).state;
+  const topicB = JSON.parse(harness.localValues.get("pm_state_v2_other-synthetic-topic::synthetic-session")).state;
   assert.equal(topicA.pending_items[0].id, "A-ITEM");
   assert.equal(topicB.pending_items[0].id, "B-ITEM");
 }
@@ -172,11 +210,13 @@ Promise.resolve()
   .then(verifyFallbackOrdering)
   .then(verifyTopicSwitchIsolation)
   .then(verifyTopicScopedFallbackKeys)
+  .then(verifyStaleTabConflictPreservesDraftAndWorkspace)
   .then(() => {
     console.log("PASS: concurrent synthetic PM updates are serialized and persisted with increasing revisions.");
     console.log("PASS: when the workspace writer fails, localStorage fallback retains the latest concurrent PM state.");
     console.log("PASS: delayed writes keep their captured topic/session and cannot overwrite another topic's same-ID revision.");
     console.log("PASS: localStorage fallback keys isolate duplicate session IDs across topics.");
+    console.log("PASS: stale-tab PM writes preserve the newer workspace copy; subsequent saves stay local until explicit resolution.");
   })
   .catch(error => {
     console.error("FAIL: PM write ordering:", error);

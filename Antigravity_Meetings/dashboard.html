@@ -199,6 +199,26 @@
       background: var(--badge-confirmed-text);
       display: inline-block;
     }
+    .pm-conflict-panel {
+      position: sticky;
+      top: 0;
+      z-index: 95;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 18px;
+      border-bottom: 1px solid #d9aa58;
+      background: #fff4d9;
+      color: #60471d;
+      box-shadow: var(--shadow-subtle);
+    }
+    .pm-conflict-panel[hidden] { display: none; }
+    .pm-conflict-copy { min-width: 0; }
+    .pm-conflict-copy strong { display: block; margin-bottom: 3px; }
+    .pm-conflict-copy p { font-size: 12px; overflow-wrap: anywhere; }
+    .pm-conflict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .pm-conflict-actions .btn { white-space: normal; }
 
     .nav-actions {
       display: flex;
@@ -1045,6 +1065,12 @@
         align-items: stretch;
         padding: 10px 12px;
       }
+      .pm-conflict-panel {
+        position: static;
+        flex-direction: column;
+        padding: 12px;
+      }
+      .pm-conflict-actions { justify-content: flex-start; }
       .brand-title,
       .nav-selectors,
       .nav-actions {
@@ -1225,6 +1251,20 @@
       </button>
     </div>
   </header>
+
+  <section id="pmConflictPanel" class="pm-conflict-panel" role="alert" aria-live="assertive" hidden>
+    <div class="pm-conflict-copy">
+      <strong>PM 草稿與工作區版本衝突</strong>
+      <p id="pmConflictSummary"></p>
+      <p id="pmConflictResolutionNote">本機草稿已保留在此瀏覽器；一般保存不會覆寫工作區。</p>
+    </div>
+    <div class="pm-conflict-actions">
+      <button class="btn" onclick="useWorkspacePmVersion()">使用工作區版本</button>
+      <button class="btn" onclick="downloadPmConflictDraft()">下載本機草稿</button>
+      <button class="btn" onclick="continueWithPmConflictDraft()">以本機草稿為基礎繼續</button>
+      <button class="btn btn-primary" onclick="overwriteWorkspaceWithPmDraft()">確認以草稿覆寫工作區</button>
+    </div>
+  </section>
 
   <div id="archiveConfirmModal" class="modal-overlay" aria-hidden="true">
     <form class="modal-card" style="max-width:480px;max-height:none;" role="dialog" aria-modal="true" aria-labelledby="archiveConfirmTitle" aria-describedby="archiveConfirmDescription" onsubmit="submitArchiveChange(event)">
@@ -1881,6 +1921,8 @@
     let pmStateWriteQueue = Promise.resolve();
     let chunkSaveQueue = Promise.resolve();
     const pmStateWriteRevisions = new Map();
+    const pmWorkspaceBases = new Map();
+    let currentPmConflict = null;
     const caseStateStore = typeof window.CaseStateStore === "function"
       ? new window.CaseStateStore({ onStatus: renderCaseSyncStatus })
       : null;
@@ -4760,19 +4802,215 @@
       return `pm_state_v2_${encodeURIComponent(topicSlug)}::${encodeURIComponent(sessionId)}`;
     }
 
-    function readLocalPmState(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
+    function readLocalPmDraft(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
       try {
-        const parseMatchingState = value => {
+        const parseMatchingDraft = value => {
           if (!value) return null;
-          const state = JSON.parse(value);
-          return state.session_id === sessionId && state.topic_slug === topicSlug ? state : null;
+          const parsed = JSON.parse(value);
+          const envelope = parsed && parsed.__pm_local_draft === 1 ? parsed : null;
+          const state = envelope ? envelope.state : parsed;
+          if (!hasMatchingPmStateIdentity(state, sessionId, topicSlug)) return null;
+          return {
+            state,
+            meta: envelope ? {
+              baseRevision: Number(envelope.baseRevision) || 0,
+              baseExists: envelope.baseExists !== false,
+              conflict: envelope.conflict === true,
+              workspaceRevision: Number(envelope.workspaceRevision) || 0,
+              workspaceExists: envelope.workspaceExists !== false
+            } : {
+              baseRevision: Math.max(0, (Number(state.revision) || 0) - 1),
+              baseExists: (Number(state.revision) || 0) > 1,
+              conflict: false,
+              workspaceRevision: 0,
+              workspaceExists: true
+            }
+          };
         };
-        const scopedState = parseMatchingState(localStorage.getItem(pmStateStorageKey(sessionId, topicSlug)));
+        const scopedState = parseMatchingDraft(localStorage.getItem(pmStateStorageKey(sessionId, topicSlug)));
         if (scopedState) return scopedState;
-        return parseMatchingState(localStorage.getItem(`pm_state_${sessionId}`));
+        return parseMatchingDraft(localStorage.getItem(`pm_state_${sessionId}`));
       } catch (e) {
         console.warn("讀取本機 PM 狀態失敗:", e);
         return null;
+      }
+    }
+
+    function readLocalPmState(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
+      return readLocalPmDraft(sessionId, topicSlug)?.state || null;
+    }
+
+    function saveLocalPmDraft(storageKey, state, meta) {
+      localStorage.setItem(storageKey, JSON.stringify({
+        __pm_local_draft: 1,
+        baseRevision: Number(meta.baseRevision) || 0,
+        baseExists: meta.baseExists !== false,
+        conflict: meta.conflict === true,
+        workspaceRevision: Number(meta.workspaceRevision) || 0,
+        workspaceExists: meta.workspaceExists !== false,
+        state
+      }));
+    }
+
+    function removeLocalPmDraft(sessionId, topicSlug) {
+      localStorage.removeItem(pmStateStorageKey(sessionId, topicSlug));
+      const legacyKey = `pm_state_${sessionId}`;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(legacyKey) || "null");
+        const state = parsed?.__pm_local_draft === 1 ? parsed.state : parsed;
+        if (hasMatchingPmStateIdentity(state, sessionId, topicSlug)) localStorage.removeItem(legacyKey);
+      } catch (error) {
+        console.warn("清理舊版本機 PM 草稿失敗:", error);
+      }
+    }
+
+    function setPmWorkspaceBase(topicSlug, sessionId, revision, exists = true) {
+      pmWorkspaceBases.set(`${topicSlug}/${sessionId}`, { revision: Number(revision) || 0, exists: !!exists });
+    }
+
+    function showPmConflictPanel(draft, workspaceRevision, note = "本機草稿已保留在此瀏覽器；一般保存不會覆寫工作區。") {
+      if (!draft) return;
+      currentPmConflict = draft;
+      const panel = document.getElementById("pmConflictPanel");
+      const summary = document.getElementById("pmConflictSummary");
+      const resolutionNote = document.getElementById("pmConflictResolutionNote");
+      if (!panel || !summary || !resolutionNote) return;
+      summary.textContent = `${draft.state.topic_slug} / ${draft.state.session_id}：草稿以工作區 r${draft.meta.baseRevision} 為基礎（草稿 r${draft.state.revision}），目前工作區為 r${Number(workspaceRevision) || 0}${draft.meta.workspaceExists ? "" : "（尚無側檔）"}。`;
+      resolutionNote.textContent = note;
+      panel.hidden = false;
+    }
+
+    function hidePmConflictPanel() {
+      currentPmConflict = null;
+      const panel = document.getElementById("pmConflictPanel");
+      if (panel) panel.hidden = true;
+    }
+
+    function previewPmDraftInSession(sessionData, pmState) {
+      if (!sessionData || !pmState) return;
+      ["pending_items", "confirmed_items", "speakers", "formal_risks", "escalations", "pm_audit_history"].forEach(key => {
+        sessionData[key] = JSON.parse(JSON.stringify(Array.isArray(pmState[key]) ? pmState[key] : []));
+      });
+      if (pmState.status) sessionData.status = pmState.status;
+      if (pmState.archived_at !== undefined) sessionData.archived_at = pmState.archived_at;
+      sessionData.pm_state_revision = Number(pmState.revision) || 0;
+      if (pmState.locked_speakers && Array.isArray(sessionData.speakers)) {
+        for (const speaker of sessionData.speakers) {
+          const lockedName = pmState.locked_speakers[speaker.id];
+          if (lockedName) {
+            speaker.name = lockedName;
+            speaker.locked = true;
+          }
+        }
+      }
+      if (typeof reconcileConditionalConfirmationGates === "function") reconcileConditionalConfirmationGates(sessionData);
+    }
+
+    async function useWorkspacePmVersion() {
+      const conflict = currentPmConflict;
+      if (!conflict || !confirm("確定捨棄此瀏覽器保留的 PM 草稿，並重新載入工作區版本？")) return;
+      try {
+        const locks = window.navigator?.locks;
+        if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；草稿未捨棄。");
+        const discarded = await locks.request(`meeting-session:${conflict.state.topic_slug}/${conflict.state.session_id}`, { mode: "exclusive" }, async () => {
+          const latestDraft = readLocalPmDraft(conflict.state.session_id, conflict.state.topic_slug);
+          if (latestDraft && JSON.stringify(latestDraft.state) !== JSON.stringify(conflict.state)) return { changed: true, draft: latestDraft };
+          removeLocalPmDraft(conflict.state.session_id, conflict.state.topic_slug);
+          return { changed: false };
+        });
+        if (discarded.changed) {
+          showPmConflictPanel(discarded.draft, discarded.draft.meta.workspaceRevision, "另一個分頁更新了本機草稿。草稿仍保留；請先檢視最新版本。");
+          showToast("⚠️ 草稿在操作期間更新，尚未捨棄。", "warning");
+          return;
+        }
+      } catch (error) {
+        showToast(`⚠️ 草稿未捨棄：${error.message || error}`, "warning");
+        return;
+      }
+      hidePmConflictPanel();
+      if (conflict.state.session_id === currentSessionId && conflict.state.topic_slug === currentTopicSlug) loadCurrentSession(false);
+    }
+
+    function downloadPmConflictDraft() {
+      if (!currentPmConflict) return;
+      const blob = new Blob([JSON.stringify(currentPmConflict.state, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `pm-draft-${currentPmConflict.state.topic_slug}-${currentPmConflict.state.session_id}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast("已下載本機 PM 草稿；瀏覽器中的草稿仍會保留。");
+    }
+
+    function continueWithPmConflictDraft() {
+      const conflict = currentPmConflict;
+      if (!conflict || !hasMatchingSessionModelIdentity() || !confirm("將本機草稿載入目前看板供你檢視與修改。草稿仍未解決；一般保存只會更新本機草稿，不會覆寫工作區。")) return;
+      previewPmDraftInSession(currentSessionData, conflict.state);
+      renderAllViews();
+      showPmConflictPanel(conflict, conflict.meta.workspaceRevision, "目前看板正顯示本機草稿的 PM 資料供檢視與修改；工作區版本仍保留，不會自動合併或覆寫。一般保存只更新草稿。 ");
+    }
+
+    async function overwriteWorkspaceWithPmDraft() {
+      const conflict = currentPmConflict;
+      if (!conflict || !rootDirHandle) return;
+      if (!confirm(`確定以本機草稿取代工作區 PM 側檔？\n草稿 r${conflict.state.revision}；你檢視的工作區版本 r${conflict.meta.workspaceRevision}。`)) return;
+      const { topic_slug: topicSlug, session_id: sessionId } = conflict.state;
+      const storageKey = pmStateStorageKey(sessionId, topicSlug);
+      const rootHandle = rootDirHandle;
+      try {
+        const locks = window.navigator?.locks;
+        if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；草稿仍保留在瀏覽器。");
+        const result = await locks.request(`meeting-session:${topicSlug}/${sessionId}`, { mode: "exclusive" }, async () => {
+          const sessionHandle = await getSessionDirectoryHandle(rootHandle, topicSlug, sessionId, true);
+          let diskState = null;
+          try {
+            const fileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: false });
+            diskState = JSON.parse(await (await fileHandle.getFile()).text());
+            if (!hasMatchingPmStateIdentity(diskState, sessionId, topicSlug)) throw new Error("工作區 PM 側檔身分無法確認；原檔未覆寫。");
+          } catch (error) {
+            if (error.name !== "NotFoundError") throw error;
+          }
+          const workspaceRevision = Number(diskState?.revision) || 0;
+          const workspaceExists = !!diskState;
+          if (workspaceRevision !== conflict.meta.workspaceRevision || workspaceExists !== conflict.meta.workspaceExists) {
+            const latestMeta = { ...conflict.meta, workspaceRevision, workspaceExists, conflict: true };
+            const latestDraft = readLocalPmDraft(sessionId, topicSlug) || conflict;
+            latestDraft.meta = latestMeta;
+            saveLocalPmDraft(storageKey, latestDraft.state, latestMeta);
+            return { changed: true, draft: latestDraft };
+          }
+          const latestDraft = readLocalPmDraft(sessionId, topicSlug) || conflict;
+          if (JSON.stringify(latestDraft.state) !== JSON.stringify(conflict.state)) {
+            return { draftChanged: true, draft: latestDraft };
+          }
+          const writeRevision = workspaceRevision + 1;
+          const stateToWrite = buildPmStateSnapshot(latestDraft.state, sessionId, topicSlug, writeRevision);
+          const fileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(JSON.stringify(stateToWrite, null, 2));
+          await writable.close();
+          removeLocalPmDraft(sessionId, topicSlug);
+          setPmWorkspaceBase(topicSlug, sessionId, writeRevision, true);
+          return { changed: false, state: stateToWrite };
+        });
+        if (result.changed) {
+          showPmConflictPanel(result.draft, result.draft.meta.workspaceRevision, "工作區在你確認期間再次變更。兩份資料都已保留；請重新檢視版本後再決定。");
+          showToast("⚠️ 工作區版本再次變更，未覆寫；本機草稿仍已保留。", "warning");
+          return;
+        }
+        if (result.draftChanged) {
+          showPmConflictPanel(result.draft, result.draft.meta.workspaceRevision, "另一個分頁更新了本機草稿。請先檢視最新草稿，再決定是否覆寫工作區。");
+          showToast("⚠️ 本機草稿在確認期間更新；未覆寫工作區。", "warning");
+          return;
+        }
+        if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData) currentSessionData.pm_state_revision = result.state.revision;
+        hidePmConflictPanel();
+        showToast("本機草稿已依確認寫入工作區。");
+        if (currentTopicSlug === topicSlug && currentSessionId === sessionId) loadCurrentSession(false);
+      } catch (error) {
+        console.warn("明確解決 PM 衝突失敗:", error);
+        showToast(`⚠️ 尚未解決衝突，草稿仍保存在瀏覽器：${error.message || error}`, "warning");
       }
     }
 
@@ -4854,7 +5092,8 @@
         sessionData === currentSessionData && sessionId === currentSessionId &&
         topicSlug === currentTopicSlug && rootHandle === rootDirHandle &&
         hasMatchingSessionModelIdentity();
-      const localState = readLocalPmState(sessionId, topicSlug);
+      const localDraft = readLocalPmDraft(sessionId, topicSlug);
+      const localState = localDraft?.state || null;
       let diskState = null;
       let diskStateIdentityUnverified = false;
 
@@ -4880,6 +5119,26 @@
       }
 
       if (!stillCurrent()) return;
+      setPmWorkspaceBase(topicSlug, sessionId, diskState?.revision || 0, !!diskState);
+      const localDraftBaseChanged = !!localDraft && !localDraft.meta.conflict && !diskStateIdentityUnverified && (
+        localDraft.meta.baseRevision !== (Number(diskState?.revision) || 0) ||
+        localDraft.meta.baseExists !== !!diskState
+      );
+      if (localDraft && (localDraft.meta.conflict || localDraftBaseChanged)) {
+        localDraft.meta.conflict = true;
+        localDraft.meta.workspaceRevision = Number(diskState?.revision) || 0;
+        localDraft.meta.workspaceExists = !!diskState;
+        try { saveLocalPmDraft(pmStateStorageKey(sessionId, topicSlug), localDraft.state, localDraft.meta); }
+        catch (error) { console.warn("更新本機 PM 衝突標記失敗:", error); }
+        if (diskState) applyPmStateToSessionData(sessionData, diskState);
+        if (!stillCurrent()) return;
+        renderAllViews();
+        showPmConflictPanel(localDraft, diskState?.revision || 0);
+        const syncText = document.getElementById("syncText");
+        if (syncText) syncText.textContent = "PM 草稿與工作區版本衝突；草稿仍保存在此瀏覽器";
+        return;
+      }
+      hidePmConflictPanel();
       const selectedState = localState && (!diskState || Number(localState.revision) > Number(diskState.revision))
         ? localState
         : diskState;
@@ -7379,16 +7638,35 @@
       const topicSlug = currentTopicSlug;
       const revisionKey = `${topicSlug}/${sessionId}`;
       const storageKey = pmStateStorageKey(sessionId, topicSlug);
-      const revision = Math.max(
+      const rootHandle = rootDirHandle;
+      const existingDraft = readLocalPmDraft(sessionId, topicSlug);
+      const existingConflict = existingDraft?.meta.conflict ? existingDraft : null;
+      let workspaceBase = pmWorkspaceBases.get(revisionKey) || {
+        revision: existingDraft?.meta.baseRevision ?? (Number(sessionData.pm_state_revision) || 0),
+        exists: existingDraft?.meta.baseExists ?? ((Number(sessionData.pm_state_revision) || 0) > 0)
+      };
+      const nextLocalRevision = Math.max(
         Number(sessionData.pm_state_revision) || 0,
+        Number(existingDraft?.state.revision) || 0,
         pmStateWriteRevisions.get(revisionKey) || 0
       ) + 1;
-      pmStateWriteRevisions.set(revisionKey, revision);
-      const pmState = buildPmStateSnapshot(sessionData, sessionId, topicSlug, revision);
-      const rootHandle = rootDirHandle;
+      pmStateWriteRevisions.set(revisionKey, nextLocalRevision);
+      const pmState = buildPmStateSnapshot(sessionData, sessionId, topicSlug, nextLocalRevision);
       let workspacePmStateIdentityUnverified = false;
 
       const writeTask = pmStateWriteQueue.catch(() => {}).then(async () => {
+        workspaceBase = pmWorkspaceBases.get(revisionKey) || workspaceBase;
+        if (existingConflict) {
+          const conflictMeta = { ...existingConflict.meta, conflict: true };
+          saveLocalPmDraft(storageKey, pmState, conflictMeta);
+          if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
+            sessionData.pm_state_revision = pmState.revision;
+            showPmConflictPanel({ state: pmState, meta: conflictMeta }, conflictMeta.workspaceRevision);
+            document.getElementById("syncText").textContent = "PM 衝突草稿已保存在此瀏覽器；尚未覆寫工作區";
+          }
+          showToast("PM 修改已加入本機衝突草稿；工作區未覆寫。", "warning");
+          return false;
+        }
         if (rootHandle) {
           try {
             const locks = window.navigator?.locks;
@@ -7400,8 +7678,8 @@
                 workspacePmStateIdentityUnverified = true;
                 throw error;
               });
+              let existingState = null;
               if (existingStateFileHandle) {
-                let existingState;
                 try {
                   const existingFile = await existingStateFileHandle.getFile();
                   existingState = JSON.parse(await existingFile.text());
@@ -7414,14 +7692,36 @@
                   throw new Error("工作區 pm_state.json 的 topic_slug／session_id 與目前場次不符或缺少識別");
                 }
               }
+              const actualRevision = Number(existingState?.revision) || 0;
+              const actualExists = !!existingState;
+              if (actualRevision !== workspaceBase.revision || actualExists !== workspaceBase.exists) {
+                const conflictMeta = {
+                  baseRevision: workspaceBase.revision,
+                  baseExists: workspaceBase.exists,
+                  conflict: true,
+                  workspaceRevision: actualRevision,
+                  workspaceExists: actualExists
+                };
+                saveLocalPmDraft(storageKey, pmState, conflictMeta);
+                if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
+                  sessionData.pm_state_revision = pmState.revision;
+                  showPmConflictPanel({ state: pmState, meta: conflictMeta }, actualRevision);
+                  document.getElementById("syncText").textContent = "PM 草稿與工作區版本衝突；草稿仍保存在此瀏覽器";
+                }
+                showToast("⚠️ 工作區 PM 狀態已被其他分頁更新；本機草稿已保留，未覆寫。", "warning");
+                return false;
+              }
+              const revision = Math.max(actualRevision, pmState.revision - 1) + 1;
+              const stateToWrite = buildPmStateSnapshot(sessionData, sessionId, topicSlug, revision);
               const stateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
               const writable = await stateFileHandle.createWritable();
-              await writable.write(JSON.stringify(pmState, null, 2));
+              await writable.write(JSON.stringify(stateToWrite, null, 2));
               await writable.close();
               if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
-                currentSessionData.pm_state_revision = revision;
+                currentSessionData.pm_state_revision = stateToWrite.revision;
               }
-              localStorage.removeItem(storageKey);
+              setPmWorkspaceBase(topicSlug, sessionId, revision, true);
+              removeLocalPmDraft(sessionId, topicSlug);
               showToast("💾 PM 狀態已寫入工作區 pm_state.json。");
               return true;
             });
@@ -7431,9 +7731,15 @@
         }
 
         try {
-          localStorage.setItem(storageKey, JSON.stringify(pmState));
+          saveLocalPmDraft(storageKey, pmState, {
+            baseRevision: workspaceBase.revision,
+            baseExists: workspaceBase.exists,
+            conflict: false,
+            workspaceRevision: workspaceBase.revision,
+            workspaceExists: workspaceBase.exists
+          });
           if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
-            currentSessionData.pm_state_revision = revision;
+            currentSessionData.pm_state_revision = pmState.revision;
               document.getElementById("syncText").textContent = workspacePmStateIdentityUnverified
                 ? "工作區 pm_state.json 身分無法確認；修正僅保存在此瀏覽器，原檔未覆寫"
                 : "PM 修正僅保存在此瀏覽器，尚未同步至工作區";
