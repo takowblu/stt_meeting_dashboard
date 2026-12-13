@@ -660,9 +660,14 @@
       const session = await getSessionDirectory(options.rootHandle, topicSlug, sessionId);
       const pending = await getJournal(session);
       if (!pending) return false;
+      assertJournal(pending, topicSlug, sessionId);
+      const expectedJournalId = `${pending.snapshot.segment_id}:r${pending.snapshot.transcript_revision}`;
+      if (pending.journal_id !== options.journalId || pending.journal_id !== expectedJournalId) {
+        fail("pending commit 已改變；拒絕發布過期 projection。");
+      }
       const segments = await session.getDirectoryHandle("segments", { create: true });
       const journal = await recoverJournal(session, segments, topicSlug, sessionId);
-      if (!journal || journal.journal_id !== options.journalId) fail("pending commit 已改變；拒絕發布過期 projection。");
+      if (!journal || journal.journal_id !== options.journalId) fail("pending commit 在恢復期間已改變；拒絕發布過期 projection。");
       const result = {
         snapshot: journal.snapshot, workerState: journal.worker_state_next,
         segmentId: journal.snapshot.segment_id, transcriptRevision: journal.snapshot.transcript_revision,
