@@ -408,7 +408,14 @@ async function waitForDashboard() {
     while (!ready() && Date.now() < end) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    return { ready: document.readyState === "complete", modelReady: ready(), topic: topic?.value, session: session?.value, body: document.body.innerText.slice(0, 500) };
+    return {
+      ready: document.readyState === "complete", modelReady: ready(),
+      dashboardInert: dashboard?.inert ?? null, ariaBusy: dashboard?.getAttribute("aria-busy") ?? null,
+      sessionModelReady: typeof sessionModelReady === "undefined" ? null : sessionModelReady,
+      identityMatches: typeof hasMatchingSessionModelIdentity === "function" ? hasMatchingSessionModelIdentity() : null,
+      currentIdentity: typeof currentSessionModelIdentity === "undefined" ? null : currentSessionModelIdentity,
+      topic: topic?.value, session: session?.value, body: document.body.innerText.slice(0, 500)
+    };
   })()`, WAIT_MS + 5000);
   if (!ready?.ready || !ready.modelReady || ready.topic !== TOPIC_SLUG || ready.session !== SESSION_ID) {
     throw new Error(`Synthetic dashboard did not load the expected topic/session: ${JSON.stringify(ready)}; served routes: ${servedRoutes.slice(-20).join(", ") || "none"}.`);
