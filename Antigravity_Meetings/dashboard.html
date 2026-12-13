@@ -2336,13 +2336,12 @@
       setAgentRecoveryNotice(`Agent 發布尚待恢復或確認：${targets.join("、")}。請重新選取原資料夾並切換至列出的場次；目前仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。`);
     }
 
-    async function clearAgentRecoveryMarkersAndRefresh(keys) {
+    async function clearAgentRecoveryMarkersAndRefresh(keys, cleanupFailureMessage) {
       const cleared = await clearAgentRecoveryMarkersFromIDB(keys);
       await refreshAgentRecoveryNotice();
       if (!cleared) {
         const notice = document.getElementById("agentRecoveryNotice");
-        const message = "Agent 結果已發布，但恢復提示清理未完成；資料已保存，重新載入或再次連結工作區時會重試清理。";
-        setAgentRecoveryNotice([notice?.textContent, message].filter(Boolean).join(" "));
+        setAgentRecoveryNotice([notice?.textContent, cleanupFailureMessage].filter(Boolean).join(" "));
       }
       return cleared;
     }
@@ -8772,7 +8771,8 @@
         await refreshDashboardData(true);
         const completedMarkerKeys = [...priorRecoveryMarkers.map(entry => entry.key), pendingMarkerKey].filter(Boolean);
         const recoveryMarkersCleared = completedMarkerKeys.length
-          ? await clearAgentRecoveryMarkersAndRefresh(completedMarkerKeys)
+          ? await clearAgentRecoveryMarkersAndRefresh(completedMarkerKeys,
+            "Agent 結果已發布，但恢復提示清理未完成；資料已保存，重新載入或再次連結工作區時會重試清理。")
           : true;
         const selectedRevisionId = `${selectedResult.segment_id}:r${selectedResult.transcript_revision}`;
         const successMessage = (imported.recovered && imported.journalId !== selectedRevisionId
@@ -8830,14 +8830,16 @@
         });
         if (!imported) {
           if (targetMarkerKeys.length) {
-            await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys);
+            await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys,
+              "目前沒有待恢復的 Agent 發布，但恢復提示清理未完成；資料會保留，之後仍可重試清理。");
           }
           return false;
         }
         await publishBrowserAgentResultProjection(imported, captured);
         await refreshDashboardData(false);
         if (targetMarkerKeys.length) {
-          await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys);
+          await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys,
+            "Agent 發布已恢復並保存，但恢復提示清理未完成；重新載入或再次連結工作區時會重試清理。");
         }
         showToast(`✅ 已恢復前次中斷的 Agent 發布：${imported.segmentId} r${imported.transcriptRevision}。`);
         return true;

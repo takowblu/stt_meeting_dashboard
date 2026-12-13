@@ -68,13 +68,15 @@ assert.match(html, /if \(!Array\.isArray\(markers\)\)[\s\S]{0,180}無法讀取 A
   "recovery marker read failures remain visible to the user");
 assert.match(html, /async function areSameDirectoryHandles\([\s\S]{0,260}isSameEntry/,
   "recovery state is cleared only after the original folder is selected");
-const clearMarkersStart = html.indexOf("    async function clearAgentRecoveryMarkersAndRefresh(keys)");
+const clearMarkersStart = html.indexOf("    async function clearAgentRecoveryMarkersAndRefresh(keys, cleanupFailureMessage)");
 const clearMarkersEnd = html.indexOf("\n    async function areSameDirectoryHandles", clearMarkersStart);
 assert.ok(clearMarkersStart >= 0 && clearMarkersEnd > clearMarkersStart, "recovery marker cleanup helper resolves");
 const clearMarkersHelper = html.slice(clearMarkersStart, clearMarkersEnd);
 assert.match(clearMarkersHelper, /const cleared = await clearAgentRecoveryMarkersFromIDB\(keys\)/,
   "the helper observes IndexedDB cleanup success instead of discarding it");
-assert.match(clearMarkersHelper, /if \(!cleared\)[\s\S]{0,300}恢復提示清理未完成/,
+assert.match(clearMarkersHelper, /async function clearAgentRecoveryMarkersAndRefresh\(keys, cleanupFailureMessage\)/,
+  "callers provide recovery cleanup wording appropriate to the completed operation");
+assert.match(clearMarkersHelper, /if \(!cleared\)[\s\S]{0,220}cleanupFailureMessage/,
   "failed marker cleanup leaves an accurate, persistent recovery notice");
 assert.match(clearMarkersHelper, /return cleared/,
   "callers can distinguish completed publication from marker cleanup failure");
@@ -86,8 +88,33 @@ assert.match(recoveryHandler, /setAgentRecoveryNotice\(`本機工作區已重新
   "failed recovery leaves a persistent user-facing status");
 assert.match(recoveryHandler, /getAgentRecoveryMarkers\(captured\.rootHandle, captured\.topicSlug, captured\.sessionId\)/,
   "recovery checks are scoped to the exact original workspace and session");
-assert.match(recoveryHandler, /clearAgentRecoveryMarkersAndRefresh\(targetMarkerKeys\)/,
+assert.match(recoveryHandler, /clearAgentRecoveryMarkersAndRefresh\(targetMarkerKeys,[\s\S]{0,300}目前沒有待恢復的 Agent 發布/,
   "only markers observed for the checked workspace and session are cleared and refreshed");
+
+const clearRecoveryMarkers = new Function(
+  "clearAgentRecoveryMarkersFromIDB", "refreshAgentRecoveryNotice", "document", "setAgentRecoveryNotice",
+  `return (${clearMarkersHelper});`
+);
+(async () => {
+  let noticeText = "";
+  const notice = { get textContent() { return noticeText; } };
+  const documentStub = { getElementById: id => id === "agentRecoveryNotice" ? notice : null };
+  const setNotice = message => { noticeText = message; };
+  const refreshNotice = async () => { noticeText = "另一個工作區仍有待恢復項目。"; };
+  const successfulCleanup = clearRecoveryMarkers(
+    async () => true, refreshNotice, documentStub, setNotice
+  );
+  assert.equal(await successfulCleanup(["agentRecovery:test"]), true);
+  assert.equal(noticeText, "另一個工作區仍有待恢復項目。", "successful cleanup retains unrelated notices");
+
+  const failedCleanup = clearRecoveryMarkers(
+    async () => false, refreshNotice, documentStub, setNotice
+  );
+  assert.equal(await failedCleanup(["agentRecovery:test"], "此場次發布完成，恢復提示待清理。"), false);
+  assert.match(noticeText, /另一個工作區仍有待恢復項目。\s*此場次發布完成，恢復提示待清理。/,
+    "failed cleanup preserves other notices and appends the caller's accurate status");
+  console.log("Dashboard Agent recovery marker cleanup: success keeps unrelated notices; failure preserves them and shows caller-specific status.");
+})().catch(error => { console.error(error); process.exitCode = 1; });
 
 const uploadStart = html.indexOf("    async function handleAudioFileUpload(files) {");
 const uploadEnd = html.indexOf("\n    function promptManualTranscript()", uploadStart);
