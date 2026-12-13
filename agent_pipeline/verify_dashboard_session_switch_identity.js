@@ -21,6 +21,8 @@ const pmIdentityStart = html.indexOf("    function hasMatchingPmStateIdentity(")
 const pmIdentityEnd = html.indexOf("\n    function applyPmStateToSessionData", pmIdentityStart);
 const applyPmStart = html.indexOf("    function applyPmStateToSessionData(");
 const applyPmEnd = html.indexOf("\n    async function loadPmStateFromWorkspace", applyPmStart);
+const pmStorageStart = html.indexOf("    function pmStateStorageKey(");
+const pmStorageEnd = html.indexOf("\n    function applyPmStateToSessionData", pmStorageStart);
 assert.ok(sessionStart >= 0 && sessionEnd > sessionStart, "session model loader functions exist");
 assert.ok(writerStart >= 0 && writerEnd > writerStart, "PM writer exists");
 assert.ok(exportStart >= 0 && exportEnd > exportStart, "export handler exists");
@@ -676,6 +678,7 @@ async function verifyLateSidecarCannotApplyToReloadedSameIdentity() {
     }
   `;
   const sidecarIdentityHelper = html.slice(pmIdentityStart, pmIdentityEnd);
+  const pmStorageHelpers = html.slice(pmStorageStart, pmStorageEnd);
   const api = new Function(
     "rootDirHandle", "localStorage", "document", "getSessionDirectoryHandle", "readLocalPmState", "renderAllViews", "showToast", "console", "encodeURIComponent",
     `let currentTopicSlug = "alpha";
@@ -683,7 +686,9 @@ async function verifyLateSidecarCannotApplyToReloadedSameIdentity() {
       let currentSessionData = { topic_slug: "alpha", session_id: "session-a", pending_items: [], confirmed_items: [], speakers: [] };
       let currentSessionModelIdentity = { topicSlug: "alpha", sessionId: "session-a" };
       let sessionLoadGeneration = 1;
+      const pmWorkspaceBases = new Map();
       ${sidecarIdentityHelper}
+      ${pmStorageHelpers}
       ${pmHelpers}
       ${html.slice(pmLoadStart, pmLoadEnd)}
       return {

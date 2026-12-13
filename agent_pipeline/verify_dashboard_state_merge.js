@@ -57,12 +57,13 @@ const makeLoader = new Function(
   "currentSessionId",
   "currentTopicSlug",
   "rootDirHandle",
-  "readLocalPmState",
+  "readLocalPmDraft",
+  "setPmWorkspaceBase",
   "applyPmStateToSessionData",
   "renderAllViews",
   "document",
   "showToast",
-  `function hasMatchingSessionModelIdentity() { return !!currentSessionData && !!currentSessionModelIdentity && currentSessionModelIdentity.topicSlug === currentTopicSlug && currentSessionModelIdentity.sessionId === currentSessionId && currentSessionData.topic_slug === currentTopicSlug && currentSessionData.session_id === currentSessionId; }\n${dashboardHtml.slice(loaderStart, loaderEnd)}\nreturn loadPmStateFromWorkspace;`
+  `const pmWorkspaceBases = new Map();\nfunction setPmWorkspaceBase(topicSlug, sessionId, revision, exists = true) { pmWorkspaceBases.set(topicSlug + "/" + sessionId, { revision: Number(revision) || 0, exists: !!exists }); }\nfunction hasMatchingSessionModelIdentity() { return !!currentSessionData && !!currentSessionModelIdentity && currentSessionModelIdentity.topicSlug === currentTopicSlug && currentSessionModelIdentity.sessionId === currentSessionId && currentSessionData.topic_slug === currentTopicSlug && currentSessionData.session_id === currentSessionId; }\nfunction hidePmConflictPanel() {}\n${dashboardHtml.slice(loaderStart, loaderEnd)}\nreturn loadPmStateFromWorkspace;`
 );
 
 function createBaseSession() {
@@ -81,7 +82,17 @@ function createLocalPmState() {
 
 async function verifyLocalPmStateHydration() {
   let rendered = 0;
-  const localStorageData = new Map([["pm_state_synthetic-session", JSON.stringify(createLocalPmState())]]);
+  const localState = createLocalPmState();
+  const localDraft = {
+    __pm_local_draft: 1,
+    baseRevision: 0,
+    baseExists: false,
+    conflict: false,
+    workspaceRevision: 0,
+    workspaceExists: false,
+    state: localState
+  };
+  const localStorageData = new Map([["pm_state_v2_synthetic-topic::synthetic-session", JSON.stringify(localDraft)]]);
   const localStorageStub = {
     getItem: key => localStorageData.get(key) || null,
     setItem: (key, value) => localStorageData.set(key, value)
@@ -92,13 +103,12 @@ async function verifyLocalPmStateHydration() {
     "localStorage",
     "console",
     "encodeURIComponent",
-    `${dashboardHtml.slice(storageStart, storageEnd)}\nreturn readLocalPmState;`
+    `const pmWorkspaceBases = new Map();\nfunction hasMatchingPmStateIdentity(state, sessionId, topicSlug) { return !!state && state.session_id === sessionId && state.topic_slug === topicSlug; }\n${dashboardHtml.slice(storageStart, storageEnd)}\nreturn { readLocalPmDraft, readLocalPmState, setPmWorkspaceBase };`
   );
-  const readLocalPmState = getLocalReader("synthetic-session", "synthetic-topic", localStorageStub, console, encodeURIComponent);
+  const { readLocalPmDraft, readLocalPmState, setPmWorkspaceBase } = getLocalReader("synthetic-session", "synthetic-topic", localStorageStub, console, encodeURIComponent);
   assert.equal(readLocalPmState().confirmed_items[0].id, "CONF-LOCAL");
   const duplicateSessionReader = getLocalReader("synthetic-session", "other-synthetic-topic", localStorageStub, console, encodeURIComponent);
-  assert.equal(duplicateSessionReader(), null, "legacy fallback must reject a state from another topic with the same session ID");
-  localStorageData.set("pm_state_v2_synthetic-topic::synthetic-session", JSON.stringify(createLocalPmState()));
+  assert.equal(duplicateSessionReader.readLocalPmState(), null, "legacy fallback must reject a state from another topic with the same session ID");
   localStorageData.set("pm_state_v2_other-synthetic-topic::synthetic-session", JSON.stringify({
     session_id: "synthetic-session",
     topic_slug: "other-synthetic-topic",
@@ -108,7 +118,7 @@ async function verifyLocalPmStateHydration() {
   }));
   assert.notEqual(localStorageStub.getItem("pm_state_v2_synthetic-topic::synthetic-session"), localStorageStub.getItem("pm_state_v2_other-synthetic-topic::synthetic-session"));
   assert.equal(readLocalPmState().confirmed_items[0].id, "CONF-LOCAL");
-  assert.equal(duplicateSessionReader().confirmed_items[0].id, "CONF-OTHER");
+  assert.equal(duplicateSessionReader.readLocalPmState().confirmed_items[0].id, "CONF-OTHER");
   const syncText = { textContent: "" };
   const documentStub = { getElementById: id => id === "syncText" ? syncText : null };
   const getHandle = async () => ({ getFileHandle: async () => {
@@ -124,7 +134,8 @@ async function verifyLocalPmStateHydration() {
     "synthetic-session",
     "synthetic-topic",
     rootHandle,
-    readLocalPmState,
+    readLocalPmDraft,
+    setPmWorkspaceBase,
     applyPmState,
     () => { rendered += 1; },
     documentStub,

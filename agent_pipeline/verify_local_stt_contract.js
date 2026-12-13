@@ -77,13 +77,13 @@ assert.match(worker, /error\?\.retryable === false \? \{ retryable: false \} : \
 assert.match(dashboard, /analysisStartMs: request\.analysisStartMs, analysisEndMs: request\.analysisEndMs, sampleRate: request\.sampleRate/);
 assert.match(dashboard, /audioDurationMs: Math\.max\(1, Math\.round\(request\.analysisEndMs - request\.analysisStartMs\)\)/, "Streaming duration metadata must come from the scheduler's source timeline");
 assert.match(dashboard, /if \(pending\) \{[\s\S]{0,180}localSttPending\.delete\(message\.segmentId\)/, "A per-request Worker error must not mark the shared Worker unavailable");
-assert.match(worker, /output = await recognizer\(audio, recognitionOptions\)/, "Recognition must run against in-memory audio in the local worker");
+assert.match(worker, /output = await recognizer\(audio, options\)/, "Recognition must run against in-memory audio in the local worker");
 assert.match(transcriptRecovery, /transcript_text: transcript\.segments\.map/, "Agent handoff must serialize transcript text rather than audio");
 assert.doesNotMatch(transcriptRecovery, /arrayBuffer|Blob|audio_bytes|base64/i, "Agent handoff builder must not serialize audio bytes");
 
 assert.match(worker, /import\("\.\/transformers-3\.8\.1\.js"\)/);
 assert.match(worker, /b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a/);
-assert.match(worker, /0b36e70f4eeb88a5c0c14124cdf530511bb222e3/);
+assert.match(worker, /733a93b6473d019a773298e08cefa686894b1854/);
 assert.match(worker, /733a93b6473d019a773298e08cefa686894b1854/);
 assert.match(worker, /AutoModelForAudioFrameClassification/);
 assert.match(worker, /async function fallbackToWasm\(error\)/);
@@ -92,8 +92,8 @@ assert.match(worker, /await fallbackToWasm\(error\)/);
 assert.match(worker, /post_process_speaker_diarization/);
 assert.match(worker, /confidence < 0\.55/);
 assert.match(worker, /const ASR_LANGUAGE = ACTIVE_ASR_ADAPTER\.language/);
-assert.match(worker, /language: ASR_LANGUAGE/);
-assert.match(worker, /recognitionLanguage: ASR_LANGUAGE/);
+assert.match(worker, /language: ACTIVE_ASR_LANGUAGE/);
+assert.match(worker, /recognitionLanguage: ACTIVE_ASR_LANGUAGE/);
 assert.match(worker, /import\("\.\/whisper_prompt_support\.js"\)/);
 assert.match(worker, /WhisperPromptSupport\.prepare\(/);
 assert.match(worker, /new Float32Array\(message\.audio\)/);

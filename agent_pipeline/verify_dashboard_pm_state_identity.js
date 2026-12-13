@@ -127,7 +127,7 @@ function createHarness({ topicSlug = "green", sessionId = "today", diskRaw = nul
     "currentTopicSlug", "currentSessionId", "currentSessionData", "currentSessionModelIdentity", "sessionModelReady", "sessionLoadGeneration", "rootDirHandle",
     "pmStateWriteQueue", "pmStateWriteRevisions", "localStorage", "getSessionDirectoryHandle", "getCurrentSessionDirectoryHandle",
     "renderAllViews", "document", "showToast", "console", "encodeURIComponent", "window",
-    `${source}\nreturn { loadPmStateFromWorkspace, writeBackPmState, getSessionData: () => currentSessionData, setCurrentSession: (topic, session, data) => { currentTopicSlug = topic; currentSessionId = session; currentSessionData = data; currentSessionModelIdentity = { topicSlug: topic, sessionId: session }; sessionModelReady = true; }, getSyncText: () => document.getElementById('syncText').textContent };`
+    `const pmWorkspaceBases = new Map();\n${source}\nreturn { loadPmStateFromWorkspace, writeBackPmState, getSessionData: () => currentSessionData, setCurrentSession: (topic, session, data) => { currentTopicSlug = topic; currentSessionId = session; currentSessionData = data; currentSessionModelIdentity = { topicSlug: topic, sessionId: session }; sessionModelReady = true; }, getSyncText: () => document.getElementById('syncText').textContent };`
   )(currentTopicSlug, currentSessionId, currentSessionData, currentSessionModelIdentity, sessionModelReady, sessionLoadGeneration, rootDirHandle,
     pmStateWriteQueue, pmStateWriteRevisions, localStorage, getSessionDirectoryHandle, getCurrentSessionDirectoryHandle,
     () => { renderCount += 1; }, document, showToast, console, encodeURIComponent,
@@ -178,7 +178,8 @@ async function verifyMismatchedWritesPreserveDiskAndFallbackLocally() {
     assert.equal(await harness.api.writeBackPmState(), false);
     assert.equal(target.files.get("pm_state.json").raw, before);
     assert.equal(target.writerCount, 0);
-    const local = JSON.parse(harness.localStorageData.get("pm_state_v2_green::today"));
+    const localDraft = JSON.parse(harness.localStorageData.get("pm_state_v2_green::today"));
+    const local = localDraft?.__pm_local_draft === 1 ? localDraft.state : localDraft;
     assert.equal(local.topic_slug, "green");
     assert.equal(local.session_id, "today");
     assert.match(harness.api.getSyncText(), /原檔未覆寫/);
@@ -227,6 +228,7 @@ async function verifyMatchedWritesAndSessionSwitchStayScoped() {
   assert.equal(written.session_id, "today");
 
   const switchHarness = createHarness({ diskRaw: sidecar({ topic: "green", session: "today", status: "active", confirmedId: "CONF-CURRENT" }) });
+  await switchHarness.api.loadPmStateFromWorkspace();
   const pendingWrite = switchHarness.api.writeBackPmState();
   switchHarness.api.setCurrentSession("blue", "today", makeSessionData());
   assert.equal(await pendingWrite, true);
