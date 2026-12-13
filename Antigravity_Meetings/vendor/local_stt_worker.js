@@ -31,6 +31,7 @@ const ACTIVE_ASR_LANGUAGE = DIAGNOSTIC_LANGUAGE || ASR_LANGUAGE;
 const ASR_SAMPLE_RATE = 16000;
 // The retained test_workspace harness can request WASM/q8 for same-input comparison; Dashboard never sets this.
 const DIAGNOSTIC_DEVICE = new URL(self.location.href).searchParams.get("diagnostic-device");
+const DIAGNOSTIC_TOKEN_TRACE = new URL(self.location.href).searchParams.get("diagnostic-token-trace") === "1";
 let recognizer = null;
 let diarizationProcessor = null;
 let diarizationModel = null;
@@ -138,6 +139,56 @@ function prepareGlossary(message) {
   }
 }
 
+async function recognizeWithTokenTrace(audio, options) {
+  if (!DIAGNOSTIC_TOKEN_TRACE) return { output: await recognizer(audio, options), tokenTrace: undefined };
+  const tokenizer = recognizer?.tokenizer;
+  const original = tokenizer?._decode_asr;
+  if (typeof original !== "function") {
+    return {
+      output: await recognizer(audio, options),
+      tokenTrace: { status: "unavailable", reason: "tokenizer._decode_asr hook is unavailable" }
+    };
+  }
+
+  const ownDescriptor = Object.getOwnPropertyDescriptor(tokenizer, "_decode_asr");
+  const trace = { status: "captured", calls: [] };
+  const tracedDecode = function (...args) {
+    const inputChunks = Array.isArray(args[0]) ? args[0] : [];
+    const tokenChunks = inputChunks.map(chunk => ({
+      tokens: chunk?.tokens && typeof chunk.tokens[Symbol.iterator] === "function"
+        ? Array.from(chunk.tokens, token => typeof token === "bigint" ? token.toString() : token)
+        : [],
+      stride: chunk?.stride && typeof chunk.stride[Symbol.iterator] === "function"
+        ? Array.from(chunk.stride, value => typeof value === "bigint" ? value.toString() : value)
+        : null
+    }));
+    const result = Reflect.apply(original, this, args);
+    trace.calls.push({
+      tokenChunks,
+      decodedText: Array.isArray(result) && typeof result[0] === "string" ? result[0] : null
+    });
+    return result;
+  };
+
+  try {
+    tokenizer._decode_asr = tracedDecode;
+    if (tokenizer._decode_asr !== tracedDecode) throw new Error("tokenizer._decode_asr hook could not be installed");
+  } catch (error) {
+    return {
+      output: await recognizer(audio, options),
+      tokenTrace: { status: "unavailable", reason: error?.message || String(error) }
+    };
+  }
+
+  try {
+    const output = await recognizer(audio, options);
+    return { output, tokenTrace: trace };
+  } finally {
+    if (ownDescriptor) Object.defineProperty(tokenizer, "_decode_asr", ownDescriptor);
+    else delete tokenizer._decode_asr;
+  }
+}
+
 async function fallbackToWasm(error) {
   const { pipeline } = self.__TRANSFORMERS_RUNTIME || {};
   if (!pipeline) throw new Error("本機推論 runtime 未載入，無法切換 WASM/CPU。");
@@ -213,13 +264,14 @@ self.onmessage = async event => {
       task: "transcribe"
     };
     let output;
+    let tokenTrace;
     try {
-      output = await recognizer(audio, recognitionOptions);
+      ({ output, tokenTrace } = await recognizeWithTokenTrace(audio, recognitionOptions));
     } catch (error) {
       if (activeConfig?.device !== "webgpu") throw error;
       await fallbackToWasm(error);
       glossary = prepareGlossary(message);
-      output = await recognizer(audio, recognitionOptions);
+      ({ output, tokenTrace } = await recognizeWithTokenTrace(audio, recognitionOptions));
     }
     const diarizationResult = await diarizationPromise;
     const diarization = diarizationResult.segments;
@@ -239,7 +291,8 @@ self.onmessage = async event => {
     post("complete", {
       segmentId, ...(isStreamWindow ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), segments,
       rawText: typeof output.text === "string" ? output.text : "",
-      durationMs: Math.round(performance.now() - started), recognitionLanguage: ASR_LANGUAGE,
+      ...(DIAGNOSTIC_TOKEN_TRACE ? { diagnosticTokenTrace: tokenTrace || { status: "captured", calls: [] } } : {}),
+      durationMs: Math.round(performance.now() - started), recognitionLanguage: ACTIVE_ASR_LANGUAGE,
       glossaryPromptStatus: glossary.enabled ? "applied" : (glossary.reason ? "unavailable" : "no_active_terms"),
       glossaryTerms: glossary.terms || [], glossaryTermIds: glossary.termIds || [], glossaryPromptTokenCount: glossary.promptTokenCount || 0,
       glossaryPromptError: glossary.reason || null, ...activeConfig, diarizationModel: DIARIZATION_MODEL,

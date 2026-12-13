@@ -225,6 +225,7 @@
           const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
           workerUrl.searchParams.set("adapter", `${model}@${revision}`);
           workerUrl.searchParams.set("diagnostic-language", selectedFixture.language);
+          workerUrl.searchParams.set("diagnostic-token-trace", "1");
           if (device === "wasm") workerUrl.searchParams.set("diagnostic-device", "wasm");
           const worker = new Worker(workerUrl, { type: "module" });
           let ready = false;
@@ -276,7 +277,10 @@
                 resampledDurationMs: input.samples.length * 1000 / input.sampleRate,
                 resampledFloat32Sha256: input.sampleSha256, fixtureId, language: selectedFixture.language, model, revision,
                 device: message.device, dtype: message.dtype, durationMs: message.durationMs,
-                rawText: message.rawText, quality: scoreQuality(message.rawText), segments: message.segments
+                rawText: message.rawText,
+                rawTextCodePoints: Array.from(message.rawText || "", character => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`),
+                diagnosticTokenTrace: message.diagnosticTokenTrace || { status: "missing" },
+                quality: scoreQuality(message.rawText), segments: message.segments
               };
               output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
               setButtonsDisabled(false);
@@ -321,6 +325,7 @@
         let opfsNamespace;
         const pending = new Map();
         const windows = [];
+        const windowTimings = [];
         const backlogSamples = [];
         let activeConfig = null;
         let feedStart = null;
@@ -431,6 +436,7 @@
               lastProgressAt = performance.now();
               progress.textContent = `Run ${runId}: q4 串流窗 ${snapshot.window_seq}；最終化至 ${snapshot.finalized_through_ms} ms；推論游標 ${Math.round(streamRun?.committedSourceCursorMs || 0)} ms。`;
             },
+            onWindowTiming: timing => windowTimings.push(timing),
             transcribeWindow: request => new Promise((resolve, reject) => {
               const started = performance.now();
               pending.set(request.windowSeq, { resolve, reject, startedAt: started, request });
@@ -503,6 +509,7 @@
             scheduler: { hopMs, leftContextMs, lookaheadMs, windowCount: windows.length,
               windows, averageWindowWallMs: windows.length ? windows.reduce((sum, item) => sum + item.wallMs, 0) / windows.length : null,
               maxWindowWallMs: windows.length ? Math.max(...windows.map(item => item.wallMs)) : null,
+              windowTimings,
               maxQueuedMs: maxQueuedFrames * 1000 / sampleRate, feedEndBacklog },
             timing: { feedWallMs: feedFinishedAt - feedStart, inferenceCaughtUpBeforeEofFlushMs: preFinishCaughtUpAt - feedFinishedAt,
               eofFlushAndFinalizeMs: catchupFinishedAt - preFinishCaughtUpAt,

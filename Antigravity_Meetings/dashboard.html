@@ -43,7 +43,7 @@
       --badge-confirmed-text: #3B5E46;
 
       /* 字型與圓角規格 */
-      --font-sans: 'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-sans: 'Noto Sans TC', 'Inter', 'PingFang TC', 'Heiti TC', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans CJK TC', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       --font-mono: 'JetBrains Mono', monospace;
       --radius-card: 14px;
       --radius-control: 8px;
@@ -4512,7 +4512,8 @@
         localSttStreamingPending.delete(streamKey);
         streamPending.resolve({
           segments: window.LocalSttTraditional.toTraditionalSegments(message.segments || []),
-          rawText: typeof message.rawText === "string" ? message.rawText : ""
+          rawText: typeof message.rawText === "string" ? message.rawText : "",
+          durationMs: Number.isFinite(Number(message.durationMs)) ? Number(message.durationMs) : null
         });
       } else if (message.type === "complete") {
         const pending = localSttPending.get(message.segmentId);

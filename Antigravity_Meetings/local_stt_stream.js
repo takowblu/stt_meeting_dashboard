@@ -707,7 +707,20 @@
     if (!Number.isFinite(maxWindowRetries)) throw new TypeError("maxWindowRetries must be between zero and three.");
 
     async function commitWindow(window) {
+      const reportTiming = typeof options.onWindowTiming === "function";
+      const startedAt = reportTiming ? performance.now() : 0;
+      const timing = reportTiming ? {
+        windowSeq: window.window_seq,
+        coreStartMs: window.core_start_ms,
+        coreEndMs: window.core_end_ms,
+        analysisDurationMs: window.analysis_end_ms - window.analysis_start_ms
+      } : null;
+      let phaseStartedAt = startedAt;
       const audio = resampleMonoLinear(window.samples, lastInputRate, 16000);
+      if (timing) {
+        timing.resampleMs = performance.now() - phaseStartedAt;
+        phaseStartedAt = performance.now();
+      }
       const request = {
         recordingId,
         windowSeq: window.window_seq,
@@ -739,9 +752,24 @@
           }
         }
       }
+      if (timing) {
+        timing.workerRoundTripMs = performance.now() - phaseStartedAt;
+        timing.workerDurationMs = Number.isFinite(Number(result?.durationMs)) ? Number(result.durationMs) : null;
+        timing.transcribeAttempts = attempts;
+        timing.transcriptionFailed = Boolean(failure);
+        phaseStartedAt = performance.now();
+      }
       const rows = failure ? [] : (Array.isArray(result) ? result : result?.segments);
       const snapshot = stitcher.acceptWindow(window, rows || [], failure ? { attempts, error: failure?.message || failure } : null, result?.rawText);
+      if (timing) {
+        timing.stitchMs = performance.now() - phaseStartedAt;
+        phaseStartedAt = performance.now();
+      }
       await options.store.saveTranscript(recordingId, snapshot);
+      if (timing) {
+        timing.transcriptSaveMs = performance.now() - phaseStartedAt;
+        phaseStartedAt = performance.now();
+      }
       await options.store.saveCheckpoint(recordingId, {
         recording_id: recordingId,
         window_seq: snapshot.window_seq,
@@ -753,8 +781,21 @@
         failed_windows: snapshot.failed_windows,
         updated_at: new Date().toISOString()
       });
+      if (timing) {
+        timing.checkpointSaveMs = performance.now() - phaseStartedAt;
+        phaseStartedAt = performance.now();
+      }
       lastSourceCursorMs = window.core_end_ms;
-      if (typeof options.onSnapshot === "function") options.onSnapshot(snapshot);
+      if (typeof options.onSnapshot === "function") {
+        options.onSnapshot(snapshot);
+        if (timing) timing.snapshotCallbackMs = performance.now() - phaseStartedAt;
+      } else if (timing) {
+        timing.snapshotCallbackMs = 0;
+      }
+      if (timing) {
+        timing.commitTotalMs = performance.now() - startedAt;
+        options.onWindowTiming(Object.freeze(timing));
+      }
       return snapshot;
     }
 
