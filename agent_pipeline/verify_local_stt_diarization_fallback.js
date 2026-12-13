@@ -63,9 +63,11 @@ async function runScenario(failureMode) {
     assert.match(ready.model, /whisper-large-v3-turbo/);
   }
 
+  const speechLikeSamples = new Float32Array(16000);
+  speechLikeSamples.fill(0.1);
   await self.onmessage({ data: {
     type: "transcribe", segmentId: `seg-${failureMode}`, sampleRate: 16000,
-    audioDurationMs: 1000, audio: new Float32Array(16000).buffer, caseTerms: []
+    audioDurationMs: 1000, audio: speechLikeSamples.buffer, caseTerms: []
   } });
   const complete = messages.find(message => message.type === "complete");
   assert.ok(complete, `${failureMode}: successful ASR must be returned to the Dashboard`);
