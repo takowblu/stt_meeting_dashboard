@@ -9,7 +9,7 @@ const ASR_ADAPTERS = Object.freeze({
   "large-v3-turbo": Object.freeze({
     model: "onnx-community/whisper-large-v3-turbo_timestamped",
     revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a",
-    language: "chinese", webgpuDtype: "q4f16", wasmDtype: "q8"
+    language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
   }),
   "breeze-asr-25": Object.freeze({
     model: "markno5/Breeze-ASR-25-ONNX",
