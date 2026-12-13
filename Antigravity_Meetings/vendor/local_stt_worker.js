@@ -10,33 +10,24 @@ const ASR_ADAPTERS = Object.freeze({
     model: "onnx-community/whisper-large-v3-turbo_timestamped",
     revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a",
     language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
-  }),
-  // Test-only candidate selected by the retained synthetic diagnostic page.
-  // Dashboard callers do not set this adapter; the production default stays large-v3-turbo.
-  "whisper-small-diagnostic": Object.freeze({
-    model: "onnx-community/whisper-small_timestamped",
-    revision: "65caa70f294b46e1c33ff820aae6b16d048ab818",
-    language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
-  }),
-  "whisper-tiny-diagnostic": Object.freeze({
-    model: "onnx-community/whisper-tiny_timestamped",
-    revision: "517244293732ee2d58139af5814231b7e6830a0d",
-    language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
-  }),
-  "breeze-asr-25": Object.freeze({
-    model: "markno5/Breeze-ASR-25-ONNX",
-    revision: "0b36e70f4eeb88a5c0c14124cdf530511bb222e3",
-    language: "zh", webgpuDtype: "q4", wasmDtype: "q8"
   })
 });
 const DEFAULT_ASR_ADAPTER_ID = "large-v3-turbo";
+const DEFAULT_ASR_ADAPTER = ASR_ADAPTERS[DEFAULT_ASR_ADAPTER_ID];
 const requestedAdapter = new URL(self.location.href).searchParams.get("adapter");
-const selectedAdapter = Object.entries(ASR_ADAPTERS).find(([, item]) => `${item.model}@${item.revision}` === requestedAdapter);
-if (requestedAdapter && !selectedAdapter) throw new Error("要求的本機 ASR adapter 未登錄或 revision 不符。");
-const [ACTIVE_ASR_ADAPTER_ID, ACTIVE_ASR_ADAPTER] = selectedAdapter || [DEFAULT_ASR_ADAPTER_ID, ASR_ADAPTERS[DEFAULT_ASR_ADAPTER_ID]];
+if (requestedAdapter && requestedAdapter !== `${DEFAULT_ASR_ADAPTER.model}@${DEFAULT_ASR_ADAPTER.revision}`) {
+  throw new Error("本產品固定使用 Whisper large-v3-turbo；拒絕切換 ASR 模型。");
+}
+const ACTIVE_ASR_ADAPTER_ID = DEFAULT_ASR_ADAPTER_ID;
+const ACTIVE_ASR_ADAPTER = DEFAULT_ASR_ADAPTER;
 const DIARIZATION_MODEL = "onnx-community/pyannote-segmentation-3.0";
 const DIARIZATION_REVISION = "733a93b6473d019a773298e08cefa686894b1854";
 const ASR_LANGUAGE = ACTIVE_ASR_ADAPTER.language;
+const DIAGNOSTIC_LANGUAGE = new URL(self.location.href).searchParams.get("diagnostic-language");
+if (DIAGNOSTIC_LANGUAGE && !["chinese", "english"].includes(DIAGNOSTIC_LANGUAGE)) {
+  throw new Error("診斷語言只接受 chinese 或 english。");
+}
+const ACTIVE_ASR_LANGUAGE = DIAGNOSTIC_LANGUAGE || ASR_LANGUAGE;
 const ASR_SAMPLE_RATE = 16000;
 // The retained test_workspace harness can request WASM/q8 for same-input comparison; Dashboard never sets this.
 const DIAGNOSTIC_DEVICE = new URL(self.location.href).searchParams.get("diagnostic-device");
@@ -81,7 +72,7 @@ async function initialize({ streaming = false } = {}) {
     device = "wasm"; dtype = ACTIVE_ASR_ADAPTER.wasmDtype;
     recognizer = await pipeline("automatic-speech-recognition", model, loadOptions({ device, model, dtype }));
   }
-  activeConfig = { adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision };
+  activeConfig = { adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, language: ACTIVE_ASR_LANGUAGE };
   if (streaming) {
     diarizationProcessor = null;
     diarizationModel = null;
@@ -90,7 +81,7 @@ async function initialize({ streaming = false } = {}) {
     await ensureDiarizationModel();
   }
   post("ready", {
-    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, diarizationModel: DIARIZATION_MODEL,
+    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, language: ACTIVE_ASR_LANGUAGE, diarizationModel: DIARIZATION_MODEL,
     diarizationRevision: DIARIZATION_REVISION, diarizationStatus: streaming ? "skipped" : (diarizationError ? "unknown" : "ready"), diarizationError
   });
 }
@@ -150,7 +141,7 @@ function prepareGlossary(message) {
 async function fallbackToWasm(error) {
   const { pipeline } = self.__TRANSFORMERS_RUNTIME || {};
   if (!pipeline) throw new Error("本機推論 runtime 未載入，無法切換 WASM/CPU。");
-  const fallback = { adapter: ACTIVE_ASR_ADAPTER_ID, device: "wasm", model: ACTIVE_ASR_ADAPTER.model, revision: ACTIVE_ASR_ADAPTER.revision, dtype: ACTIVE_ASR_ADAPTER.wasmDtype };
+  const fallback = { adapter: ACTIVE_ASR_ADAPTER_ID, device: "wasm", model: ACTIVE_ASR_ADAPTER.model, revision: ACTIVE_ASR_ADAPTER.revision, dtype: ACTIVE_ASR_ADAPTER.wasmDtype, language: ACTIVE_ASR_LANGUAGE };
   post("status", {
     status: "fallback", ...fallback,
     reason: `WebGPU 推論失敗，改用 WASM/CPU 重試：${error?.message || String(error)}`
@@ -218,7 +209,7 @@ self.onmessage = async event => {
       return_timestamps: "word",
       chunk_length_s: 30,
       stride_length_s: 5,
-      language: ASR_LANGUAGE,
+      language: ACTIVE_ASR_LANGUAGE,
       task: "transcribe"
     };
     let output;

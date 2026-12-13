@@ -16,39 +16,57 @@
 </head>
 <body>
   <h1>本機 STT 固定輸入診斷</h1>
-  <p class="note">此頁使用合成語音與專案固定模型；不會上傳音訊。第一次跑模型會下載對應模型資產。可用 <code>?asr=whisper-small&amp;durationMs=30000</code> 或 <code>?asr=whisper-tiny&amp;durationMs=30000</code> 比較多語候選，其餘預設使用 large-v3-turbo。串流基準可設定輸入 30 或 60 秒及 left context；預設為 60 秒與 2 秒。這是排程診斷，不等同實體麥克風或跨平台驗收。</p>
-  <p>預期句：我現在要測試本機語音辨識。會議開始前，先確認錄音、逐字稿和待辦事項都已準備完成。</p>
+  <p class="note">此頁固定使用產品選定的 Whisper large-v3-turbo；所有固定音訊與串流診斷都使用同一模型，不提供 small/tiny 候選切換。音訊不會上傳，第一次跑模型會下載對應模型資產。單句品質輸入可用 <code>?fixture=zh-numbers</code>、<code>?fixture=zh-transcript</code> 或 <code>?fixture=zh-browser</code> 切換；預設為基準句。品質分數是合成音訊回歸訊號，不等同真實會議品質。串流基準可設定輸入 30 或 60 秒及 left context；預設為 60 秒與 2 秒。</p>
+  <p id="expected-text"></p>
   <p><button id="run-webgpu">單視窗 q4 / WebGPU</button><button id="run-wasm">單視窗 q8 / WASM</button><button id="run-stream">滑動視窗 q4 / WebGPU</button></p>
   <p id="stream-config" role="status"></p>
   <div id="progress" role="status" aria-live="polite">準備固定輸入中…</div>
   <pre id="output" aria-label="診斷結果"></pre>
   <script src="../../../Antigravity_Meetings/local_stt_stream.js"></script>
+  <script src="../../../Antigravity_Meetings/vendor/opencc-js-1.4.2.js"></script>
   <script>
     (() => {
       "use strict";
-      const modelOptions = {
-        "large-v3-turbo": {
-          adapter: "large-v3-turbo",
-          model: "onnx-community/whisper-large-v3-turbo_timestamped",
-          revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a"
+      const model = "onnx-community/whisper-large-v3-turbo_timestamped";
+      const revision = "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a";
+      const fixtureOptions = {
+        baseline: {
+          path: "./meijia-known-utterance.wav",
+          sha256: "66301d7abd281e14b4dc68ef0676e7529c42d6a0c20840ce1aeed1086c1ca7a9",
+          language: "chinese",
+          reference: "我現在要測試本機語音辨識。會議開始前，先確認錄音、逐字稿和待辦事項都已準備完成。"
         },
-        "whisper-small": {
-          adapter: "whisper-small-diagnostic",
-          model: "onnx-community/whisper-small_timestamped",
-          revision: "65caa70f294b46e1c33ff820aae6b16d048ab818"
+        "zh-numbers": {
+          path: "./fixtures/zh-numbers.wav",
+          sha256: "498c0d3d9816f35c96991ee950a7c376e2178d7a5713cd6d5bf26f9227740f14",
+          language: "chinese",
+          reference: "版本四十二號要在三月二十日，由林怡君和陳柏翰一起確認，預算是新台幣十二萬五千元。"
         },
-        "whisper-tiny": {
-          adapter: "whisper-tiny-diagnostic",
-          model: "onnx-community/whisper-tiny_timestamped",
-          revision: "517244293732ee2d58139af5814231b7e6830a0d"
+        "zh-transcript": {
+          path: "./fixtures/zh-transcript.wav",
+          sha256: "7b458b185da26d23b2cae349adfaaa4b74d8075f87845699aab614bdd6180626",
+          language: "chinese",
+          reference: "每一段逐字稿都要保留開始和結束時間；如果修改辨識文字，原始音訊仍需留在本機。"
+        },
+        "zh-browser": {
+          path: "./fixtures/zh-browser.wav",
+          sha256: "62b1085c55b54c99680bee3b6e68d46f1c44e700fa03983b1e4afa7f702ab19a",
+          language: "chinese",
+          reference: "瀏覽器暫存區不用先選工作區，Agent 結構化資料匯入後，仍要依資料契約驗證欄位。"
+        },
+        "en-browser": {
+          path: "./fixtures/en-browser.wav",
+          sha256: "e006a1b1c8a46905063344857104bcb9b9bdad5eb79bf3b0dfed37e2f5cc09f5",
+          language: "english",
+          reference: "Before a meeting, check the microphone permission, confirm the transcript is saved in the browser workspace, and verify the agent's structured JSON."
         }
       };
-      const requestedAsr = new URLSearchParams(location.search).get("asr") || "large-v3-turbo";
-      const selectedModel = modelOptions[requestedAsr];
-      const model = selectedModel?.model || modelOptions["large-v3-turbo"].model;
-      const revision = selectedModel?.revision || modelOptions["large-v3-turbo"].revision;
-      const sourcePath = "./meijia-known-utterance.wav";
-      const sourceSha256 = "66301d7abd281e14b4dc68ef0676e7529c42d6a0c20840ce1aeed1086c1ca7a9";
+      const fixtureId = new URLSearchParams(location.search).get("fixture") || "baseline";
+      const selectedFixture = fixtureOptions[fixtureId] || fixtureOptions.baseline;
+      const toTaiwanTraditional = OpenCC.Converter({ from: "cn", to: "twp" });
+      const sourcePath = selectedFixture.path;
+      const sourceSha256 = selectedFixture.sha256;
+      document.getElementById("expected-text").textContent = `預期句（${fixtureOptions[fixtureId] ? fixtureId : "baseline"}）：${selectedFixture.reference}`;
       const progress = document.getElementById("progress");
       const output = document.getElementById("output");
       let inputPromise;
@@ -80,6 +98,95 @@
       async function sha256(buffer) {
         const digest = await crypto.subtle.digest("SHA-256", buffer);
         return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+      }
+
+      function normalizeCerText(value) {
+        const text = toTaiwanTraditional(String(value || "").normalize("NFC").toLocaleLowerCase())
+          .replace(/[0-9零〇一二兩三四五六七八九]+(?:[十百千萬][0-9零〇一二兩三四五六七八九]+|[十百千萬])*/gu,
+            number => String(chineseNumberToInteger(number)));
+        return Array.from(text)
+          .filter(character => !/[\p{P}\p{Z}\s]/u.test(character));
+      }
+
+      function chineseNumberToInteger(value) {
+        const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+        const smallUnits = { 十: 10, 百: 100, 千: 1000 };
+        let total = 0;
+        let section = 0;
+        let current = 0;
+        for (const character of value) {
+          if (Object.hasOwn(digits, character) || /[0-9]/u.test(character)) {
+            const digit = Object.hasOwn(digits, character) ? digits[character] : Number(character);
+            current = current * 10 + digit;
+          } else if (Object.hasOwn(smallUnits, character)) {
+            const unit = smallUnits[character];
+            section += (current || (unit === 10 ? 1 : 0)) * unit;
+            current = 0;
+          } else if (character === "萬") {
+            total += (section + current) * 10000;
+            section = 0;
+            current = 0;
+          }
+        }
+        return total + section + current;
+      }
+
+      function scoreCer(hypothesis) {
+        const reference = normalizeCerText(selectedFixture.reference);
+        const recognized = normalizeCerText(hypothesis);
+        let previous = Array.from({ length: recognized.length + 1 }, (_, index) => index);
+        for (let row = 1; row <= reference.length; row++) {
+          const current = [row];
+          for (let column = 1; column <= recognized.length; column++) {
+            current[column] = Math.min(
+              current[column - 1] + 1,
+              previous[column] + 1,
+              previous[column - 1] + (reference[row - 1] === recognized[column - 1] ? 0 : 1)
+            );
+          }
+          previous = current;
+        }
+        const errors = previous[recognized.length];
+        return {
+          metric: "CER",
+          normalization: "NFC; convert to Traditional Chinese (Taiwan); normalize Chinese number words to Arabic digits; remove punctuation and whitespace",
+          errors,
+          referenceCharacters: reference.length,
+          rate: reference.length ? errors / reference.length : null,
+          reference: selectedFixture.reference
+        };
+      }
+
+      function scoreWer(hypothesis) {
+        const normalizeWords = value => String(value || "").normalize("NFC").toLocaleLowerCase()
+          .replace(/[\p{P}\p{Z}\s]+/gu, " ").trim().split(/\s+/u).filter(Boolean);
+        const reference = normalizeWords(selectedFixture.reference);
+        const recognized = normalizeWords(hypothesis);
+        let previous = Array.from({ length: recognized.length + 1 }, (_, index) => index);
+        for (let row = 1; row <= reference.length; row++) {
+          const current = [row];
+          for (let column = 1; column <= recognized.length; column++) {
+            current[column] = Math.min(
+              current[column - 1] + 1,
+              previous[column] + 1,
+              previous[column - 1] + (reference[row - 1] === recognized[column - 1] ? 0 : 1)
+            );
+          }
+          previous = current;
+        }
+        const errors = previous[recognized.length];
+        return {
+          metric: "WER",
+          normalization: "NFC; lowercase; remove punctuation; normalize whitespace",
+          errors,
+          referenceWords: reference.length,
+          rate: reference.length ? errors / reference.length : null,
+          reference: selectedFixture.reference
+        };
+      }
+
+      function scoreQuality(hypothesis) {
+        return selectedFixture.language === "english" ? scoreWer(hypothesis) : scoreCer(hypothesis);
       }
 
       async function getInput() {
@@ -117,6 +224,7 @@
           const input = await getInput();
           const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
           workerUrl.searchParams.set("adapter", `${model}@${revision}`);
+          workerUrl.searchParams.set("diagnostic-language", selectedFixture.language);
           if (device === "wasm") workerUrl.searchParams.set("diagnostic-device", "wasm");
           const worker = new Worker(workerUrl, { type: "module" });
           let ready = false;
@@ -166,9 +274,9 @@
                 sourceFrames: input.sourceFrames, sourceDurationMs: input.sourceDurationMs,
                 resampledRate: input.sampleRate, resampledFrames: input.samples.length,
                 resampledDurationMs: input.samples.length * 1000 / input.sampleRate,
-                resampledFloat32Sha256: input.sampleSha256, model, revision,
+                resampledFloat32Sha256: input.sampleSha256, fixtureId, language: selectedFixture.language, model, revision,
                 device: message.device, dtype: message.dtype, durationMs: message.durationMs,
-                rawText: message.rawText, segments: message.segments
+                rawText: message.rawText, quality: scoreQuality(message.rawText), segments: message.segments
               };
               output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
               setButtonsDisabled(false);
@@ -253,6 +361,7 @@
           });
           const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
           workerUrl.searchParams.set("adapter", `${model}@${revision}`);
+          workerUrl.searchParams.set("diagnostic-language", selectedFixture.language);
           worker = new Worker(workerUrl, { type: "module" });
           const ready = new Promise((resolve, reject) => {
             initTimer = setTimeout(() => reject(new Error("等待模型初始化逾時。")), 1800000);

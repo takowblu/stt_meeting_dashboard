@@ -80,16 +80,17 @@ afconvert -f WAVE -d LEI16@22050 -c 1 /private/tmp/issue36-meijia-synthetic.aiff
 
 Keep and compare the checked-in WAV by hash; TTS output may change across macOS or voice revisions.
 
-## Smaller multilingual q4 candidates (2026-12-13)
+## Fixed large-v3-turbo quality fixtures (2026-12-13)
 
-The retained diagnostic page can select `?asr=whisper-small` or `?asr=whisper-tiny`; normal Dashboard requests still omit the adapter and therefore keep `large-v3-turbo`. Both candidates use the same Transformers.js 3.8.1 Worker, WebGPU/q4 path, Mandarin prompt, 16 kHz input and scheduler. The 30-second runs use the same PCM SHA-256 `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`, 5,000 ms hop, 2,000 ms left context and 200 ms lookahead as the large-v3-turbo A/B above.
+Four single-utterance fixtures were run through the fixed product model (`onnx-community/whisper-large-v3-turbo_timestamped`, revision `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a`) on the visible ChatGPT in-app Chromium page. WebGPU/q4, 16 kHz mono input, and the fixture's language hint were used. These are synthetic TTS utterances; CER/WER normalization converts Chinese to Traditional Chinese (Taiwan), normalizes Chinese number words to Arabic digits, and ignores punctuation/whitespace. Each fixture is one utterance, so the scores are regression signals only.
 
-| Model | Revision | Mean window wall | Max window wall | Backlog at feed end | Total wall / RTF | Fixed 9.37 s input wall / raw-text observation |
-|---|---|---:|---:|---:|---:|---|
-| large-v3-turbo q4 | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | 18,647.6 ms | 19,027.3 ms | 20,000 ms | 117,105.6 ms / 3.904 (two-run mean at 2,000 ms context) | 20,469 ms; matches expected phrase on this one input |
-| whisper-small q4 | `65caa70f294b46e1c33ff820aae6b16d048ab818` | 6,701.8 ms | 7,436.7 ms | 10,000 ms | 45,411.2 ms / 1.514 | 7,746 ms; `逐字稿`→`逐字搞`, `待辦`→`帶辦` |
-| whisper-tiny q4 | `517244293732ee2d58139af5814231b7e6830a0d` | 2,206.1 ms | 2,761.4 ms | 0 ms | 31,999.4 ms / 1.067 | 2,946 ms; `語音辨識`→`與應電視`, `逐字稿`→`逐自搞` |
+| Fixture | WAV SHA-256 | Inference | CER / WER | Errors / reference length | Observation |
+|---|---|---:|---:|---:|---|
+| zh-numbers | `498c0d3d9816f35c96991ee950a7c376e2178d7a5713cd6d5bf26f9227740f14` | 19,829 ms | CER 5.4% | 2 / 37 chars | Numeric formatting normalized; two character errors |
+| zh-transcript | `7b458b185da26d23b2cae349adfaaa4b74d8075f87845699aab614bdd6180626` | 19,776 ms | CER 0.0% | 0 / 35 chars | Exact after documented normalization |
+| zh-browser | `62b1085c55b54c99680bee3b6e68d46f1c44e700fa03983b1e4afa7f702ab19a` | 20,337 ms | CER 2.7% | 1 / 37 chars | One character error |
+| en-browser | `e006a1b1c8a46905063344857104bcb9b9bdad5eb79bf3b0dfed37e2f5cc09f5` | 18,816 ms | WER 8.7% | 2 / 23 words | Wording differs around `agent's` / `structured` |
 
-For tiny, the Hub API resolved the tested short revision `5172442` to the full SHA above; the diagnostic and Worker now pin that full SHA. Each candidate finalized a durable OPFS checkpoint at source cursor 30,000 ms with six successful windows and then removed its synthetic run. The tiny scheduler kept up with the 5-second hop during this 30-second repeated-TTS test, while still taking about 2 seconds to flush/finalize after input stopped. Its single-utterance transcription contains substantial Mandarin substitutions, so speed alone is not a promotion criterion. Small was faster than large but still accumulated 10 seconds of backlog.
+All four used WebGPU/q4. The browser-resampled PCM hashes were `zh-numbers` `9f779ae41af0222c50d1543a970e496ca25d8a6b101ef639f52cc2900dc4e942`, `zh-transcript` `06952cc1794a2fed9b90b16e24164cd4d17b053cdab8c57d000c3f70339f70b8`, `zh-browser` `c153c6684c8a562c47eb311a17ea2cc425f10cd29c832d94fffbbe10c9e6b460`, and `en-browser` `d3c08c8ed44fbd4b63eaba6bfa6f4f9df7c5c9fc7f28c8dcc5fc0f4ec3394bef`. This is not standalone Chrome, physical-microphone, natural-speech, or cross-platform acceptance. The exact browser build and GPU were not captured with these runs.
 
-Runs were visible in ChatGPT in-app Chromium, not standalone desktop Chrome. Browser/OS/GPU identity was not captured for these candidate runs. The input is repeated synthetic TTS, not a recognition-quality corpus, real microphone session, Taiwanese Hokkien/code-switch test, or cross-platform acceptance. The figures establish that model size changes throughput materially on this browser path; they do not establish that tiny's recognition quality is adequate or that its speed generalizes to Intel Mac, Apple Silicon, or Windows Chrome. Product default remains large-v3-turbo; no performance threshold or acceptance gate was changed.
+Raw Worker strings remained readable; these observed differences are recognition substitutions, not evidence of Unicode replacement/decoding corruption. The upstream ONNX Runtime WebGPU `q4f16` LayerNorm issue (#31626, fixed by #32294) is historical context only: the local product uses `q4`, and the upstream fix was verified on a newer non-JSEP runtime. No model candidate comparison or model-selection decision is part of this diagnostic; the target remains Whisper large-v3-turbo.
