@@ -182,6 +182,12 @@ async function recognizeWithTokenTrace(audio, options) {
 
   try {
     const output = await recognizer(audio, options);
+    trace.outputTextCodePoints = Array.from(String(output?.text || ""), character =>
+      `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`
+    );
+    trace.outputChunkTexts = Array.isArray(output?.chunks)
+      ? output.chunks.map(chunk => String(chunk?.text || ""))
+      : [];
     return { output, tokenTrace: trace };
   } finally {
     if (ownDescriptor) Object.defineProperty(tokenizer, "_decode_asr", ownDescriptor);
