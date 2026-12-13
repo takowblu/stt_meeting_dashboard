@@ -29,13 +29,13 @@ The fixed-input button was run again in the visible ChatGPT in-app Chromium page
 
 ## 60-second scheduler benchmark
 
-The **60-second sliding-window** button exercises the product `LocalSttStream.createStreamingRun`, persisted-PCM inference pump, fixed 5-second scheduler, actual Worker, and OPFS run store. It repeats the fixed resampled phrase into exactly 60 seconds of 16 kHz PCM, writes one-second blocks to OPFS on a one-second cadence, and lets the inference pump consume persisted audio independently. It records per-window wall time versus the 5-second arrival interval, average and maximum window latency, queued-audio duration when the feed ends, catch-up and EOF-finalization time, total real-time factor, and the finalized OPFS checkpoint. The page removes only its uniquely named synthetic run after it captures the result.
+The **60-second sliding-window** button exercises the product `LocalSttStream.createStreamingRun`, persisted-PCM inference pump, fixed 5-second scheduler, actual Worker, and OPFS run store. The current scheduler default is 2,000 ms left context + 5,000 ms core hop + 500 ms lookahead, so each noninitial model window carries up to 7.5 seconds of source audio. The pinned q4 encoder graph has a fixed 3,000-frame input; the current feature extractor pads short windows to that model input. Adjusting the scheduler window is supported, but does not by itself shorten the encoder tensor. The page accepts `durationMs` (30,000 or 60,000), `leftContextMs` (0–2,000), and `lookaheadMs` (0–2,000) query parameters for controlled diagnostics. It repeats the fixed resampled phrase into exactly 60 seconds of 16 kHz PCM, writes one-second blocks to OPFS on a one-second cadence, and lets the inference pump consume persisted audio independently. It records per-window wall time versus the 5-second arrival interval, average and maximum window latency, queued-audio duration when the feed ends, catch-up and EOF-finalization time, total real-time factor, and the finalized OPFS checkpoint. The page removes only its uniquely named synthetic run after it captures the result.
 
 This is a diagnostic, not a product acceptance gate: repeated TTS does not establish recognition quality; in-app Chromium does not establish standalone Chrome support; and #28's product latency threshold is still pending. It does show whether the current scheduler accumulates backlog on the tested browser/device and whether final audio reaches a durable checkpoint.
 
 ### Observed run (2026-12-13)
 
-Ran visibly in ChatGPT's in-app Chromium (not standalone desktop Chrome); hardware identity was not captured. The Worker selected WebGPU/q4 for the pinned large-v3-turbo timestamped revision. The generated 60-second PCM hash was `1f53b8828edaaa4bc6489c9d2e137cf17f4ed4ffffd22e1e1e21b05b9c505184`; the repeated 9,367.75 ms utterance PCM hash was `7450759365e8628ad9032685c18a42e5bf1f0b80a05452c773daf3b07dc4118a`.
+Ran visibly in ChatGPT's in-app Chromium (not standalone desktop Chrome); hardware identity was not captured. This historical run used the previous 200 ms lookahead default; it did not exercise the current 500 ms configuration. The Worker selected WebGPU/q4 for the pinned large-v3-turbo timestamped revision. The generated 60-second PCM hash was `1f53b8828edaaa4bc6489c9d2e137cf17f4ed4ffffd22e1e1e21b05b9c505184`; the repeated 9,367.75 ms utterance PCM hash was `7450759365e8628ad9032685c18a42e5bf1f0b80a05452c773daf3b07dc4118a`.
 
 | Measure | Result |
 |---|---:|
@@ -52,7 +52,7 @@ All twelve window inference times (ms): `18313, 18565, 18511, 18919, 18586, 1904
 
 ## Left-context A/B (30-second scheduled input)
 
-The test-only page accepts `?durationMs=30000&leftContextMs=2000` or `?durationMs=30000&leftContextMs=500`. Four visible runs were interleaved as 2,000 ms, 500 ms, 2,000 ms, 500 ms; each fed the same 30-second 16 kHz PCM (SHA-256 `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`) through the product 5-second scheduler and Worker. The model revision, WebGPU/q4 backend, hop, and 200 ms lookahead were held constant; only left context changed. Each run produced six windows.
+Historical 2026-12-13 left-context A/B runs used `?durationMs=30000&lookaheadMs=200&leftContextMs=2000` or `?durationMs=30000&lookaheadMs=200&leftContextMs=500`. Four visible runs were interleaved as 2,000 ms, 500 ms, 2,000 ms, 500 ms; each fed the same 30-second 16 kHz PCM (SHA-256 `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`) through the product 5-second scheduler and Worker. The model revision, WebGPU/q4 backend, hop, and 200 ms lookahead were held constant; only left context changed. Each run produced six windows.
 
 | Run | Left context | Mean window wall | Max window wall | Backlog at feed end | Total wall / RTF |
 |---|---:|---:|---:|---:|---:|

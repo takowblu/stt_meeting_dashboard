@@ -57,7 +57,7 @@ class FakeDirectoryHandle {
 
 const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000, leftContextMs: 1000, lookaheadMs: 500 });
 const sampleRate = 1000;
-assert.deepEqual(Stream.DEFAULTS, { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 200, maxBufferedMs: 15000 }, "stream defaults use 5s hop + 2s left context + 0.2s lookahead");
+assert.deepEqual(Stream.DEFAULTS, { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 500, maxBufferedMs: 15000 }, "stream defaults use 2s left context + 5s hop + 0.5s lookahead");
 const firstBatch = scheduler.push(new Float32Array(5500), sampleRate);
 const secondBatch = scheduler.push(new Float32Array(5000), sampleRate);
 assert.equal(firstBatch.length + secondBatch.length, 2, "5-second hop with 0.5-second lookahead emits two windows from 10.5 seconds");
@@ -192,7 +192,7 @@ assert.equal(afterResume.rows.at(-1).text, "continued");
 const opfsRoot = new FakeDirectoryHandle();
 let opfsCalls = 0;
 const opfs = Stream.createOpfsRunStore({ async getDirectory() { opfsCalls += 1; return opfsRoot; } });
-console.log("PASS: bounded rolling windows, 5s hop / 1s left context / 0.5s lookahead, backpressure, ordered stitching, stable-prefix finalization, overlap deduplication, true repeated words, EOF drain, and finalized-only SRT.");
+console.log("PASS: bounded rolling windows, 2s left context / 5s hop / 0.5s lookahead, backpressure, ordered stitching, stable-prefix finalization, overlap deduplication, true repeated words, EOF drain, and finalized-only SRT.");
 console.log("PASS: word-level Chinese and English rows group into sentence display rows with punctuation, pause/speaker boundaries, original start times, and provisional status.");
 async function verifyOpfs() {
   await opfs.saveSourceBlob("opfs-run", new Blob(["approved local source"], { type: "audio/mp4" }), { source_name: "synthetic.m4a" });
