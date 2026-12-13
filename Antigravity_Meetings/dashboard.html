@@ -4525,7 +4525,7 @@
         } finally { await context.close(); }
       } catch (error) {
         if (activeJob && queueState) {
-          window.LocalSttQueuePolicy.failAttempt(activeJob, error.message || error);
+          window.LocalSttQueuePolicy.failAttempt(activeJob, error);
           await persistLocalSttQueue(target).catch(() => {});
         }
         setLocalSttStatus(`本機 STT 錯誤：${error.message || error}`);
@@ -4586,7 +4586,12 @@
       } else if (message.type === "error") {
         localSttWorkerReady = false;
         const pending = localSttPending.get(message.segmentId);
-        if (pending) { localSttPending.delete(message.segmentId); pending.reject(new Error(message.message)); }
+        if (pending) {
+          localSttPending.delete(message.segmentId);
+          const error = new Error(message.message || "本機語音辨識失敗。");
+          if (message.retryable === false) error.retryable = false;
+          pending.reject(error);
+        }
         else {
           disableLocalStt();
           setLocalSttStatus(`本機 STT 初始化失敗：${message.message}`);

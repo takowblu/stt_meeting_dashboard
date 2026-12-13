@@ -13,6 +13,12 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 assert.equal(beginAttempt(job), false, "failed_pm cannot be retried past the maximum");
 assert.equal(job.attempts, MAX_ATTEMPTS);
 
+const rejected = { status: "processing", attempts: 1 };
+const rejectedError = Object.assign(new Error("Synthetic malformed q8 result"), { retryable: false });
+assert.equal(failAttempt(rejected, rejectedError), "failed_pm", "a non-retryable recognition result must not re-enter the queue");
+assert.equal(rejected.last_error, "Synthetic malformed q8 result");
+assert.equal(rejected.attempts, 1, "a non-retryable result must not consume more retries");
+
 const interrupted = { status: "processing", attempts: 2 };
 recoverInterruptedJobs({ segments: { seg_001: interrupted } });
 assert.equal(interrupted.status, "queued");
