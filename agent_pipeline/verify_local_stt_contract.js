@@ -40,7 +40,10 @@ assert.doesNotMatch(dashboard.slice(directoryDetectionStart, directoryDetectionE
   "an unconfigured workspace must not force a directory picker prompt on page load");
 assert.match(dashboard, /本次將暫存於瀏覽器 OPFS/);
 assert.match(dashboard, /本次將保存至 \$\{workspaceRootHandle\.name\} · \$\{requestedTopicSlug\}\/\$\{requestedSessionId\}/);
-assert.match(dashboard, /未設定工作區目錄；麥克風可使用瀏覽器暫存/);
+assert.match(dashboard, /rootDirHandle = await window\.BrowserWorkspaceStore\.createTemporaryRootHandle\(\)/,
+  "without a selected folder, the Dashboard must initialize its temporary browser workspace for STT");
+assert.match(dashboard, /目前使用瀏覽器暫存工作區/,
+  "the no-folder workspace status must remain visible to the user");
 const disableStart = dashboard.indexOf("function disableLocalStt()");
 const disableEnd = dashboard.indexOf("async function exportLocalTranscriptSrt", disableStart);
 assert.ok(disableStart >= 0 && disableEnd > disableStart);
@@ -143,6 +146,7 @@ async function verifyActivationRollback(failureMode) {
       getElementById(id) { return buttons[id]; }
     },
     async loadLocalSttState() {},
+    isCurrentSessionModelReady() { return true; },
     resolveLocalSttAdapterQuery() { return "large-v3-turbo"; },
     setLocalSttStatus(message) { statuses.push(message); }
   };
