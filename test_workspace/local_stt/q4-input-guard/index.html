@@ -16,9 +16,10 @@
 </head>
 <body>
   <h1>本機 STT 固定輸入診斷</h1>
-  <p class="note">此頁使用合成語音與專案固定模型；不會上傳音訊。第一次跑 q8 可能需下載約 1.1 GB 模型資產。串流基準以 60 秒固定句重複音訊、產品 5 秒滑動視窗排程與 OPFS checkpoint 執行；它不等同實體麥克風或跨平台驗收。</p>
+  <p class="note">此頁使用合成語音與專案固定模型；不會上傳音訊。第一次跑 q8 可能需下載約 1.1 GB 模型資產。串流基準可用網址參數設定輸入 30 或 60 秒及 left context，例如 <code>?durationMs=30000&amp;leftContextMs=500</code>；預設為 60 秒與 2 秒 left context。這是排程診斷，不等同實體麥克風或跨平台驗收。</p>
   <p>預期句：我現在要測試本機語音辨識。會議開始前，先確認錄音、逐字稿和待辦事項都已準備完成。</p>
-  <p><button id="run-webgpu">單視窗 q4 / WebGPU</button><button id="run-wasm">單視窗 q8 / WASM</button><button id="run-stream">60 秒滑動視窗 q4 / WebGPU</button></p>
+  <p><button id="run-webgpu">單視窗 q4 / WebGPU</button><button id="run-wasm">單視窗 q8 / WASM</button><button id="run-stream">滑動視窗 q4 / WebGPU</button></p>
+  <p id="stream-config" role="status"></p>
   <div id="progress" role="status" aria-live="polite">準備固定輸入中…</div>
   <pre id="output" aria-label="診斷結果"></pre>
   <script src="../../../Antigravity_Meetings/local_stt_stream.js"></script>
@@ -34,7 +35,28 @@
       let inputPromise;
       let sequence = 0;
       const streamButton = document.getElementById("run-stream");
+      const streamConfigLabel = document.getElementById("stream-config");
       const actionButtons = [document.getElementById("run-webgpu"), document.getElementById("run-wasm"), streamButton];
+      const benchmarkParams = new URLSearchParams(location.search);
+      const durationParam = benchmarkParams.get("durationMs");
+      const leftContextParam = benchmarkParams.get("leftContextMs");
+      const benchmarkConfig = {
+        sourceDurationMs: durationParam === null ? 60000 : Number(durationParam),
+        hopMs: 5000,
+        leftContextMs: leftContextParam === null ? 2000 : Number(leftContextParam),
+        lookaheadMs: 200
+      };
+      const benchmarkConfigErrors = [];
+      if (![30000, 60000].includes(benchmarkConfig.sourceDurationMs)) {
+        benchmarkConfigErrors.push("durationMs 僅接受 30000 或 60000");
+      }
+      if (leftContextParam !== null && !leftContextParam.trim() ||
+          !Number.isInteger(benchmarkConfig.leftContextMs) || benchmarkConfig.leftContextMs < 0 || benchmarkConfig.leftContextMs > 2000) {
+        benchmarkConfigErrors.push("leftContextMs 必須是 0 到 2000 之間的整數");
+      }
+      streamConfigLabel.textContent = benchmarkConfigErrors.length
+        ? `串流參數無效：${benchmarkConfigErrors.join("；")}`
+        : `串流設定：輸入 ${benchmarkConfig.sourceDurationMs / 1000} 秒；hop ${benchmarkConfig.hopMs} ms；left context ${benchmarkConfig.leftContextMs} ms；lookahead ${benchmarkConfig.lookaheadMs} ms。`;
 
       async function sha256(buffer) {
         const digest = await crypto.subtle.digest("SHA-256", buffer);
@@ -153,9 +175,13 @@
       const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
       async function runStreamingBenchmark() {
+        if (benchmarkConfigErrors.length) {
+          progress.textContent = `串流基準未執行：${benchmarkConfigErrors.join("；")}`;
+          return;
+        }
         const runId = ++sequence;
         const startedAt = performance.now();
-        const sourceDurationMs = 60000;
+        const { sourceDurationMs, hopMs, leftContextMs, lookaheadMs } = benchmarkConfig;
         const sampleRate = 16000;
         const totalFrames = sourceDurationMs * sampleRate / 1000;
         const batchFrames = sampleRate;
@@ -241,7 +267,7 @@
                 windows.push({
                   windowSeq: key, coreStartMs: entry.request.coreStartMs,
                   coreEndMs: entry.request.coreEndMs, analysisMs: entry.request.analysisEndMs - entry.request.analysisStartMs,
-                  wallMs: entry.wallMs, wallToHopRatio: entry.wallMs / 5000, modelDurationMs: message.durationMs,
+                  wallMs: entry.wallMs, wallToHopRatio: entry.wallMs / benchmarkConfig.hopMs, modelDurationMs: message.durationMs,
                   device: message.device, dtype: message.dtype,
                   rawText: message.rawText
                 });
@@ -269,6 +295,7 @@
           await ready;
           streamRun = LocalSttStream.createStreamingRun({
             recordingId, store,
+            schedulerOptions: { hopMs, leftContextMs, lookaheadMs },
             onSnapshot: snapshot => {
               if (performance.now() - lastProgressAt < 1500 && snapshot.window_seq > 0) return;
               lastProgressAt = performance.now();
@@ -340,9 +367,10 @@
               wavSha256: wavHash, sourcePcmSha256: pcmHash, sourceUtterancePcmSha256: input.sampleSha256,
               rateHz: sampleRate, frames: totalFrames, durationMs: sourceDurationMs,
               repeatedUtteranceCount: totalFrames / input.samples.length
-            }, model, revision, backend: { initializedAs: activeConfig,
+            }, benchmarkConfig: { sourceDurationMs, hopMs, leftContextMs, lookaheadMs },
+            model, revision, backend: { initializedAs: activeConfig,
               perWindow: [...new Set(windows.map(item => `${item.device}/${item.dtype}`))] },
-            scheduler: { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 200, windowCount: windows.length,
+            scheduler: { hopMs, leftContextMs, lookaheadMs, windowCount: windows.length,
               windows, averageWindowWallMs: windows.length ? windows.reduce((sum, item) => sum + item.wallMs, 0) / windows.length : null,
               maxWindowWallMs: windows.length ? Math.max(...windows.map(item => item.wallMs)) : null,
               maxQueuedMs: maxQueuedFrames * 1000 / sampleRate, feedEndBacklog },
@@ -355,7 +383,7 @@
               transcriptRows: snapshot.rows.length, failedWindows: snapshot.failed_windows },
             backlogSamples
           };
-          progress.textContent = `Run ${runId}: 完成；輸入 60 秒、排程 ${windows.length} 窗；輸入結束時 backlog ${Math.round(feedEndBacklog.queuedMs)} ms，全部保存後 backlog 0 ms；總耗時 ${Math.round(totalElapsedMs / 1000)} 秒。`;
+          progress.textContent = `Run ${runId}: 完成；輸入 ${sourceDurationMs / 1000} 秒、排程 ${windows.length} 窗；輸入結束時 backlog ${Math.round(feedEndBacklog.queuedMs)} ms，全部保存後 backlog 0 ms；總耗時 ${Math.round(totalElapsedMs / 1000)} 秒。`;
         } catch (error) {
           for (const entry of pending.values()) entry.reject(error);
           pending.clear();
