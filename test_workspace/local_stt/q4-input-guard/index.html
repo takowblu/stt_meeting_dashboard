@@ -16,7 +16,7 @@
 </head>
 <body>
   <h1>本機 STT 固定輸入診斷</h1>
-  <p class="note">此頁使用合成語音與專案固定模型；不會上傳音訊。第一次跑 q8 可能需下載約 1.1 GB 模型資產。串流基準可用網址參數設定輸入 30 或 60 秒及 left context，例如 <code>?durationMs=30000&amp;leftContextMs=500</code>；預設為 60 秒與 2 秒 left context。這是排程診斷，不等同實體麥克風或跨平台驗收。</p>
+  <p class="note">此頁使用合成語音與專案固定模型；不會上傳音訊。第一次跑模型會下載對應模型資產。可用 <code>?asr=whisper-small&amp;durationMs=30000</code> 或 <code>?asr=whisper-tiny&amp;durationMs=30000</code> 比較多語候選，其餘預設使用 large-v3-turbo。串流基準可設定輸入 30 或 60 秒及 left context；預設為 60 秒與 2 秒。這是排程診斷，不等同實體麥克風或跨平台驗收。</p>
   <p>預期句：我現在要測試本機語音辨識。會議開始前，先確認錄音、逐字稿和待辦事項都已準備完成。</p>
   <p><button id="run-webgpu">單視窗 q4 / WebGPU</button><button id="run-wasm">單視窗 q8 / WASM</button><button id="run-stream">滑動視窗 q4 / WebGPU</button></p>
   <p id="stream-config" role="status"></p>
@@ -26,8 +26,27 @@
   <script>
     (() => {
       "use strict";
-      const model = "onnx-community/whisper-large-v3-turbo_timestamped";
-      const revision = "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a";
+      const modelOptions = {
+        "large-v3-turbo": {
+          adapter: "large-v3-turbo",
+          model: "onnx-community/whisper-large-v3-turbo_timestamped",
+          revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a"
+        },
+        "whisper-small": {
+          adapter: "whisper-small-diagnostic",
+          model: "onnx-community/whisper-small_timestamped",
+          revision: "65caa70f294b46e1c33ff820aae6b16d048ab818"
+        },
+        "whisper-tiny": {
+          adapter: "whisper-tiny-diagnostic",
+          model: "onnx-community/whisper-tiny_timestamped",
+          revision: "517244293732ee2d58139af5814231b7e6830a0d"
+        }
+      };
+      const requestedAsr = new URLSearchParams(location.search).get("asr") || "large-v3-turbo";
+      const selectedModel = modelOptions[requestedAsr];
+      const model = selectedModel?.model || modelOptions["large-v3-turbo"].model;
+      const revision = selectedModel?.revision || modelOptions["large-v3-turbo"].revision;
       const sourcePath = "./meijia-known-utterance.wav";
       const sourceSha256 = "66301d7abd281e14b4dc68ef0676e7529c42d6a0c20840ce1aeed1086c1ca7a9";
       const progress = document.getElementById("progress");
@@ -97,6 +116,7 @@
         try {
           const input = await getInput();
           const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
+          workerUrl.searchParams.set("adapter", `${model}@${revision}`);
           if (device === "wasm") workerUrl.searchParams.set("diagnostic-device", "wasm");
           const worker = new Worker(workerUrl, { type: "module" });
           let ready = false;
@@ -232,6 +252,7 @@
             source_duration_ms: sourceDurationMs, diagnostic: true
           });
           const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
+          workerUrl.searchParams.set("adapter", `${model}@${revision}`);
           worker = new Worker(workerUrl, { type: "module" });
           const ready = new Promise((resolve, reject) => {
             initTimer = setTimeout(() => reject(new Error("等待模型初始化逾時。")), 1800000);

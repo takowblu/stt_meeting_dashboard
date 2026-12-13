@@ -79,3 +79,17 @@ afconvert -f WAVE -d LEI16@22050 -c 1 /private/tmp/issue36-meijia-synthetic.aiff
 ```
 
 Keep and compare the checked-in WAV by hash; TTS output may change across macOS or voice revisions.
+
+## Smaller multilingual q4 candidates (2026-12-13)
+
+The retained diagnostic page can select `?asr=whisper-small` or `?asr=whisper-tiny`; normal Dashboard requests still omit the adapter and therefore keep `large-v3-turbo`. Both candidates use the same Transformers.js 3.8.1 Worker, WebGPU/q4 path, Mandarin prompt, 16 kHz input and scheduler. The 30-second runs use the same PCM SHA-256 `523a0914dd9d0f7719aa5ca64eb546074823e344eb787bd8e27631154d6f93e9`, 5,000 ms hop, 2,000 ms left context and 200 ms lookahead as the large-v3-turbo A/B above.
+
+| Model | Revision | Mean window wall | Max window wall | Backlog at feed end | Total wall / RTF | Fixed 9.37 s input wall / raw-text observation |
+|---|---|---:|---:|---:|---:|---|
+| large-v3-turbo q4 | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | 18,647.6 ms | 19,027.3 ms | 20,000 ms | 117,105.6 ms / 3.904 (two-run mean at 2,000 ms context) | 20,469 ms; matches expected phrase on this one input |
+| whisper-small q4 | `65caa70f294b46e1c33ff820aae6b16d048ab818` | 6,701.8 ms | 7,436.7 ms | 10,000 ms | 45,411.2 ms / 1.514 | 7,746 ms; `逐字稿`→`逐字搞`, `待辦`→`帶辦` |
+| whisper-tiny q4 | `517244293732ee2d58139af5814231b7e6830a0d` | 2,206.1 ms | 2,761.4 ms | 0 ms | 31,999.4 ms / 1.067 | 2,946 ms; `語音辨識`→`與應電視`, `逐字稿`→`逐自搞` |
+
+For tiny, the Hub API resolved the tested short revision `5172442` to the full SHA above; the diagnostic and Worker now pin that full SHA. Each candidate finalized a durable OPFS checkpoint at source cursor 30,000 ms with six successful windows and then removed its synthetic run. The tiny scheduler kept up with the 5-second hop during this 30-second repeated-TTS test, while still taking about 2 seconds to flush/finalize after input stopped. Its single-utterance transcription contains substantial Mandarin substitutions, so speed alone is not a promotion criterion. Small was faster than large but still accumulated 10 seconds of backlog.
+
+Runs were visible in ChatGPT in-app Chromium, not standalone desktop Chrome. Browser/OS/GPU identity was not captured for these candidate runs. The input is repeated synthetic TTS, not a recognition-quality corpus, real microphone session, Taiwanese Hokkien/code-switch test, or cross-platform acceptance. The figures establish that model size changes throughput materially on this browser path; they do not establish that tiny's recognition quality is adequate or that its speed generalizes to Intel Mac, Apple Silicon, or Windows Chrome. Product default remains large-v3-turbo; no performance threshold or acceptance gate was changed.

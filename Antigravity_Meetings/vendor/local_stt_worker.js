@@ -11,6 +11,18 @@ const ASR_ADAPTERS = Object.freeze({
     revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a",
     language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
   }),
+  // Test-only candidate selected by the retained synthetic diagnostic page.
+  // Dashboard callers do not set this adapter; the production default stays large-v3-turbo.
+  "whisper-small-diagnostic": Object.freeze({
+    model: "onnx-community/whisper-small_timestamped",
+    revision: "65caa70f294b46e1c33ff820aae6b16d048ab818",
+    language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
+  }),
+  "whisper-tiny-diagnostic": Object.freeze({
+    model: "onnx-community/whisper-tiny_timestamped",
+    revision: "517244293732ee2d58139af5814231b7e6830a0d",
+    language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
+  }),
   "breeze-asr-25": Object.freeze({
     model: "markno5/Breeze-ASR-25-ONNX",
     revision: "0b36e70f4eeb88a5c0c14124cdf530511bb222e3",
