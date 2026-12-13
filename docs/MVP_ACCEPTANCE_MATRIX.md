@@ -1,6 +1,6 @@
 # MVP User Story 驗收追溯矩陣
 
-盤點日期：2026-11-25。此矩陣把已確認的 User Story 驗收條件連到目前程式、驗證證據和未解依賴，協助選擇下一項工作。**它不是 MVP 通過證明，也不改寫 User Story 的完成門檻。**
+盤點日期：2026-11-25。此矩陣把已確認的 User Story 驗收條件連到當時程式、驗證證據和未解依賴，協助選擇下一項工作。**它不是 MVP 通過證明，也不改寫 User Story 的完成門檻。**2026-12-12 起的有效產品目標改為部署型瀏覽器優先網站；本文件內較早的本機 HTML／不部署決策只作歷史紀錄，不能覆蓋目前目標。GitHub Issues 是目前進度與決策追蹤來源。
 
 看板函式如 `confirmPendingItem()`、`exportSummaryMarkdown()` 位於 [`Antigravity_Meetings/dashboard.html`](../Antigravity_Meetings/dashboard.html)；Worker 與 PM 狀態邊界見 [`agent_pipeline/AGENT_RUNBOOK.md`](../agent_pipeline/AGENT_RUNBOOK.md)；表中 verifier 位於 `agent_pipeline/`。
 
@@ -69,7 +69,7 @@
 
 ## 目前主要未解依賴
 
-- **瀏覽器與使用者任務**：ISSUE-002、ISSUE-004、ISSUE-005、ISSUE-016、ISSUE-018、ISSUE-023、ISSUE-025、ISSUE-036、ISSUE-038；產品負責人確認 MVP 為單機本地 HTML、目前不部署。2026-11-25 CUA 已列出可控的使用者 Chrome extension session，但 Chrome URL policy 僅允許 `http:`／`https:`，拒絕專案 Dashboard 的 `file://` URL，並禁止以替代通道繞過；因此尚未載入本機看板、操作 FSA、跑音訊或完成 Chrome 驗收。IAB 曾載入獨立 localhost 看板，但 `showDirectoryPicker` 回報 `File picker already active`，不能代表目標 Chrome 的本機檔案流程。ISSUE-036 條件操作／保存重載、ISSUE-038 看板音訊匯入／持久落盤及 ISSUE-002／005 持久性仍未驗收；獨立摘要黑箱任務亦未執行。匯出成功提示不代表內容已驗收；瀏覽器能力與 URL policy 按每次任務實查，不推論永久阻礙。
+- **瀏覽器與使用者任務**：ISSUE-002、ISSUE-004、ISSUE-005、ISSUE-016、ISSUE-018、ISSUE-023、ISSUE-025、ISSUE-036、ISSUE-038；2026-11-25 的歷史決策曾將 MVP 限定為單機本地 HTML 且暫不部署，已由 2026-12-12 的部署型瀏覽器優先目標取代。當時 CUA 已列出可控的使用者 Chrome extension session，但 Chrome URL policy 僅允許 `http:`／`https:`，拒絕專案 Dashboard 的 `file://` URL，並禁止以替代通道繞過；因此尚未載入本機看板、操作 FSA、跑音訊或完成 Chrome 驗收。IAB 曾載入獨立 localhost 看板，但 `showDirectoryPicker` 回報 `File picker already active`，不能代表目標 Chrome 的本機檔案流程。ISSUE-036 條件操作／保存重載、ISSUE-038 看板音訊匯入／持久落盤及 ISSUE-002／005 持久性仍未驗收；獨立摘要黑箱任務亦未執行。匯出成功提示不代表內容已驗收；瀏覽器能力與 URL policy 按每次任務實查，不推論永久阻礙。
 - **正式風險與待升級資料**：ISSUE-019 決策及合成實作已記錄；獨立 reviewer 與 PM／閱讀者的目標瀏覽器、FSA 持久化驗收仍待完成。
 - **真實音訊分析能力**：ISSUE-012 等部署方案與能力驗證；Worker 仍只支援明確指定的合成 mock fixture 或匯入經驗證的 agent session JSON，合成 mock 不構成真實轉錄證據。兩個完整錄音已在隔離場次本機切成 204 段，但尚無任何語意分析／成功歸檔；尚未使用模型或外傳音訊，分析服務及費用界線仍須在任何外傳前確認。
 
