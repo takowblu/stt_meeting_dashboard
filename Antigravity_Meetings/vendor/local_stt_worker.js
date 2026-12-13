@@ -1,7 +1,7 @@
 /* Local-only inference bridge. Model files are fetched from the pinned Hub revisions. */
 async function loadLocalRuntime() {
   if (self.__TRANSFORMERS_RUNTIME) return;
-  await import("./transformers-3.8.1.js");
+  self.__TRANSFORMERS_RUNTIME = await import("./transformers-3.8.1-ort-1.30.0.mjs");
   await import("./whisper_prompt_support.js");
 }
 

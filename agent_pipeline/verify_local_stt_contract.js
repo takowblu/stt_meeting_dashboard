@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -7,7 +8,9 @@ const root = path.resolve(__dirname, "..");
 const dashboard = fs.readFileSync(path.join(root, "Antigravity_Meetings", "dashboard.html"), "utf8");
 const worker = fs.readFileSync(path.join(root, "Antigravity_Meetings", "vendor", "local_stt_worker.js"), "utf8");
 const agentAdapter = fs.readFileSync(path.join(root, "agent_pipeline", "agent_result_adapter.psm1"), "utf8");
-const runtime = fs.readFileSync(path.join(root, "Antigravity_Meetings", "vendor", "transformers-3.8.1.js"), "utf8");
+const runtimePath = path.join(root, "Antigravity_Meetings", "vendor", "transformers-3.8.1-ort-1.30.0.mjs");
+const runtime = fs.readFileSync(runtimePath, "utf8");
+const runtimeManifest = JSON.parse(fs.readFileSync(path.join(root, "Antigravity_Meetings", "vendor", "local_stt_runtime_manifest.json"), "utf8"));
 const whisperPromptSupport = fs.readFileSync(path.join(root, "Antigravity_Meetings", "vendor", "whisper_prompt_support.js"), "utf8");
 const sessionState = fs.readFileSync(path.join(root, "Antigravity_Meetings", "local_stt_session_state.js"), "utf8");
 const queuePolicy = fs.readFileSync(path.join(root, "Antigravity_Meetings", "local_stt_queue_policy.js"), "utf8");
@@ -76,7 +79,7 @@ assert.match(worker, /output = await recognizer\(audio, recognitionOptions\)/, "
 assert.match(transcriptRecovery, /transcript_text: transcript\.segments\.map/, "Agent handoff must serialize transcript text rather than audio");
 assert.doesNotMatch(transcriptRecovery, /arrayBuffer|Blob|audio_bytes|base64/i, "Agent handoff builder must not serialize audio bytes");
 
-assert.match(worker, /import\("\.\/transformers-3\.8\.1\.js"\)/);
+assert.match(worker, /__TRANSFORMERS_RUNTIME\s*=\s*await import\("\.\/transformers-3\.8\.1-ort-1\.30\.0\.mjs"\)/);
 assert.match(worker, /b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a/);
 assert.match(worker, /0b36e70f4eeb88a5c0c14124cdf530511bb222e3/);
 assert.match(worker, /733a93b6473d019a773298e08cefa686894b1854/);
@@ -95,7 +98,18 @@ assert.match(worker, /new Float32Array\(message\.audio\)/);
 assert.match(worker, /speaker_status: "unknown"/);
 assert.match(agentAdapter, /TranscriptHandoffDirectory/);
 assert.match(agentAdapter, /resultRevision -ne \[int64\]\$handoff\.transcript_revision/);
-assert.doesNotMatch(runtime.slice(-300), /\bexport\s*\{/i, "Vendored runtime bridge must be classic-script loadable");
+assert.match(runtime, /version\s*=\s*"1\.30\.0"/, "Vendored ONNX Runtime Web must be the LayerNormFusion-fixed version");
+assert.match(runtime, /version:\s*"3\.8\.1"/, "Transformers.js must remain on the model-compatible 3.8.1 line");
+assert.match(runtime, /export\s*\{/, "Vendored runtime must expose its ESM API to the module worker");
+assert.ok(fs.existsSync(path.join(root, "Antigravity_Meetings", "vendor", "ort-wasm-simd-threaded.jsep.mjs")), "Matching JSEP ESM runtime is served by the website");
+assert.doesNotMatch(runtime, /1\.22\.0-dev\.20250409/, "Old ONNX Runtime must not be bundled alongside the fixed runtime");
+assert.equal(runtimeManifest.transformersJs, "3.8.1");
+assert.equal(runtimeManifest.onnxRuntimeWeb, "1.30.0");
+for (const [asset, expectedHash] of Object.entries(runtimeManifest.assets)) {
+  const assetPath = path.join(root, "Antigravity_Meetings", "vendor", asset);
+  const actualHash = crypto.createHash("sha256").update(fs.readFileSync(assetPath)).digest("hex");
+  assert.equal(actualHash, expectedHash, `Vendored runtime asset hash mismatch: ${asset}`);
+}
 assert.match(dataContract, /Dashboard 是 `stt\/queue\/stt_state\.json`/);
 assert.match(dataContract, /It contains no base64/);
 assert.match(dataContract, /confidence 低於 0\.55 標記 `unknown`/);
@@ -169,6 +183,7 @@ Promise.all([verifyActivationRollback("constructor"), verifyActivationRollback("
 
 const wasm = fs.statSync(path.join(root, "Antigravity_Meetings", "vendor", "ort-wasm-simd-threaded.jsep.wasm"));
 assert.ok(wasm.size > 1_000_000, "Expected the pinned ONNX Runtime WASM asset");
+assert.ok(fs.statSync(runtimePath).size > 1_000_000, "Expected the bundled browser ESM runtime");
 console.log("PASS: Dashboard-to-STT audio stays in transferable worker memory; app-owned code exposes no direct network transport; Agent handoff serializes transcript text only.");
 console.log("LIMIT: vendored runtime downloads models/WASM; this static check does not inspect runtime network requests or packet contents.");
 console.log("PASS local STT static data-contract checks (does not verify browser inference or real transcription)");

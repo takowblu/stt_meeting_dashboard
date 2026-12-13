@@ -7,7 +7,7 @@
 ## 範圍與寫入者
 
 - PM 透過 Dashboard 啟用或停止本機 STT；不安裝 Python、FFmpeg 或本機服務。停用只停止 Worker，保留 Chrome 模型快取與工作區資料。
-- Transformers.js 3.8.1 與 ONNX Runtime Web 1.22.0-dev.20250409-89f8206ba4 runtime 隨專案提供；套件授權檔與來源見 `Antigravity_Meetings/vendor/README.md`。模型只在啟用時從固定 Hub revision 下載至瀏覽器快取。下載／推論錯誤須留在 Dashboard 顯示。
+- Transformers.js 3.8.1 與 ONNX Runtime Web 1.30.0 runtime 隨專案提供；套件授權檔與來源見 `Antigravity_Meetings/vendor/README.md`。模型只在啟用時從固定 Hub revision 下載至瀏覽器快取。下載／推論錯誤須留在 Dashboard 顯示。
 - 音訊只能從 Dashboard 以 File System Access API 在本機讀取。STT Worker 不得向 Agent handoff 音訊位元組；Agent handoff 只含逐字文字與必要來源中繼資料。
 - Dashboard 是 `stt/queue/stt_state.json`、`stt/transcripts/*.json`、`transcript_handoff/*.json` 唯一寫入者。不得把這些欄位寫入 Worker 的 `session_state.json` 或 PM 的 `pm_state.json`。
 - Agent 文字分析仍由獨立 Agent session 消費 handoff；本契約不啟動／呼叫模型 Agent。`agent_pipeline/workspace_agent_worker.ps1` 提供 30 秒工作區掃描，匯入 Agent session 寫入各場 `analysis_handoff/` 的結果；輸入、結果與 Worker revision 狀態都在檔案中，程序重啟後可續跑。Agent session 本身仍須保持 active 並依 `analysis_prompt_template.md` 產生結果。
