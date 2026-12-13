@@ -16,7 +16,7 @@
 
 | 路徑 | 模型 | revision | 用途／授權檢查 |
 |---|---|---|---|
-| 初始稿優選（WebGPU） | `onnx-community/whisper-large-v3-turbo_timestamped` | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | WebGPU 使用 `q4f16`；多語時間戳辨識；來源模型 OpenAI Whisper 採 MIT。 |
+| 初始稿優選（WebGPU） | `onnx-community/whisper-large-v3-turbo_timestamped` | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | WebGPU 使用 `q4`；多語時間戳辨識；來源模型 OpenAI Whisper 採 MIT。 |
 | 同一 ASR adapter（WASM／CPU fallback） | `onnx-community/whisper-large-v3-turbo_timestamped` | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | WASM 使用 `q8`；不載入第二個 ASR 模型。 |
 | 備案（需另行核准評估） | `markno5/Breeze-ASR-25-ONNX` | `0b36e70f4eeb88a5c0c14124cdf530511bb222e3` | 不與優選模型並行；不自動切換；初始化、品質與效能仍未通過驗收。 |
 | 已保存音檔的講者分群 | `onnx-community/pyannote-segmentation-3.0` | `733a93b6473d019a773298e08cefa686894b1854` | Hub metadata 標示 MIT；ASR 啟動時不載入，只有佇列處理已保存的音檔分段時才按需載入；即時麥克風短視窗不跨窗分群，講者標為未知。 |
@@ -24,6 +24,8 @@
 Runtime 套件授權檔位於 `Antigravity_Meetings/vendor/`。模型首次下載總量尚未實測，Dashboard 須在模型 metadata／實際下載進度驗證前避免顯示猜測容量。模型 revision 固定；MVP 不提供更新。
 
 初始稿優選為固定 revision 的 large-v3-turbo。WebGPU 載入或推論不可用時，只可用同一模型及 revision 的 WASM／CPU adapter；逐字稿 metadata 記錄實際 device、model 與 revision。優選路徑不可用時不自動載入 Breeze；備案須另有產品決定。啟用本機 STT 先載入 ASR；Live streaming worker 處理閒置的已保存音檔佇列時才按需載入 pyannote，若載入或分群失敗仍保留 ASR 逐字稿並將講者標記未知。佇列與即時串流共用單一 worker，麥克風或 OPFS file-stream 使用中時暫停佇列，避免併發推論。fallback 仍受佇列最多三次政策約束，實際瀏覽器相容性與品質依 #11／#23／#28 各自驗收。
+
+2026-12-13 使用同一固定 revision 與正確端序的合成 PCM WAV，在可見 IAB 比較 `q4f16` 與 `q4`：`q4f16` 產生混合文字與 U+FFFD；`q4` 對單句已知文字輸出完全相符的簡體中文，辨識耗時 19.8 秒。這支持將 WebGPU dtype 改為 `q4`，但單一合成句和 IAB 不足以驗收目標桌面 Chrome 的品質、即時效能或跨平台相容性。
 
 ## 持久佇列
 
