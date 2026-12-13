@@ -23,11 +23,34 @@ The visible ChatGPT in-app Chromium page (not standalone desktop Chrome) ran the
 
 All three used the same 9,367.75 ms input and had no invalid or out-of-range timestamps. q4 repeated the same text; on this one synthetic sentence it was closer to the expected words than q8. Both paths were slower than real time (about 2.2–2.5× for q4 and 13.9× for q8). This is a useful same-input backend comparison, not a Mandarin quality pilot, live scheduler test, physical microphone test, or acceptance evidence for standalone Chrome / Apple Silicon / Windows.
 
+## 60-second scheduler benchmark
+
+The **60-second sliding-window** button exercises the product `LocalSttStream.createStreamingRun`, persisted-PCM inference pump, fixed 5-second scheduler, actual Worker, and OPFS run store. It repeats the fixed resampled phrase into exactly 60 seconds of 16 kHz PCM, writes one-second blocks to OPFS on a one-second cadence, and lets the inference pump consume persisted audio independently. It records per-window wall time versus the 5-second arrival interval, average and maximum window latency, queued-audio duration when the feed ends, catch-up and EOF-finalization time, total real-time factor, and the finalized OPFS checkpoint. The page removes only its uniquely named synthetic run after it captures the result.
+
+This is a diagnostic, not a product acceptance gate: repeated TTS does not establish recognition quality; in-app Chromium does not establish standalone Chrome support; and #28's product latency threshold is still pending. It does show whether the current scheduler accumulates backlog on the tested browser/device and whether final audio reaches a durable checkpoint.
+
+### Observed run (2026-12-13)
+
+Ran visibly in ChatGPT's in-app Chromium (not standalone desktop Chrome); hardware identity was not captured. The Worker selected WebGPU/q4 for the pinned large-v3-turbo timestamped revision. The generated 60-second PCM hash was `1f53b8828edaaa4bc6489c9d2e137cf17f4ed4ffffd22e1e1e21b05b9c505184`; the repeated 9,367.75 ms utterance PCM hash was `7450759365e8628ad9032685c18a42e5bf1f0b80a05452c773daf3b07dc4118a`.
+
+| Measure | Result |
+|---|---:|
+| Input feed | 60,000.3 ms (timed from first one-second OPFS block to feed end) |
+| Scheduled windows | 12; 5,000 ms hop, 2,000 ms left context, 200 ms lookahead |
+| Window inference wall time | average 18,702 ms; range 17,979–19,289 ms |
+| Average inference / hop | 3.74× |
+| Backlog when input ended | 45,000 ms; only 15,000 ms read and 10,000 ms committed |
+| Time from feed end to catch up and finalize | 169,892 ms, including an 18,004 ms final EOF window |
+| Total wall time / real-time factor | 229,893 ms / 3.83× |
+| OPFS final checkpoint | `finalized`, transcript durable, source cursor 60,000 ms, 12 windows, 152 transcript rows, no failed windows; diagnostic run removed |
+
+All twelve window inference times (ms): `18313, 18565, 18511, 18919, 18586, 19040, 18483, 19289, 19181, 18901, 18665, 17979`. The actual 5-second scheduler therefore does not keep up on this browser/device. It does persist the entire synthetic source and finalize it after about 2 minutes 50 seconds of catch-up; this validates the scheduler-to-OPFS drain path under load, not live-latency acceptance or recognition quality. The uniquely named synthetic OPFS run was removed after capturing results, and test port 8766 was closed.
+
 ## Browser procedure
 
-Serve the repository root from `localhost` and open `index.html` in the target Chrome. The page uses the product `local_stt_worker.js`, the pinned model revision, and the product `LocalSttStream.resampleMonoLinear` function. It logs the source hash, resampled hash, selected backend/dtype/model revision, raw text, timestamped segments, and inference duration. Run the same button repeatedly to check deterministic input/output behavior; use q4 WebGPU and q8 WASM buttons to compare both dtypes against the same prepared Float32 buffer.
+Serve the repository root from `localhost` and open `index.html` in the target Chrome. The page uses the product `local_stt_worker.js`, the pinned model revision, and the product `LocalSttStream.resampleMonoLinear` function. It logs the source hash, resampled hash, selected backend/dtype/model revision, raw text, timestamped segments, and inference duration. Run the same single-window button repeatedly to check deterministic input/output behavior; use q4 WebGPU and q8 WASM buttons to compare both dtypes against the same prepared Float32 buffer. Use the 60-second sliding-window button to inspect scheduled inference throughput, backlog, EOF drain, and the OPFS checkpoint.
 
-The test-only `diagnostic-device=wasm` URL parameter forces the worker's existing WASM/q8 path. The Dashboard never sets this parameter. This one-window diagnostic does not verify live scheduling, physical microphone capture, OPFS persistence, throughput during a meeting, or cross-platform acceptance.
+The test-only `diagnostic-device=wasm` URL parameter forces the worker's existing WASM/q8 path. The Dashboard never sets this parameter. The single-window diagnostic does not verify live scheduling, physical microphone capture, or cross-platform acceptance. The 60-second synthetic scheduler benchmark exercises actual OPFS persistence but does not use a physical microphone and does not establish cross-platform acceptance.
 
 To regenerate the source WAV on a Mac with the Meijia voice available:
 
