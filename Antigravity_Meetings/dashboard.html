@@ -43,8 +43,8 @@
       --badge-confirmed-text: #3B5E46;
 
       /* 字型與圓角規格 */
-      --font-sans: 'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-mono: 'JetBrains Mono', monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Heiti TC', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans CJK TC', 'Noto Sans TC', system-ui, sans-serif;
+      --font-mono: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
       --radius-card: 14px;
       --radius-control: 8px;
       --radius-pill: 999px;
@@ -3824,6 +3824,23 @@
       return transcript;
     }
 
+    async function persistNoSpeechOutcome(job, inference, target = null) {
+      const captured = resolveLocalSttTarget(target);
+      const sessionState = getLocalSttSessionState(captured);
+      const timestamp = new Date().toISOString();
+      job.status = "done";
+      job.completed_at = timestamp;
+      job.recognition_duration_ms = Number(inference.durationMs) || 0;
+      job.transcript_revision = 0;
+      job.outcome = "no_speech";
+      job.outcome_reason = inference.skipReason || "digital_silence";
+      delete job.error;
+      delete job.last_error;
+      delete job.recovery_error;
+      if (sessionState.queue.segments[job.segment_id]) sessionState.queue.segments[job.segment_id] = job;
+      await persistLocalSttQueue(captured);
+    }
+
     async function recoverLocalSttTranscriptCommits(target, dirs, queueState) {
       const sessionState = getLocalSttSessionState(target);
       let recovered = 0;
@@ -4526,6 +4543,13 @@
           }).catch(pending.reject);
           return;
         }
+        if (message.noSpeech === true) {
+          persistNoSpeechOutcome(pending.job, message, pending.target).then(() => {
+            setLocalSttStatus(`${message.segmentId} 未偵測到語音；靜音片段已記錄，未建立逐字稿。`);
+            pending.resolve();
+          }).catch(pending.reject);
+          return;
+        }
         const traditionalSegments = window.LocalSttTraditional.toTraditionalSegments(message.segments || []);
         persistTranscriptRevision(pending.job, traditionalSegments, message, pending.target).then(() => {
           const glossaryStatus = message.glossaryPromptStatus === "applied"
@@ -4584,7 +4608,7 @@
           if (!window.LocalSttTraditional?.ready) throw new Error("繁體中文轉換器未載入；為避免產生簡體逐字稿，本次不啟動 STT。");
           localSttStreamingMode = true;
           if (!currentTopicSlug || !currentSessionId || !isCurrentSessionModelReady()) throw new Error("請先選擇並載入有效場次；串流 run 會綁定目前場次。");
-          if (!window.isSecureContext) throw new Error("目前來源不是瀏覽器安全環境；請在 Chrome 實測 file:// 的 WebGPU/WASM 支援，這次不會改用本機服務。");
+          if (!window.isSecureContext) throw new Error("目前來源不是瀏覽器安全環境；請從 HTTPS 部署網址開啟網站。這次不會改用本機服務。");
           if (!window.Worker || !window.AudioContext || !crypto?.subtle) throw new Error("此瀏覽器缺少 Worker、音訊解碼或 SHA-256 支援。");
           if (!localSttStreamingMode) await loadLocalSttState();
           localSttEnabled = true;

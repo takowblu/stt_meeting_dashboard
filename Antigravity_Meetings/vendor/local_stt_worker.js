@@ -178,6 +178,17 @@ self.onmessage = async event => {
     const isStreamWindow = message.type === "transcribe_window";
     const segmentId = message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`;
     currentSegmentId = segmentId;
+    if (audio.length > 0 && audio.every(sample => sample === 0)) {
+      post("complete", {
+        segmentId,
+        ...(isStreamWindow ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}),
+        segments: [], noSpeech: true, skipReason: "digital_silence", durationMs: Math.round(performance.now() - started),
+        recognitionLanguage: ASR_LANGUAGE, ...activeConfig,
+        diarizationModel: DIARIZATION_MODEL, diarizationRevision: DIARIZATION_REVISION,
+        diarizationStatus: "skipped", diarizationError: null
+      });
+      return;
+    }
     if (!isStreamWindow && !(diarizationProcessor && diarizationModel)) await ensureDiarizationModel();
     let glossary = prepareGlossary(message);
     const diarizationPromise = isStreamWindow
