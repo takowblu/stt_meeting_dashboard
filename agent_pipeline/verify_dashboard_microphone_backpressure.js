@@ -270,6 +270,11 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   let committedCursorMs = 0;
   const store = {
     async initializeMicrophone() {},
+    async getMicrophonePcmSavedCursor() { return persisted.length; },
+    async markMicrophoneCaptureEndpoint(_id, endpointFrames) {
+      if (persisted.length > endpointFrames) throw new Error("synthetic PCM exceeds endpoint");
+      return { actualFrames: persisted.length, endpointFrames, status: persisted.length === endpointFrames ? "capture_saved" : "capture_partial" };
+    },
     async appendMicrophonePcm(_id, samples) {
       await new Promise(resolve => setTimeout(resolve, 2));
       if (failManifestAfterWrite && failAtSavedFrame !== null && persisted.length >= failAtSavedFrame) {
@@ -409,6 +414,11 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   assert.ok(lifecycle.indexOf("track-stop") >= 0 && lifecycle.indexOf("stop-confirm") > lifecycle.indexOf("track-stop"), "the main thread stops microphone tracks before confirming the endpoint to the Worklet");
   assert.equal(microphoneBeforeStop.stopRequested, true, "the Worklet backpressure warning enters the normal stop path while the saved backlog drains");
   assert.ok(microphoneBeforeStop, "the run remains represented while durable capture and transcript drain finish");
+  await stopDrain;
+  assert.equal(microphoneBeforeStop.opfsFinalizationStatus, "capture_saved_stt_draining", "a saved endpoint is reported separately while inference remains blocked");
+  assert.equal(microphoneBeforeStop.capture.state.finalizationPending, false, "slow inference does not mark OPFS finalization as unknown");
+  assert.ok(statusMessages.some(message => /原始音訊已保存至 12000 ms；逐字稿待完成/.test(message)), "Dashboard reports saved audio with transcript completion pending");
+  assert.equal(statusMessages.some(message => /OPFS 收尾待確認，保存狀態未知/.test(message)), false, "inference latency is not labeled as uncertain OPFS persistence");
   firstInference.resolve();
   await waitFor(() => microphoneBeforeStop.inferencePump.inferenceCursorFrames === expectedFrames, "sequential inference pump did not read the saved backlog after the slow call completed");
   await waitFor(() => api.getMicrophone() === null, "warning-triggered microphone stop did not finish after the saved backlog drained");
@@ -512,6 +522,7 @@ async function verifyBoundedPendingFinalizationResponse() {
   assert.ok(markerSnapshot, "the pending persistence marker is started at the bounded response deadline");
 
   append.resolve(4);
+  await capture.state.capturePromise;
   await capture.state.finishPromise;
   assert.equal(capture.state.finalizationPending, false, "late successful finalization clears the pending state");
   assert.equal(capture.state.savedCursorFrames, 4, "a late successful append advances the cursor only when it settles");
@@ -520,7 +531,44 @@ async function verifyBoundedPendingFinalizationResponse() {
   console.log("PASS: a hung append returns `finalization_pending` on the deadline without acking or advancing cursors; late success resumes finalization once.");
 }
 
+async function verifySlowInferenceIsNotOpfsFinalizationPending() {
+  const slowInference = deferred();
+  let captureSaved = null;
+  let pendingMarkerCalls = 0;
+  let finishCalls = 0;
+  const capture = Capture.createPcmCoordinator({
+    appendPcm: async (_samples, _sampleRate) => 4,
+    getDurableCursor: async () => 4,
+    inferencePump: {
+      inferenceCursorFrames: 0,
+      publishSavedCursor() {},
+      waitUntilCaughtUp() { return slowInference.promise; }
+    },
+    postToWorklet(message) { if (message.type === "ack") capture.handleMessage({ type: "drained" }); },
+    onCaptureSettled(state) { captureSaved = state; },
+    onFinalizationPending() { pendingMarkerCalls += 1; },
+    async finish(state) { finishCalls += 1; return { captureStatus: state.captureStatus }; }
+  });
+  capture.handleMessage({
+    type: "pcm", sourceStartFrame: 0, sourceEndFrame: 4, sampleRate: 4,
+    samples: Float32Array.from([0.1, 0.2, 0.3, 0.4]).buffer
+  });
+  capture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 4 });
+  capture.handleMessage({ type: "drained" });
+  const outcome = await capture.finishDrainWithin(5);
+  assert.equal(outcome.status, "capture_saved", "a fully saved capture returns before slow inference finishes");
+  assert.equal(captureSaved.captureStatus, "capture_saved");
+  assert.equal(captureSaved.durableCursorFrames, 4);
+  assert.equal(pendingMarkerCalls, 0, "slow inference never writes an OPFS finalization-pending marker");
+  assert.equal(finishCalls, 0, "transcript finalization remains pending until inference catches up");
+  slowInference.resolve();
+  await capture.state.finishPromise;
+  assert.equal(finishCalls, 1, "transcript finalization continues after the inference pump catches up");
+  console.log("PASS: slow inference leaves OPFS capture saved and returns before transcript drain; it does not create a false OPFS-pending state.");
+}
+
 verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference()
   .then(verifyCoordinatorStopsOnDelayedAppendWarning)
   .then(verifyBoundedPendingFinalizationResponse)
+  .then(verifySlowInferenceIsNotOpfsFinalizationPending)
   .catch(error => { console.error(error); process.exitCode = 1; });

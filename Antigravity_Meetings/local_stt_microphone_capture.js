@@ -16,7 +16,10 @@
       lostRange: null,
       error: null,
       finishPromise: null,
+      capturePromise: null,
       endpointFrames: null,
+      durableCursorFrames: null,
+      captureStatus: "recording",
       inFlightRange: null,
       backpressureStopRequested: false,
       finalizationPending: false,
@@ -26,9 +29,45 @@
     };
     const safeCursor = value => Number.isSafeInteger(value) && value >= 0;
 
+    function finishCapture() {
+      if (state.capturePromise) return state.capturePromise;
+      state.capturePromise = state.chain.then(async () => {
+        const endpointFrames = safeCursor(state.endpointFrames) ? state.endpointFrames : null;
+        const durableCursorFrames = typeof options.getDurableCursor === "function"
+          ? await options.getDurableCursor()
+          : state.savedCursorFrames;
+        if (!safeCursor(durableCursorFrames) || durableCursorFrames < state.savedCursorFrames) {
+          throw new Error("無法確認麥克風 PCM 的 OPFS 持久游標；保存狀態未知。");
+        }
+        state.durableCursorFrames = durableCursorFrames;
+        if (endpointFrames === null) {
+          state.captureStatus = "endpoint_unknown";
+          state.error = state.error || new Error("麥克風來源終點尚未由 AudioWorklet 確認。");
+        } else if (durableCursorFrames > endpointFrames) {
+          throw new Error(`OPFS 已保存至 ${durableCursorFrames} frame，超過確認的麥克風終點 ${endpointFrames} frame。`);
+        } else if (durableCursorFrames === endpointFrames) {
+          state.captureStatus = "capture_saved";
+        } else {
+          state.captureStatus = "capture_partial";
+          state.lostRange = state.lostRange || { sourceStartFrame: durableCursorFrames, sourceEndFrame: endpointFrames };
+          state.error = state.error || new Error(`OPFS 麥克風音訊只保存至 ${durableCursorFrames} frame；確認終點為 ${endpointFrames} frame。`);
+        }
+        const snapshot = { ...state, endpointFrames, durableCursorFrames, captureStatus: state.captureStatus };
+        await options.onCaptureSettled?.(snapshot);
+        state.finalizationPending = false;
+        return snapshot;
+      });
+      state.capturePromise.catch(() => {});
+      return state.capturePromise;
+    }
+
     function finishDrain() {
       if (state.finishPromise) return state.finishPromise;
-      state.finishPromise = state.chain.then(async () => {
+      state.finishPromise = finishCapture().catch(error => {
+        state.error = state.error || error;
+        state.captureStatus = "capture_unknown";
+        return { ...state, captureStatus: state.captureStatus };
+      }).then(async () => {
         try { await options.inferencePump.waitUntilCaughtUp(); }
         catch (error) { state.error = state.error || error; }
         return options.finish({ ...state });
@@ -69,17 +108,18 @@
           }
           resolve({ status: "finalization_pending", ...snapshot });
         }, deadline);
-        finishDrain().then(value => {
-          state.finalizationPending = false;
+        finishCapture().then(value => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve({ status: "finished", value });
+          resolve({ status: value.captureStatus, value });
         }, error => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve({ status: "finish_error", error });
+          state.captureStatus = "capture_unknown";
+          state.error = state.error || error;
+          resolve({ status: "capture_unknown", error });
         });
       });
       return state.finishResponsePromise;
@@ -155,6 +195,7 @@
     return {
       state,
       handleMessage,
+      finishCapture,
       finishDrain,
       finishDrainWithin,
       setError(error) { state.error = error || state.error; },

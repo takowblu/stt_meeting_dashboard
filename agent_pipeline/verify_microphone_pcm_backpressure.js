@@ -47,7 +47,7 @@ class FakeDirectoryHandle {
 
 async function verifyMicrophoneRecoveryOutcomes() {
   const sampleRate = 4;
-  const makeOptions = (durableFrames, endpointFrames = null) => {
+  const makeOptions = (durableFrames, endpointFrames = null, useManifestEndpoint = false) => {
     const source = Float32Array.from({ length: durableFrames }, (_, index) => index + 0.25);
     const pushed = [];
     let finishCalled = false;
@@ -56,14 +56,17 @@ async function verifyMicrophoneRecoveryOutcomes() {
       async reconcileMicrophonePcmManifest() { return { actualFrames: durableFrames, manifest: { saved_cursor_frames: durableFrames } }; },
       async readMicrophonePcm(_id, start, count) { return source.slice(start, start + count); }
     };
-    const finalizationMarker = endpointFrames === null ? null : {
+    const finalizationMarker = endpointFrames === null || useManifestEndpoint ? null : {
       recording_id: "mic-recovery", status: "finalization_pending", source_endpoint_frames: endpointFrames,
       durable_cursor_frames: Math.min(durableFrames, endpointFrames), sample_rate: sampleRate
     };
     return {
       pushed, get finishCalled() { return finishCalled; }, get pauseMetadata() { return pauseMetadata; },
       options: {
-        store, recordingId: "mic-recovery", manifest: { recording_id: "mic-recovery", source_kind: "microphone_pcm", sample_rate: sampleRate },
+        store, recordingId: "mic-recovery", manifest: {
+          recording_id: "mic-recovery", source_kind: "microphone_pcm", sample_rate: sampleRate,
+          ...(useManifestEndpoint && endpointFrames !== null ? { capture_endpoint_frames: endpointFrames, capture_status: durableFrames === endpointFrames ? "capture_saved" : "capture_partial" } : {})
+        },
         checkpoint: { recording_id: "mic-recovery", source_cursor_ms: 0, window_seq: 0 },
         initialSnapshot: { recording_id: "mic-recovery", window_seq: 0 }, finalizationMarker,
         leftContextMs: 0,
@@ -83,6 +86,22 @@ async function verifyMicrophoneRecoveryOutcomes() {
   assert.equal(completed.status, "finalized", "a confirmed endpoint fully present in OPFS can be finalized after reload");
   assert.equal(complete.finishCalled, true);
   assert.equal(complete.pushed.length, 8);
+
+  const manifestComplete = makeOptions(8, 8, true);
+  const manifestRecovered = await Stream.recoverMicrophonePcmRun(manifestComplete.options);
+  assert.equal(manifestRecovered.status, "finalized", "a confirmed manifest endpoint survives reload without a pending sidecar");
+  assert.equal(manifestComplete.finishCalled, true);
+  assert.equal(manifestComplete.pushed.length, 8);
+
+  const endpointSidecar = makeOptions(8);
+  endpointSidecar.options.captureEndpoint = {
+    recording_id: "mic-recovery", status: "capture_saved", endpoint_frames: 8,
+    durable_cursor_frames: 8, sample_rate: sampleRate
+  };
+  const sidecarRecovered = await Stream.recoverMicrophonePcmRun(endpointSidecar.options);
+  assert.equal(sidecarRecovered.status, "finalized", "a separately persisted capture endpoint survives a failed manifest update");
+  assert.equal(endpointSidecar.finishCalled, true);
+  assert.equal(endpointSidecar.pushed.length, 8);
 
   const knownTail = makeOptions(5, 8);
   const paused = await Stream.recoverMicrophonePcmRun(knownTail.options);
@@ -183,11 +202,33 @@ async function verify() {
   });
   assert.equal(await indexFailureStore.getMicrophonePcmSavedCursor(indexFailureRunId), 5, "the actual saved prefix includes audio whose manifest update failed");
   assert.deepEqual(await indexFailureStore.readMicrophonePcm(indexFailureRunId, 3, 2), new Float32Array([0.4, 0.5]), "the exact saved-audio boundary remains readable");
+  const endpointRunId = "mic-capture-endpoint";
+  await indexFailureStore.initializeMicrophone(endpointRunId, { topic_slug: "synthetic", session_id: "capture-endpoint", sample_rate: sampleRate });
+  await indexFailureStore.appendMicrophonePcm(endpointRunId, Float32Array.from([0.1, 0.2, 0.3, 0.4]), sampleRate);
+  const captureState = await indexFailureStore.markMicrophoneCaptureEndpoint(endpointRunId, 4, sampleRate);
+  assert.equal(captureState.status, "capture_saved", "a fully durable endpoint is recorded in the source manifest");
+  assert.equal(captureState.manifest.capture_endpoint_frames, 4);
+  assert.equal(captureState.manifest.saved_cursor_frames, 4);
+  const sidecarRunId = "mic-endpoint-sidecar";
+  await indexFailureStore.initializeMicrophone(sidecarRunId, { topic_slug: "synthetic", session_id: "endpoint-sidecar", sample_rate: sampleRate });
+  await indexFailureStore.appendMicrophonePcm(sidecarRunId, Float32Array.from([0.5, 0.6, 0.7, 0.8]), sampleRate);
+  const sidecarNamespace = await indexFailureRoot.getDirectoryHandle("local-stt-stream-v1");
+  const sidecarDirectory = await sidecarNamespace.getDirectoryHandle(sidecarRunId);
+  (await sidecarDirectory.getFileHandle("recording-manifest.json")).failNextWrite = true;
+  const sidecarCapture = await indexFailureStore.markMicrophoneCaptureEndpoint(sidecarRunId, 4, sampleRate);
+  assert.ok(sidecarCapture.manifestError, "manifest-index failure is reported after the independent endpoint sidecar is durable");
+  const sidecarJson = JSON.parse(await (await sidecarDirectory.getFileHandle("capture-endpoint.json")).getFile().then(file => file.text()));
+  assert.equal(sidecarJson.endpoint_frames, 4);
+  const listedSidecarRun = (await indexFailureStore.listRuns()).find(item => item.recording_id === sidecarRunId);
+  assert.equal(listedSidecarRun.capture_endpoint_confirmed, true, "run listing recognizes the endpoint sidecar after manifest failure");
+  assert.equal(listedSidecarRun.capture_saved_stt_draining, true, "saved audio remains recoverable after manifest failure");
   console.log("PASS: 12 seconds of synthetic PCM persist during deliberately slow inference; bounded sequential OPFS reads reproduce every sample and both cursors converge.");
   console.log("PASS: simulated OPFS write failure reports the exact saved frame/time boundary and does not claim the failed block is recoverable.");
   console.log("PASS: a manifest-index failure reports audio that reached OPFS as saved and exposes its exact frame/time cursor.");
   console.log("PASS: a separate finalization marker records endpoint and durable cursor without overwriting the transcript checkpoint.");
   console.log("PASS: reload reconciliation derives complete Float32 frames from the PCM file and safely rebases the manifest cursor.");
+  console.log("PASS: a confirmed capture endpoint and durable frame cursor are persisted in the manifest for reload recovery.");
+  console.log("PASS: an independent capture-endpoint sidecar survives manifest-index failure and remains available to reload recovery.");
   console.log("LIMIT: synthetic storage and inference only; no real microphone, browser OPFS, Chrome timing, or ASR model behavior is covered.");
 }
 
