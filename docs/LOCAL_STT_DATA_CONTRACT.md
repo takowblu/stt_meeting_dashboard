@@ -27,6 +27,8 @@ Runtime 套件授權檔位於 `Antigravity_Meetings/vendor/`。模型首次下�
 
 2026-12-13 使用同一固定 revision 與正確端序的合成 PCM WAV，在可見 IAB 比較 `q4f16` 與 `q4`：`q4f16` 產生混合文字與 U+FFFD；`q4` 對單句已知文字輸出完全相符的簡體中文，辨識耗時 19.8 秒。這支持將 WebGPU dtype 改為 `q4`，但單一合成句和 IAB 不足以驗收目標桌面 Chrome 的品質、即時效能或跨平台相容性。
 
+2026-12-13 以固定測試音訊 [known_mandarin_utterance.wav](../test_workspace/local_stt/q4-runtime-ab/known_mandarin_utterance.wav) 做 q4 runtime A/B。音訊為合成國語句「會議測試，請在明天下午三點前確認預算，並通知負責人。」；SHA-256 為 `2b8a724be6258799bd2400decc33d3c89cfb16fa9bc96b7959c398e53de077f9`。在同一可見 IAB、同一 WebGPU 裝置、模型 revision 與 timestamp frame scale 下，比較舊 Transformers.js 3.8.1 + ONNX Runtime Web 1.22.0-dev 和目前 Transformers.js 3.8.1 + ONNX Runtime Web 1.30.0。兩者輸出相同的 40 個 token IDs、相同解碼文字與 timestamp chunks；沒有 U+FFFD，chunks 串接結果等於完整文字。輸出為「会议测试,请在明天下午3点前确认预算,并通知负责人。」。這只表示該固定合成語音在該次 IAB q4 對照中沒有 runtime 差異，不能排除其他音訊或裝置觸發問題，也不構成目標桌面 Chrome 驗收。
+
 ## 持久佇列
 
 `stt/queue/stt_state.json` 的頂層欄位：
