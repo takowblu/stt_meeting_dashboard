@@ -12,6 +12,21 @@ if (!fs.existsSync(path.join(sourceRoot, "dashboard.html"))) {
   throw new Error(`Dashboard source not found: ${sourceRoot}`);
 }
 const dashboard = fs.readFileSync(path.join(sourceRoot, "dashboard.html"), "utf8");
+const browserResourceTags = [...dashboard.matchAll(/<(script|link|iframe|img|audio|video|source|object|embed)\b[^>]*>/gi)];
+for (const [tag, tagName] of browserResourceTags) {
+  const urlAttributes = [...tag.matchAll(/\b(src|href|poster|data)\s*=\s*(["'])(.*?)\2/gi)];
+  for (const [, attribute, , url] of urlAttributes) {
+    if (/^(?:https?:)?\/\//i.test(url.trim())) {
+      throw new Error(`External browser resource is not allowed in the static site: <${tagName} ${attribute}="${url}">`);
+    }
+    if (tagName.toLowerCase() === "script" && attribute.toLowerCase() === "src" && !url.startsWith("./")) {
+      throw new Error(`Dashboard scripts must be bundled as local relative assets: ${url}`);
+    }
+  }
+}
+if (/@import\s+(?:url\()?\s*["']?https?:\/\/|url\(\s*["']?https?:\/\//i.test(dashboard)) {
+  throw new Error("External stylesheets and CSS resources are not allowed in the static site.");
+}
 const scriptPaths = [...dashboard.matchAll(/<script\b[^>]*\bsrc=["']\.\/([^"']+)["'][^>]*>/gi)]
   .map(match => match[1].split("?", 1)[0]);
 if (!scriptPaths.length) throw new Error("Dashboard has no local script dependencies.");
