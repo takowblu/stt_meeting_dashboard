@@ -32,7 +32,7 @@ flowchart LR
 1. 定位目標場次目錄：`Antigravity_Meetings/topics/<topic_slug>/sessions/<session_id>/`。
    * Worker 與場次管理工具會驗證 `topic_slug`／`session_id` 是單一路徑元件，並解析 WorkspaceRoot 及既有 path segment 的 Junction／symbolic link；若解析後超出呼叫者指定的 WorkspaceRoot，會在讀寫／建立檔案前拒絕。WorkspaceRoot 本身可為使用者選定的 alias，仍以其解析後位置作為 trust boundary。無法可靠解析的 reparse point fail closed。
    * OneDrive／Files On-Demand 等同步 provider 的 reparse point 行為未保證；若連結無法解析，場次操作會失敗。此檢查也不防止驗證後遭併發程序替換目錄的 TOCTOU race。
-2. 掃描 `audio/inbox/`，篩選 `.webm`、`.wav`、`.mp3`、`.m4a` 或 `.ogg` 音檔。看板的本機音檔匯入會播放來源檔並依切檔間隔轉成獨立 WebM；不得把整份來源檔直接改副檔名冒充 WebM。
+2. 掃描 `audio/inbox/`，篩選 `.webm`、`.wav`、`.mp3`、`.m4a` 或 `.ogg` 音檔。來源音訊只能在瀏覽器本機處理；匯入不可將聲音路由至喇叭。現行 WAV／MP3／OGG 相容路徑以 Web Audio `MediaStreamDestination` 產生穩定的本機串流，再依切檔間隔保存 WebM；此相容路徑仍待 #11 逐步併入共用 streaming pipeline。不得把整份來源檔直接改副檔名冒充 WebM。
 3. 若音檔旁存在 `<audio-file-name>.source.json`，先驗證其 schema version、segment ID、音檔名、來源檔名、來源 SHA-256 及正數的來源起訖時間。欄位損壞、識別不符或來源區間無效時 fail closed，保留音檔於 inbox，不分析、不發布、不歸檔。sidecar 格式為：
    ```json
    {
