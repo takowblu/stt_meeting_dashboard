@@ -28,6 +28,12 @@ assert.ok(writerStart >= 0 && writerEnd > writerStart, "PM writer exists");
 assert.ok(exportStart >= 0 && exportEnd > exportStart, "export handler exists");
 assert.ok(archiveStart >= 0 && archiveEnd > archiveStart, "archive handler exists");
 assert.ok(createSessionStart >= 0 && createSessionEnd > createSessionStart, "session creation handler exists");
+assert.equal((html.match(/BrowserAgentResultPipeline\.initializeSessionState\(/g) || []).length, 2,
+  "both new-session bootstrap paths delegate Worker-state creation to the pipeline");
+assert.equal((html.match(/writeBackWorkspaceIndex\([^\n]*throwOnFailure:\s*true/g) || []).length, 2,
+  "both new-session bootstrap paths treat workspace-index persistence as part of creation");
+assert.doesNotMatch(html, /getFileHandle\(["']session_state\.json["'],\s*\{\s*create:\s*true\s*\}\)/,
+  "Dashboard UI must not create or write the Worker-owned session_state.json directly");
 assert.ok(renameSpeakerStart >= 0 && renameSpeakerEnd > renameSpeakerStart, "speaker rename handler exists");
 assert.ok(pmLoadStart >= 0 && pmLoadEnd > pmLoadStart, "PM sidecar reader exists");
 assert.ok(pmIdentityStart >= 0 && pmIdentityEnd > pmIdentityStart, "PM sidecar identity validator exists");
@@ -247,10 +253,31 @@ async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
   };
   const recordingCancellations = [];
   const document = { getElementById: id => fields[id] || { classList: { remove() {} } } };
+  function fakeDirectory(name) {
+    return {
+      name,
+      kind: "directory",
+      async getDirectoryHandle(childName) { return fakeDirectory(childName); },
+      async getFileHandle(fileName) {
+        return { name: fileName, async createWritable() { return { write: async () => {}, close: async () => {} }; } };
+      }
+    };
+  }
+  const fakeRoot = fakeDirectory("synthetic-root");
+  const window = {
+    BrowserAgentResultPipeline: {
+      async initializeSessionState(options) {
+        assert.equal(options.topicSlug, "alpha");
+        assert.equal(options.sessionId, "new-session");
+        return { created: true };
+      }
+    },
+    BrowserWorkspaceStore: { async saveSessionData() { return true; } }
+  };
   const source = html.slice(createSessionStart, createSessionEnd);
   const api = new Function(
     "document", "authorizeDirectory", "writeBackWorkspaceIndex", "closeManagementModal",
-    "renderTopicAndSessionSelectors", "refreshDashboardData", "showToast", "alert", "initialIndex", "sourceData", "cancelPendingRecordingStart", `
+    "renderTopicAndSessionSelectors", "refreshDashboardData", "showToast", "alert", "initialIndex", "sourceData", "cancelPendingRecordingStart", "window", `
       let currentTopicSlug = "alpha";
       let currentSessionId = "session-a";
       let currentSessionData = sourceData;
@@ -279,15 +306,13 @@ async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
     () => {},
     index,
     sourceData,
-    reason => recordingCancellations.push(reason)
+    reason => recordingCancellations.push(reason),
+    window
   );
 
   const operation = api.submitCreateSession();
   api.switchToB();
-  authorization.resolve({
-    name: "synthetic-root",
-    async getDirectoryHandle() { throw new Error("synthetic file-write fallback"); }
-  });
+  authorization.resolve(fakeRoot);
   await operation;
   const created = index.topics[0].sessions[0];
   assert.deepEqual(recordingCancellations, ["主題或場次已切換；待啟動錄音已取消。"],
@@ -295,6 +320,86 @@ async function verifySessionCarryOverKeepsCapturedSourceAfterSwitch() {
   assert.equal(created.session_id, "new-session");
   assert.equal(created.carried_over_count, 1, "the new session uses A's captured pending item count after switching to B");
   assert.equal(sourceData.pending_items[0].source_session, undefined, "the original A source object remains unchanged");
+}
+
+async function verifySessionCreationRollsBackAndRetriesAfterIndexFailure() {
+  const index = { topics: [{ topic_slug: "alpha", topic_name: "Alpha", sessions: [] }] };
+  const fields = {
+    newSessionTopic: { value: "alpha" },
+    newSessionId: { value: "new-session" },
+    newSessionTitle: { value: "New session" },
+    newSessionDate: { value: "2026-11-25" },
+    newSessionCarryOver: { checked: false }
+  };
+  const writeMessages = [];
+  const rollbackCalls = [];
+  let indexWriteCount = 0;
+  let failFirstIndexWrite = true;
+  function fakeDirectory(name) {
+    return {
+      name,
+      kind: "directory",
+      async getDirectoryHandle(childName) { return fakeDirectory(childName); },
+      async getFileHandle(fileName) {
+        return { name: fileName, async createWritable() { return { write: async () => {}, close: async () => {} }; } };
+      }
+    };
+  }
+  const window = {
+    BrowserAgentResultPipeline: {
+      async initializeSessionState() {
+        return { created: true, state: { schema_version: 2, topic_slug: "alpha", session_id: "new-session", version: 1, processed_files: [] } };
+      },
+      async rollbackSessionInitialization(options) {
+        rollbackCalls.push(options);
+        return { removed: true };
+      }
+    },
+    BrowserWorkspaceStore: { async saveSessionData() { return true; } }
+  };
+  const sourceData = { topic_slug: "alpha", session_id: "session-a", pending_items: [], speakers: [] };
+  const source = html.slice(createSessionStart, createSessionEnd);
+  const api = new Function(
+    "document", "authorizeDirectory", "writeBackWorkspaceIndex", "closeManagementModal",
+    "renderTopicAndSessionSelectors", "refreshDashboardData", "showToast", "alert", "initialIndex",
+    "sourceData", "cancelPendingRecordingStart", "window", `
+      let currentTopicSlug = "alpha";
+      let currentSessionId = "session-a";
+      let currentSessionData = sourceData;
+      let currentWorkspaceIndex = initialIndex;
+      let rootDirHandle = null;
+      function isCurrentSessionModelReady() { return true; }
+      async function ensureDirectoryAuthorized() { rootDirHandle = await authorizeDirectory(); }
+      ${source}
+      return { submitCreateSession, getTarget: () => ({ topic: currentTopicSlug, session: currentSessionId }) };
+    `
+  )(
+    { getElementById: id => fields[id] || { classList: { remove() {} } } },
+    async () => fakeDirectory("synthetic-root"),
+    async targetIndex => {
+      assert.equal(targetIndex, index);
+      indexWriteCount += 1;
+      if (failFirstIndexWrite) {
+        failFirstIndexWrite = false;
+        throw new Error("synthetic workspace index failure");
+      }
+    },
+    () => {}, () => {}, () => {}, message => writeMessages.push(message), () => {}, index,
+    sourceData, () => {}, window
+  );
+
+  assert.equal(await api.submitCreateSession(), false, "workspace-index failure aborts session creation");
+  assert.deepEqual(index.topics[0].sessions, [], "failed creation is not left in the workspace index");
+  assert.equal(indexWriteCount, 1, "the failing index write is included in the creation transaction");
+  assert.deepEqual(api.getTarget(), { topic: "alpha", session: "session-a" }, "failed creation does not switch the active session");
+  assert.equal(rollbackCalls.length, 1, "the exact initial Worker state is sent to guarded pipeline rollback");
+  assert.equal(rollbackCalls[0].sessionId, "new-session");
+  assert.match(writeMessages[0], /新場次初始化失敗/);
+
+  await api.submitCreateSession();
+  assert.equal(indexWriteCount, 2, "same-page retry can write the workspace index after rollback");
+  assert.equal(index.topics[0].sessions.length, 1, "retry inserts exactly one session entry");
+  assert.deepEqual(api.getTarget(), { topic: "alpha", session: "new-session" }, "retry switches only after persistence succeeds");
 }
 
 async function verifySpeakerRenameStartsWritesForCapturedSource() {
@@ -758,6 +863,7 @@ Promise.all([
   verifyWorkspaceReadIsBoundToLatestSameSessionLoad(),
   verifyArchiveConfirmationRejectsChangedSession(),
   verifySessionCarryOverKeepsCapturedSourceAfterSwitch(),
+  verifySessionCreationRollsBackAndRetriesAfterIndexFailure(),
   verifySpeakerRenameStartsWritesForCapturedSource(),
   verifyIdentityMismatchFailureAndNoSessionStayLocked(),
   verifySameIdentityReloadRejectsStaleWorkspaceReadAndIndexMismatch(),

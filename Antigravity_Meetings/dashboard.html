@@ -7811,18 +7811,27 @@
       }
     }
 
-    async function writeBackWorkspaceIndex(workspaceIndex = currentWorkspaceIndex, rootHandle = rootDirHandle) {
-      if (!workspaceIndex) return;
+    async function writeBackWorkspaceIndex(workspaceIndex = currentWorkspaceIndex, rootHandle = rootDirHandle, options = {}) {
+      const throwOnFailure = options?.throwOnFailure === true;
+      if (!workspaceIndex) {
+        if (throwOnFailure) throw new Error("工作區索引尚未載入；無法完成場次建立。");
+        return false;
+      }
       workspaceIndex.last_updated = new Date().toISOString();
 
       if (rootHandle) {
         try {
           const saved = await window.BrowserWorkspaceStore.saveWorkspaceIndex(rootHandle, workspaceIndex);
           showToast(`📑 全域工作區索引已保存 (${saved.fileName})。`);
+          return true;
         } catch (e) {
           console.warn("回寫 workspace_index 失敗:", e);
+          if (throwOnFailure) throw e;
+          return false;
         }
       }
+      if (throwOnFailure) throw new Error("沒有可寫入的工作區；無法完成場次建立。");
+      return false;
     }
 
     function renderTranscripts() {
@@ -8955,6 +8964,7 @@
       topic.sessions.unshift(newSessionMeta);
 
       if (rootHandle) {
+        let initializedWorkerState = null;
         try {
           let base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
           const topicsH = await base.getDirectoryHandle("topics", { create: true });
@@ -8968,19 +8978,11 @@
           await sessionH.getDirectoryHandle("segments", { create: true });
           await sessionH.getDirectoryHandle("_conflicts", { create: true });
 
-          const stateData = {
-            schema_version: 2,
-            session_id: sessionId,
-            topic_slug: topicSlug,
-            title: title,
-            created_at: new Date().toISOString(),
-            version: 1,
-            processed_files: []
-          };
-          const stateFileH = await sessionH.getFileHandle("session_state.json", { create: true });
-          const stW = await stateFileH.createWritable();
-          await stW.write(JSON.stringify(stateData, null, 2));
-          await stW.close();
+          const workerState = await window.BrowserAgentResultPipeline.initializeSessionState({
+            rootHandle, topicSlug, sessionId, title
+          });
+          if (!workerState.created) throw new Error("已存在相同場次的 Worker 狀態；為避免覆寫，取消建立。");
+          initializedWorkerState = workerState.state;
 
           const pmStateHandle = await sessionH.getFileHandle("pm_state.json", { create: true });
           const pmWriter = await pmStateHandle.createWritable();
@@ -9028,12 +9030,26 @@
             }] : []
           };
           await window.BrowserWorkspaceStore.saveSessionData(rootHandle, topicSlug, sessionId, initialDashData);
+          await writeBackWorkspaceIndex(workspaceIndex, rootHandle, { throwOnFailure: true });
         } catch (e) {
           console.warn("寫入新場次資料夾失敗:", e);
+          let rollbackNotice = "";
+          if (initializedWorkerState) {
+            try {
+              const rollback = await window.BrowserAgentResultPipeline.rollbackSessionInitialization({
+                rootHandle, topicSlug, sessionId, expectedState: initializedWorkerState
+              });
+              if (!rollback.removed && rollback.reason !== "missing") rollbackNotice = " Worker 狀態已變更，已保留供檢查。";
+            } catch (rollbackError) {
+              rollbackNotice = ` Worker 狀態回復失敗，已保留供檢查：${rollbackError.message || rollbackError}`;
+            }
+          }
+          const insertedIndex = topic.sessions.indexOf(newSessionMeta);
+          if (insertedIndex >= 0) topic.sessions.splice(insertedIndex, 1);
+          showToast(`⛔ 新場次初始化失敗，尚未切換或更新索引：${e.message || e}${rollbackNotice}`, "warning");
+          return false;
         }
       }
-
-      await writeBackWorkspaceIndex(workspaceIndex, rootHandle);
 
       if (topicSlug !== currentTopicSlug || sessionId !== currentSessionId) cancelPendingRecordingStart("主題或場次已切換；待啟動錄音已取消。");
       currentTopicSlug = topicSlug;
@@ -9090,6 +9106,7 @@
       currentWorkspaceIndex.topics.push(newTopic);
 
       if (rootDirHandle) {
+        let initializedWorkerState = null;
         try {
           let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
           const topicsH = await base.getDirectoryHandle("topics", { create: true });
@@ -9113,18 +9130,14 @@
           await sessionH.getDirectoryHandle("segments", { create: true });
           await sessionH.getDirectoryHandle("_conflicts", { create: true });
 
-          const stateH = await sessionH.getFileHandle("session_state.json", { create: true });
-          const sW = await stateH.createWritable();
-          await sW.write(JSON.stringify({
-            schema_version: 2,
-            session_id: initialSessionId,
-            topic_slug: slug,
-            title: `${name} 啟動會議`,
-            created_at: new Date().toISOString(),
-            version: 1,
-            processed_files: []
-          }, null, 2));
-          await sW.close();
+          const workerState = await window.BrowserAgentResultPipeline.initializeSessionState({
+            rootHandle: rootDirHandle,
+            topicSlug: slug,
+            sessionId: initialSessionId,
+            title: `${name} 啟動會議`
+          });
+          if (!workerState.created) throw new Error("已存在相同場次的 Worker 狀態；為避免覆寫，取消建立。");
+          initializedWorkerState = workerState.state;
 
           const pmStateH = await sessionH.getFileHandle("pm_state.json", { create: true });
           const pmStateWriter = await pmStateH.createWritable();
@@ -9162,12 +9175,27 @@
             live_transcripts: [{ time: "09:00", speaker: "系統", text: "新專案主題與場次建立完成。" }],
             key_summaries: [{ stage: "主題啟動", time: today, bullets: ["專案主題建立"] }]
           });
+          await writeBackWorkspaceIndex(currentWorkspaceIndex, rootDirHandle, { throwOnFailure: true });
         } catch (e) {
           console.warn("寫入新主題資料夾失敗:", e);
+          let rollbackNotice = "";
+          if (initializedWorkerState) {
+            try {
+              const rollback = await window.BrowserAgentResultPipeline.rollbackSessionInitialization({
+                rootHandle: rootDirHandle, topicSlug: slug, sessionId: initialSessionId,
+                expectedState: initializedWorkerState
+              });
+              if (!rollback.removed && rollback.reason !== "missing") rollbackNotice = " Worker 狀態已變更，已保留供檢查。";
+            } catch (rollbackError) {
+              rollbackNotice = ` Worker 狀態回復失敗，已保留供檢查：${rollbackError.message || rollbackError}`;
+            }
+          }
+          const insertedIndex = currentWorkspaceIndex.topics.indexOf(newTopic);
+          if (insertedIndex >= 0) currentWorkspaceIndex.topics.splice(insertedIndex, 1);
+          showToast(`⛔ 新主題初始化失敗，尚未更新索引或切換：${e.message || e}${rollbackNotice}`, "warning");
+          return false;
         }
       }
-
-      await writeBackWorkspaceIndex();
 
       if (slug !== currentTopicSlug || initialSessionId !== currentSessionId) cancelPendingRecordingStart("主題或場次已切換；待啟動錄音已取消。");
       currentTopicSlug = slug;

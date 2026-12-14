@@ -20,6 +20,7 @@ const HELPER_PATH = "/test_workspace/agent_result_browser_acceptance/opfs-seed.h
 const RESULT_PATH = "/test_workspace/agent_result_browser_acceptance/agent-result.json";
 const TOPIC_SLUG = "browser-qa-agent";
 const SESSION_ID = "browser_agent_qa_20261212";
+const INITIALIZATION_SESSION_ID = "browser_state_init_qa_20261214";
 const PROFILE_PREFIX = "meeting-dashboard-chrome-import-";
 const WAIT_MS = 30000;
 
@@ -360,6 +361,49 @@ async function readBrowserStatus(connection) {
   })()`, WAIT_MS + 5000);
 }
 
+async function verifySessionStateInitializationInChrome(connection) {
+  const result = await connection.evaluate(`(async () => {
+    const originRoot = await navigator.storage.getDirectory();
+    const temporaryDirectory = await originRoot.getDirectoryHandle("meeting-dashboard-temporary", { create: true });
+    const rootHandle = {
+      name: "Browser Temporary Workspace",
+      kind: "directory",
+      getDirectoryHandle: (name, options) => temporaryDirectory.getDirectoryHandle(name, options)
+    };
+    const base = await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+    const topics = await base.getDirectoryHandle("topics", { create: true });
+    const topic = await topics.getDirectoryHandle(${JSON.stringify(TOPIC_SLUG)}, { create: true });
+    const sessions = await topic.getDirectoryHandle("sessions", { create: true });
+    const sessionId = ${JSON.stringify(INITIALIZATION_SESSION_ID)};
+    const session = await sessions.getDirectoryHandle(sessionId, { create: true });
+    const options = {
+      rootHandle,
+      topicSlug: ${JSON.stringify(TOPIC_SLUG)},
+      sessionId,
+      title: "Synthetic Chrome state initialization",
+      createdAt: "2026-12-14T00:00:00.000Z"
+    };
+    const first = await BrowserAgentResultPipeline.initializeSessionState(options);
+    const stateHandle = await session.getFileHandle("session_state.json", { create: false });
+    const firstText = await (await stateHandle.getFile()).text();
+    const second = await BrowserAgentResultPipeline.initializeSessionState({ ...options, title: "Must not overwrite" });
+    const secondText = await (await stateHandle.getFile()).text();
+    const rollback = await BrowserAgentResultPipeline.rollbackSessionInitialization({
+      rootHandle, topicSlug: options.topicSlug, sessionId, expectedState: first.state
+    });
+    let missingAfterRollback = false;
+    try { await session.getFileHandle("session_state.json", { create: false }); }
+    catch (error) { missingAfterRollback = error.name === "NotFoundError"; }
+    return { firstCreated: first.created, title: first.state.title, secondCreated: second.created,
+      unchangedOnRetry: firstText === secondText, rollbackRemoved: rollback.removed, missingAfterRollback };
+  })()`);
+  if (!result?.firstCreated || result.title !== "Synthetic Chrome state initialization" || result.secondCreated ||
+      !result.unchangedOnRetry || !result.rollbackRemoved || !result.missingAfterRollback) {
+    throw new Error(`Chrome OPFS session-state initialization/rollback failed: ${JSON.stringify(result)}.`);
+  }
+  console.log("Chrome OPFS session-state initialization, no-overwrite retry, and guarded rollback: passed.");
+}
+
 async function waitForDashboard() {
   const end = Date.now() + WAIT_MS;
   let currentUrls = [];
@@ -618,6 +662,8 @@ async function main() {
   }
   helper.close();
   pageConnection = await waitForDashboard();
+
+  await verifySessionStateInitializationInChrome(pageConnection);
 
   const importResult = await readBrowserStatus(pageConnection);
   if (importResult.status !== "success" || !importResult.message.includes("seg_browser_qa r1")) {

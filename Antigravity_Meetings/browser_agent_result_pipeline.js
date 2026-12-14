@@ -222,6 +222,72 @@
     return value;
   }
 
+  async function initializeSessionState(options) {
+    assertObject(options, "session initialization options");
+    const topicSlug = assertPathPart(options.topicSlug, "topicSlug");
+    const sessionId = assertPathPart(options.sessionId, "sessionId");
+    if (typeof options.title !== "string" || !options.title.trim()) fail("新場次需要有效的 title。");
+    const createdAt = options.createdAt === undefined ? new Date().toISOString() : options.createdAt;
+    if (typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt))) fail("新場次 createdAt 無效。");
+
+    return withSessionLock(topicSlug, sessionId, async () => {
+      const session = await getSessionDirectory(options.rootHandle, topicSlug, sessionId);
+      const existing = await readJson(session, "session_state.json", true);
+      if (existing !== null) {
+        return { created: false, state: validateWorkerState(existing, topicSlug, sessionId) };
+      }
+
+      const state = {
+        schema_version: 2,
+        session_id: sessionId,
+        topic_slug: topicSlug,
+        title: options.title,
+        created_at: createdAt,
+        version: 1,
+        processed_files: []
+      };
+      try {
+        await writeJson(session, "session_state.json", state, false);
+        const persisted = validateWorkerState(await readJson(session, "session_state.json"), topicSlug, sessionId);
+        if (JSON.stringify(persisted) !== JSON.stringify(state)) fail("新場次 session_state.json 寫入後驗證不符。");
+        return { created: true, state: persisted };
+      } catch (error) {
+        try {
+          const handle = await getOptionalFileHandle(session, "session_state.json");
+          if (handle) {
+            const file = await handle.getFile();
+            const text = await file.text();
+            if (text === encodeJson(state) || file.size === 0) await session.removeEntry("session_state.json");
+          }
+        } catch (_) { /* Keep any state that cannot be proven to be this failed initial write. */ }
+        throw error;
+      }
+    });
+  }
+
+  async function rollbackSessionInitialization(options) {
+    assertObject(options, "session rollback options");
+    const topicSlug = assertPathPart(options.topicSlug, "topicSlug");
+    const sessionId = assertPathPart(options.sessionId, "sessionId");
+    const expectedState = validateWorkerState(options.expectedState, topicSlug, sessionId);
+    if (expectedState.schema_version !== 2 || expectedState.version !== 1 || expectedState.processed_files.length !== 0 ||
+        typeof expectedState.title !== "string" || !expectedState.title.trim() ||
+        typeof expectedState.created_at !== "string" || !Number.isFinite(Date.parse(expectedState.created_at))) {
+      fail("只允許回復尚未處理任何音檔的新場次初始狀態。");
+    }
+
+    return withSessionLock(topicSlug, sessionId, async () => {
+      const session = await getSessionDirectory(options.rootHandle, topicSlug, sessionId);
+      const current = await readJson(session, "session_state.json", true);
+      if (current === null) return { removed: false, reason: "missing" };
+      if (JSON.stringify(current) !== JSON.stringify(expectedState)) {
+        return { removed: false, reason: "changed" };
+      }
+      await session.removeEntry("session_state.json");
+      return { removed: true };
+    });
+  }
+
   function validatePmState(value, topicSlug, sessionId) {
     assertObject(value, "pm_state.json");
     if (value.topic_slug !== topicSlug || value.session_id !== sessionId ||
@@ -723,5 +789,5 @@
     });
   }
 
-  return { importAgentResult, recoverPendingCommit, publishPendingCommit, acknowledgeDashboardPublished };
+  return { initializeSessionState, rollbackSessionInitialization, importAgentResult, recoverPendingCommit, publishPendingCommit, acknowledgeDashboardPublished };
 });

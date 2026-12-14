@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { webcrypto } = require("node:crypto");
-const { importAgentResult, recoverPendingCommit, publishPendingCommit } = require("../Antigravity_Meetings/browser_agent_result_pipeline.js");
+const { initializeSessionState, rollbackSessionInitialization, importAgentResult, recoverPendingCommit, publishPendingCommit } = require("../Antigravity_Meetings/browser_agent_result_pipeline.js");
 const { validateAgentResult } = require("../Antigravity_Meetings/agent_result_validation.js");
 
 globalThis.AgentResultValidation = { validateAgentResult };
@@ -120,6 +120,71 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function verifyWorkerStateInitialization() {
+  const fixture = await buildWorkspace();
+  fixture.session.files.delete("session_state.json");
+  const options = {
+    rootHandle: fixture.root,
+    topicSlug: "synthetic-topic",
+    sessionId: "session_synthetic",
+    title: "Synthetic initialized session",
+    createdAt: "2026-12-14T00:00:00.000Z"
+  };
+  const created = await initializeSessionState(options);
+  assert.equal(created.created, true, "pipeline owns the first Worker-state write");
+  assert.deepEqual(created.state, {
+    schema_version: 2,
+    session_id: "session_synthetic",
+    topic_slug: "synthetic-topic",
+    title: "Synthetic initialized session",
+    created_at: "2026-12-14T00:00:00.000Z",
+    version: 1,
+    processed_files: []
+  });
+  const stateHandle = await fixture.session.getFileHandle("session_state.json");
+  const afterCreate = await (await stateHandle.getFile()).text();
+  const repeated = await initializeSessionState({ ...options, title: "Replacement must not write" });
+  assert.equal(repeated.created, false, "retry detects an existing Worker state");
+  assert.equal(await (await stateHandle.getFile()).text(), afterCreate, "retry never overwrites an existing Worker state");
+
+  const writeFailureFixture = await buildWorkspace();
+  writeFailureFixture.session.files.delete("session_state.json");
+  const originalGetFileHandle = writeFailureFixture.session.getFileHandle.bind(writeFailureFixture.session);
+  writeFailureFixture.session.getFileHandle = async (name, fileOptions = {}) => {
+    const handle = await originalGetFileHandle(name, fileOptions);
+    if (name === "session_state.json" && fileOptions.create) handle.failNextClose = true;
+    return handle;
+  };
+  await assert.rejects(() => initializeSessionState({ ...options, rootHandle: writeFailureFixture.root }), /synthetic interrupted write/);
+  assert.equal(writeFailureFixture.session.files.has("session_state.json"), false,
+    "a failed initial write removes its own empty file so a safe retry remains possible");
+
+  const mismatched = { ...created.state, session_id: "different_session" };
+  stateHandle.content = json(mismatched);
+  const mismatchBefore = await (await stateHandle.getFile()).text();
+  await assert.rejects(() => initializeSessionState(options), /topic_slug\/session_id/);
+  assert.equal(await (await stateHandle.getFile()).text(), mismatchBefore, "identity mismatch is rejected without modifying the source state");
+  stateHandle.content = json(created.state);
+  assert.deepEqual(await rollbackSessionInitialization({
+    rootHandle: fixture.root,
+    topicSlug: "synthetic-topic",
+    sessionId: "session_synthetic",
+    expectedState: created.state
+  }), { removed: true }, "failed later bootstrap writes can roll back the unchanged initial Worker state");
+  assert.equal(fixture.session.files.has("session_state.json"), false, "successful rollback removes only the initial Worker state");
+
+  const changedState = { ...created.state, version: 2 };
+  await putFile(fixture.session, "session_state.json", changedState);
+  assert.deepEqual(await rollbackSessionInitialization({
+    rootHandle: fixture.root,
+    topicSlug: "synthetic-topic",
+    sessionId: "session_synthetic",
+    expectedState: created.state
+  }), { removed: false, reason: "changed" }, "rollback preserves a Worker state changed after initialization");
+  assert.equal(await (await fixture.session.getFileHandle("session_state.json")).getFile().then(file => file.text()), json(changedState));
+  console.log("Browser Agent result pipeline: fresh Worker state initializes once, retries and identity mismatch preserve it, and failed bootstrap rollback removes only the unchanged initial state.");
+}
+
 async function verifySessionLockContention() {
   const held = new Set();
   let acquiredCount = 0;
@@ -187,6 +252,7 @@ async function main() {
     configurable: true,
     value: { locks: { request: async (_name, _options, callback) => callback({ name: "test-lock" }) } }
   });
+  await verifyWorkerStateInitialization();
   await verifySessionLockContention();
   const fixture = await buildWorkspace();
   const sessionData = { topic_slug: "synthetic-topic", session_id: "session_synthetic" };
