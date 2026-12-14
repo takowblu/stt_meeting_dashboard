@@ -97,6 +97,8 @@ function syntheticRuntime({ duration = 135, audioContextSupported = true, suspen
     async play() {
       assert.equal(this.sourceDestination?.kind, "media-stream-destination", "audio source must route only to the recorder stream");
       assert.notEqual(this.sourceDestination, this.audioContext.destination, "audio source must never connect to speaker output");
+      assert.equal(this.silentOutputGain?.sourceConnected, true, "the silent speaker branch must receive the source node");
+      assert.equal(this.silentOutputGain?.speakerConnected, true, "the silent speaker branch must connect to the output destination");
       this.paused = false;
       this.played = true;
     }
@@ -112,6 +114,10 @@ function syntheticRuntime({ duration = 135, audioContextSupported = true, suspen
         connect(destination) {
           if (destination === audio.audioContext.destination) audio.audioContext.directSpeakerConnections++;
           if (destination.kind === "media-stream-destination") audio.sourceDestination = destination;
+          if (destination.kind === "silent-output-gain") {
+            destination.sourceConnected = true;
+            audio.silentOutputGain = destination;
+          }
         },
         disconnect() {}
       };
@@ -121,8 +127,11 @@ function syntheticRuntime({ duration = 135, audioContextSupported = true, suspen
     }
     createGain() {
       const context = this;
-      return { gain: { value: 1 }, connect(destination) {
-        if (destination === context.destination) context.speakerOutputGainValues.push(this.gain.value);
+      return { kind: "silent-output-gain", gain: { value: 1 }, sourceConnected: false, speakerConnected: false, connect(destination) {
+        if (destination === context.destination) {
+          this.speakerConnected = true;
+          context.speakerOutputGainValues.push({ gain: this.gain.value, sourceConnected: this.sourceConnected });
+        }
       }, disconnect() {} };
     }
     async resume() { events.push("context-resume"); this.state = "running"; }
@@ -187,7 +196,7 @@ async function verifyShortNaturalEofUsesSilentStableAudioStream() {
   assert.equal(result.savedCount, 1, "short speech must persist its final chunk at natural EOF");
   assert.equal(runtime.audioInstances[0].played, true);
   assert.equal(runtime.contexts[0].directSpeakerConnections, 0, "the source must not connect directly to speaker output");
-  assert.deepEqual(runtime.contexts[0].speakerOutputGainValues, [0], "the speaker output branch must be explicitly muted with zero gain");
+  assert.deepEqual(runtime.contexts[0].speakerOutputGainValues, [{ gain: 0, sourceConnected: true }], "the connected speaker output branch must be explicitly muted with zero gain");
   assert.equal(runtime.contexts[0].closed, true, "the per-import AudioContext must be closed after saving");
   assert.equal(runtime.contexts[0].state, "closed");
   assert.deepEqual(runtime.events.slice(0, 3), ["context-create", "context-resume", "source-hash"], "resume must be requested before source hashing leaves the file-picker activation task");
