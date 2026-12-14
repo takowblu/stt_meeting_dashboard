@@ -55,7 +55,7 @@ class FakeDirectoryHandle {
   }
 }
 
-const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000, leftContextMs: 1000, lookaheadMs: 500 });
+const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000 });
 const sampleRate = 1000;
 assert.deepEqual(Stream.DEFAULTS, { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 500, maxBufferedMs: 15000 }, "stream defaults use 2s left context + 5s hop + 0.5s lookahead");
 const firstBatch = scheduler.push(new Float32Array(5500), sampleRate);
@@ -68,16 +68,20 @@ assert.equal(firstWindows[0].analysis_start_ms, 0);
 assert.equal(firstWindows[0].analysis_end_ms, 5500);
 assert.equal(firstWindows[0].core_start_ms, 0);
 assert.equal(firstWindows[0].core_end_ms, 5000);
-assert.equal(firstWindows[1].analysis_start_ms, 4000, "the second 5-second core keeps the configured 1-second left context");
+assert.equal(firstWindows[1].analysis_start_ms, 3000, "the second 5-second core keeps the default 2-second left context");
 assert.equal(firstWindows[1].analysis_end_ms, 10500);
 assert.equal(firstWindows[1].core_start_ms, 5000);
 assert.equal(firstWindows[1].core_end_ms, 10000);
+assert.equal(firstWindows[1].left_context_ms, 2000, "the generated window includes the full 2-second left context");
+assert.equal(firstWindows[1].left_context_target_ms, 2000, "the generated window records the approved left-context target");
+assert.equal(firstWindows[1].lookahead_ms, 500, "the generated window includes the approved 0.5-second lookahead");
 assert.equal(scheduler.push(new Float32Array(1500), sampleRate).length, 0);
 const tail = scheduler.flush();
 assert.equal(tail.length, 1, "EOF drains the lookahead tail");
 assert.equal(tail[0].final, true);
 assert.equal(tail[0].core_end_ms, 12000);
-assert.equal(tail[0].analysis_start_ms, 9000);
+assert.equal(tail[0].analysis_start_ms, 8000, "the EOF window retains the default 2-second left context");
+assert.equal(tail[0].left_context_ms, 2000);
 assert.equal(tail[0].analysis_end_ms, 12000);
 assert.throws(() => scheduler.push(new Float32Array(1), sampleRate), /closed/);
 
