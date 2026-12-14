@@ -3400,11 +3400,12 @@
     async function splitAudioFileIntoInbox(file, target, runtime = {}) {
       const AudioClass = runtime.AudioClass || window.Audio;
       const MediaRecorderClass = runtime.MediaRecorderClass || window.MediaRecorder;
+      const AudioContextClass = runtime.AudioContextClass || window.AudioContext || window.webkitAudioContext;
       const cryptoApi = runtime.cryptoApi || window.crypto;
       const urlApi = runtime.urlApi || URL;
       const intervalSec = Number(runtime.intervalSec || workspaceArchiveSegmentSec);
-      if (!AudioClass || !MediaRecorderClass || typeof MediaRecorderClass.isTypeSupported !== "function") {
-        throw new Error("此瀏覽器缺少音訊解碼或 MediaRecorder 支援，未寫入分段");
+      if (!AudioClass || !MediaRecorderClass || typeof MediaRecorderClass.isTypeSupported !== "function" || !AudioContextClass) {
+        throw new Error("此瀏覽器缺少音訊解碼、Web Audio 或 MediaRecorder 支援，未寫入分段");
       }
       if (!(intervalSec > 0) || !Number.isFinite(intervalSec)) throw new Error("切檔間隔無效");
       if (!cryptoApi || !cryptoApi.subtle || typeof file.arrayBuffer !== "function") {
@@ -3415,24 +3416,39 @@
         : (MediaRecorderClass.isTypeSupported("audio/webm") ? "audio/webm" : "");
       if (!mimeType) throw new Error("此瀏覽器無可用的 WebM MediaRecorder 格式，未寫入分段");
 
-      const sourceHashBuffer = await cryptoApi.subtle.digest("SHA-256", await file.arrayBuffer());
-      const sourceSha256 = Array.from(new Uint8Array(sourceHashBuffer), byte => byte.toString(16).padStart(2, "0")).join("");
-      const objectUrl = urlApi.createObjectURL(file);
-      const audio = new AudioClass();
+      let objectUrl = null;
+      let audio = null;
+      let audioContext = null;
       let stream = null;
+      let mediaElementSource = null;
+      let captureDestination = null;
       let activeRecording = null;
       let savedCount = 0;
+      let sourceSha256 = "";
       try {
+        // Request context activation synchronously from the file-picker change event;
+        // hashing the source first could outlive the browser's transient user activation.
+        audioContext = new AudioContextClass();
+        if (audioContext.state === "suspended") await audioContext.resume();
+        if (typeof audioContext.createMediaElementSource !== "function" || typeof audioContext.createMediaStreamDestination !== "function") {
+          throw new Error("此瀏覽器不支援本機靜音音訊串流處理，未寫入分段");
+        }
+        const sourceHashBuffer = await cryptoApi.subtle.digest("SHA-256", await file.arrayBuffer());
+        sourceSha256 = Array.from(new Uint8Array(sourceHashBuffer), byte => byte.toString(16).padStart(2, "0")).join("");
+        objectUrl = urlApi.createObjectURL(file);
+        audio = new AudioClass();
         audio.preload = "auto";
         audio.src = objectUrl;
         await (runtime.waitForMetadata ? runtime.waitForMetadata(audio) : waitForAudioMetadata(audio));
-        if (typeof audio.captureStream !== "function") {
-          throw new Error("此瀏覽器無法將本機音檔播放轉為 MediaStream，未寫入分段");
-        }
         if (!Number.isFinite(audio.duration) || audio.duration <= 0) throw new Error("音訊長度無效");
-        stream = audio.captureStream();
+        // Route decoded media only into a Web Audio stream destination. Never connect
+        // this source to AudioContext.destination, so processing cannot play through speakers.
+        mediaElementSource = audioContext.createMediaElementSource(audio);
+        captureDestination = audioContext.createMediaStreamDestination();
+        mediaElementSource.connect(captureDestination);
+        stream = captureDestination.stream;
         if (!stream || !stream.getAudioTracks || stream.getAudioTracks().length === 0) {
-          throw new Error("音檔沒有可擷取的音訊軌，未寫入分段");
+          throw new Error("Web Audio 未建立可用的本機音訊串流，未寫入分段");
         }
 
         const durationSeconds = audio.duration;
@@ -3474,11 +3490,20 @@
             console.warn("清理未完成的 MediaRecorder 分段失敗:", error);
           }
         }
-        if (audio.pause) audio.pause();
+        if (mediaElementSource) {
+          try { mediaElementSource.disconnect(); } catch (_) {}
+        }
+        if (captureDestination) {
+          try { captureDestination.disconnect(); } catch (_) {}
+        }
+        if (audio && audio.pause) audio.pause();
         if (stream && stream.getTracks) stream.getTracks().forEach(track => track.stop());
-        audio.removeAttribute("src");
-        if (audio.load) audio.load();
-        urlApi.revokeObjectURL(objectUrl);
+        if (audioContext && audioContext.state !== "closed") {
+          try { await audioContext.close(); } catch (_) {}
+        }
+        if (audio && audio.removeAttribute) audio.removeAttribute("src");
+        if (audio && audio.load) audio.load();
+        if (objectUrl) urlApi.revokeObjectURL(objectUrl);
       }
     }
 
