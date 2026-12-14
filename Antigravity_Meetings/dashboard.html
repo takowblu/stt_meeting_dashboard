@@ -3422,6 +3422,7 @@
       let stream = null;
       let mediaElementSource = null;
       let captureDestination = null;
+      let silentOutputGain = null;
       let activeRecording = null;
       let savedCount = 0;
       let sourceSha256 = "";
@@ -3430,7 +3431,7 @@
         // hashing the source first could outlive the browser's transient user activation.
         audioContext = new AudioContextClass();
         if (audioContext.state === "suspended") await audioContext.resume();
-        if (typeof audioContext.createMediaElementSource !== "function" || typeof audioContext.createMediaStreamDestination !== "function") {
+        if (typeof audioContext.createMediaElementSource !== "function" || typeof audioContext.createMediaStreamDestination !== "function" || typeof audioContext.createGain !== "function") {
           throw new Error("此瀏覽器不支援本機靜音音訊串流處理，未寫入分段");
         }
         const sourceHashBuffer = await cryptoApi.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -3446,6 +3447,11 @@
         mediaElementSource = audioContext.createMediaElementSource(audio);
         captureDestination = audioContext.createMediaStreamDestination();
         mediaElementSource.connect(captureDestination);
+        // Keep the speaker branch explicitly silent while MediaRecorder reads its separate capture branch.
+        silentOutputGain = audioContext.createGain();
+        silentOutputGain.gain.value = 0;
+        mediaElementSource.connect(silentOutputGain);
+        silentOutputGain.connect(audioContext.destination);
         stream = captureDestination.stream;
         if (!stream || !stream.getAudioTracks || stream.getAudioTracks().length === 0) {
           throw new Error("Web Audio 未建立可用的本機音訊串流，未寫入分段");
@@ -3495,6 +3501,9 @@
         }
         if (captureDestination) {
           try { captureDestination.disconnect(); } catch (_) {}
+        }
+        if (silentOutputGain) {
+          try { silentOutputGain.disconnect(); } catch (_) {}
         }
         if (audio && audio.pause) audio.pause();
         if (stream && stream.getTracks) stream.getTracks().forEach(track => track.stop());

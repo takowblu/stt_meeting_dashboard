@@ -105,16 +105,25 @@ function syntheticRuntime({ duration = 135, audioContextSupported = true, suspen
     load() {}
   }
   class FakeAudioContext {
-    constructor() { this.state = suspendedContext ? "suspended" : "running"; this.destination = { kind: "speaker-output" }; this.speakerConnections = 0; this.closed = false; contexts.push(this); events.push("context-create"); }
+    constructor() { this.state = suspendedContext ? "suspended" : "running"; this.destination = { kind: "speaker-output" }; this.directSpeakerConnections = 0; this.speakerOutputGainValues = []; this.closed = false; contexts.push(this); events.push("context-create"); }
     createMediaElementSource(audio) {
       audio.audioContext = this;
       return {
-        connect(destination) { audio.sourceDestination = destination; },
+        connect(destination) {
+          if (destination === audio.audioContext.destination) audio.audioContext.directSpeakerConnections++;
+          if (destination.kind === "media-stream-destination") audio.sourceDestination = destination;
+        },
         disconnect() {}
       };
     }
     createMediaStreamDestination() {
       return { kind: "media-stream-destination", stream: { getAudioTracks: () => tracks, getTracks: () => tracks }, disconnect() {} };
+    }
+    createGain() {
+      const context = this;
+      return { gain: { value: 1 }, connect(destination) {
+        if (destination === context.destination) context.speakerOutputGainValues.push(this.gain.value);
+      }, disconnect() {} };
     }
     async resume() { events.push("context-resume"); this.state = "running"; }
     async close() { this.state = "closed"; this.closed = true; }
@@ -177,7 +186,8 @@ async function verifyShortNaturalEofUsesSilentStableAudioStream() {
   const result = await harness.split(sourceFile, target, runtime);
   assert.equal(result.savedCount, 1, "short speech must persist its final chunk at natural EOF");
   assert.equal(runtime.audioInstances[0].played, true);
-  assert.equal(runtime.contexts[0].speakerConnections, 0, "the Web Audio graph must not connect imported audio to speakers");
+  assert.equal(runtime.contexts[0].directSpeakerConnections, 0, "the source must not connect directly to speaker output");
+  assert.deepEqual(runtime.contexts[0].speakerOutputGainValues, [0], "the speaker output branch must be explicitly muted with zero gain");
   assert.equal(runtime.contexts[0].closed, true, "the per-import AudioContext must be closed after saving");
   assert.equal(runtime.contexts[0].state, "closed");
   assert.deepEqual(runtime.events.slice(0, 3), ["context-create", "context-resume", "source-hash"], "resume must be requested before source hashing leaves the file-picker activation task");
