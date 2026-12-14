@@ -5,7 +5,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const DEFAULTS = Object.freeze({ hopMs: 5000, leftContextMs: 2000, lookaheadMs: 200, maxBufferedMs: 15000 });
+  const DEFAULTS = Object.freeze({ hopMs: 5000, leftContextMs: 2000, lookaheadMs: 500, maxBufferedMs: 15000 });
 
   function positiveNumber(value, label) {
     const number = Number(value);

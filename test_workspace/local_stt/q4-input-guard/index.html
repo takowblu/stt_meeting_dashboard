@@ -16,7 +16,7 @@
 </head>
 <body>
   <h1>本機 STT 固定輸入診斷</h1>
-  <p class="note">此頁固定使用產品選定的 Whisper large-v3-turbo；所有固定音訊與串流診斷都使用同一模型，不提供 small/tiny 候選切換。音訊不會上傳，第一次跑模型會下載對應模型資產。單句品質輸入可用 <code>?fixture=zh-numbers</code>、<code>?fixture=zh-transcript</code> 或 <code>?fixture=zh-browser</code> 切換；預設為基準句。品質分數是合成音訊回歸訊號，不等同真實會議品質。串流基準可設定輸入 30 或 60 秒及 left context；預設為 60 秒與 2 秒。</p>
+  <p class="note">此頁固定使用產品選定的 Whisper large-v3-turbo；所有固定音訊與串流診斷都使用同一模型，不提供 small/tiny 候選切換。音訊不會上傳，第一次跑模型會下載對應模型資產。單句品質輸入可用 <code>?fixture=zh-numbers</code>、<code>?fixture=zh-transcript</code> 或 <code>?fixture=zh-browser</code> 切換；預設為基準句。品質分數是合成音訊回歸訊號，不等同真實會議品質。串流基準可設定輸入 30 或 60 秒、left context 與 lookahead；預設為 60 秒、2 秒前文、5 秒 hop 與 0.5 秒後文。</p>
   <p id="expected-text"></p>
   <p><button id="run-webgpu">單視窗 q4 / WebGPU</button><button id="run-wasm">單視窗 q8 / WASM</button><button id="run-stream">滑動視窗 q4 / WebGPU</button></p>
   <p id="stream-config" role="status"></p>
@@ -77,11 +77,12 @@
       const benchmarkParams = new URLSearchParams(location.search);
       const durationParam = benchmarkParams.get("durationMs");
       const leftContextParam = benchmarkParams.get("leftContextMs");
+      const lookaheadParam = benchmarkParams.get("lookaheadMs");
       const benchmarkConfig = {
         sourceDurationMs: durationParam === null ? 60000 : Number(durationParam),
         hopMs: 5000,
         leftContextMs: leftContextParam === null ? 2000 : Number(leftContextParam),
-        lookaheadMs: 200
+        lookaheadMs: lookaheadParam === null ? 500 : Number(lookaheadParam)
       };
       const benchmarkConfigErrors = [];
       if (![30000, 60000].includes(benchmarkConfig.sourceDurationMs)) {
@@ -90,6 +91,10 @@
       if (leftContextParam !== null && !leftContextParam.trim() ||
           !Number.isInteger(benchmarkConfig.leftContextMs) || benchmarkConfig.leftContextMs < 0 || benchmarkConfig.leftContextMs > 2000) {
         benchmarkConfigErrors.push("leftContextMs 必須是 0 到 2000 之間的整數");
+      }
+      if (lookaheadParam !== null && !lookaheadParam.trim() ||
+          !Number.isInteger(benchmarkConfig.lookaheadMs) || benchmarkConfig.lookaheadMs < 0 || benchmarkConfig.lookaheadMs > 2000) {
+        benchmarkConfigErrors.push("lookaheadMs 必須是 0 到 2000 之間的整數");
       }
       streamConfigLabel.textContent = benchmarkConfigErrors.length
         ? `串流參數無效：${benchmarkConfigErrors.join("；")}`
