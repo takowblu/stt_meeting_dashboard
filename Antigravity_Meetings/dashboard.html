@@ -3573,7 +3573,7 @@
           for (const file of m4aFiles) await processM4aAsStream(file);
         } catch (error) {
           console.warn("M4A 本機串流處理失敗:", error);
-          showToast(`❌ M4A 串流處理已暫停：${error.message || error}；已保存來源及檢查點保留於 OPFS。`, "error");
+          showToast(`❌ M4A 匯入失敗：${error.message || error}；請保留原始檔。`, "error");
           return;
         } finally {
           isAudioImportActive = false;
@@ -4157,17 +4157,23 @@
         const estimate = await navigator.storage.estimate();
         if (Number.isFinite(estimate.quota) && Number.isFinite(estimate.usage) && file.size > estimate.quota - estimate.usage) throw new Error("瀏覽器暫存空間不足以保留來源 M4A；未開始解碼。");
       }
-      await store.saveSourceBlob(recordingId, file, {
-        source_name: String(file.name || "meeting.m4a"), source_last_modified_ms: Number(file.lastModified || 0),
-        topic_slug: target.topicSlug, session_id: target.sessionId, status: "active"
-      });
+      let sourceSaved = false;
+      let run = null;
+      let stage = "OPFS 來源保存";
       activeStreamAbortController = new AbortController();
-      const run = createStreamingRun(recordingId, {}, target);
-      activeStreamRun = run;
       localSttStreamingActive = true;
-      renderStreamTranscript(run.snapshot(), `${file.name} · 讀取中`, target);
-      setLocalSttStatus(`${file.name} 已保存在瀏覽器 OPFS；正增量解碼並在本機辨識。`);
       try {
+        await store.saveSourceBlob(recordingId, file, {
+          source_name: String(file.name || "meeting.m4a"), source_last_modified_ms: Number(file.lastModified || 0),
+          topic_slug: target.topicSlug, session_id: target.sessionId, status: "active"
+        });
+        sourceSaved = true;
+        stage = "串流工作初始化";
+        run = createStreamingRun(recordingId, {}, target);
+        activeStreamRun = run;
+        renderStreamTranscript(run.snapshot(), `${file.name} · 讀取中`, target);
+        setLocalSttStatus(`${file.name} 已保存在瀏覽器 OPFS；正增量解碼並在本機辨識。`);
+        stage = "M4A 容器解析";
         const result = await window.M4aStreamDecoder.decodeM4aToPcm(file, (samples, sampleRate, packet = {}) => {
           if (currentTopicSlug !== target.topicSlug || currentSessionId !== target.sessionId) throw new Error("匯入期間場次已切換；停止處理並保留來源於原 run。 ");
           const metadata = packet.timestampUs != null && Number.isFinite(Number(packet.timestampUs))
@@ -4175,17 +4181,29 @@
           return run.push(samples, sampleRate, metadata);
         }, {
           recordingId, signal: activeStreamAbortController.signal,
+          onStage: decoderStage => {
+            stage = decoderStage === "container-parse" ? "M4A 容器解析"
+              : decoderStage === "aac-decode" ? "AAC 解碼"
+                : decoderStage === "stt-persist" ? "本機 STT／逐字稿保存" : stage;
+          },
           onProgress: progress => setLocalSttStatus(`${file.name} 增量解碼：AAC frame ${progress.samplesDecoded}${progress.sampleCount ? ` / ${progress.sampleCount}` : ""}；來源留在本機。`)
         });
+        stage = "OPFS 完成狀態保存";
         const snapshot = await run.finish();
         renderStreamTranscript(snapshot, "已完成", target);
         setLocalSttStatus(`${file.name} 串流解析完成：${result.sampleCount} 個 AAC frame；來源保留在 OPFS，可恢復檢查點。`);
         await refreshStreamRunHistory();
       } catch (error) {
-        const snapshot = await run.pause(error.message || error).catch(() => run.snapshot());
-        renderStreamTranscript(snapshot, "已暫停，可恢復", target);
-        setLocalSttStatus(`M4A 串流處理已暫停：${error.message || error}；來源及已保存定稿列保留於 OPFS。`);
-        throw error;
+        if (run) {
+          const snapshot = await run.pause(error.message || error).catch(() => run.snapshot());
+          renderStreamTranscript(snapshot, "已暫停，可恢復", target);
+        }
+        const failureStage = error.stage === "container-parse" ? "M4A 容器解析"
+          : error.stage === "aac-decode" ? "AAC 解碼"
+            : error.stage === "stt-persist" ? "本機 STT／逐字稿保存" : stage;
+        const failure = new Error(`${failureStage}失敗：${error.message || error}；${sourceSaved ? "來源已保存於 OPFS，請從串流清單查看或恢復。" : "來源保存未確認，請保留原始檔。"}`, { cause: error });
+        setLocalSttStatus(failure.message);
+        throw failure;
       } finally {
         localSttStreamingActive = false;
         if (activeStreamRun === run) activeStreamRun = null;
