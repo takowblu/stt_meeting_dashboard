@@ -11,7 +11,10 @@ assert.doesNotMatch(promptCopy, /模型就緒後，請再次按下錄音|启用|
 const toggleStart = html.indexOf("    async function toggleRecording(");
 const toggleEnd = html.indexOf("\n    function stopAllRecording()", toggleStart);
 assert.ok(toggleStart >= 0 && toggleEnd > toggleStart, "錄音入口與確認對話框函式存在");
-const source = html.slice(toggleStart, toggleEnd);
+const startupHelperStart = html.indexOf("    function beginMicrophoneStartAttempt(");
+assert.ok(startupHelperStart >= 0 && startupHelperStart < toggleStart, "麥克風啟動 helper 存在");
+const startupHelpers = html.slice(startupHelperStart, toggleStart);
+const source = `${startupHelpers}\n${html.slice(toggleStart, toggleEnd)}`;
 for (const id of ["recordingSttPromptModal", "recordingSttPromptHeading", "recordingSttPromptHelp", "recordingSttPromptCancel", "recordingSttPromptContinue", "recordingSttPromptEnable"]) {
   assert.match(html, new RegExp(`id="${id}"`));
 }
@@ -42,13 +45,30 @@ const streamStart = html.indexOf("    async function startStreamingMicrophone(")
 const streamEnd = html.indexOf("\n    async function stopStreamingMicrophone", streamStart);
 const streamSource = html.slice(streamStart, streamEnd);
 assert.ok(streamStart >= 0 && streamEnd > streamStart);
-const initializeAt = streamSource.indexOf("await store.initializeMicrophone(");
-const guardAt = streamSource.indexOf("assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget);", initializeAt);
-const getUserMediaAt = streamSource.indexOf("await navigator.mediaDevices.getUserMedia", guardAt);
-assert.ok(initializeAt >= 0 && guardAt > initializeAt && getUserMediaAt > guardAt, "OPFS 初始化後、取得麥克風前再次檢查可取消權杖");
+const getUserMediaAt = streamSource.indexOf("requestMicrophoneStream(startAttempt,");
+const addModuleAt = streamSource.indexOf("waitForMicrophoneStartStep(startAttempt, context.audioWorklet.addModule(");
+const resumeAt = streamSource.indexOf("waitForMicrophoneStartStep(startAttempt, context.resume())");
+const initializeAt = streamSource.indexOf("waitForMicrophoneStartStep(startAttempt, store.initializeMicrophone(");
+const publishAt = streamSource.indexOf("activeStreamingMicrophone = microphone;");
+const finishAt = streamSource.lastIndexOf("finishMicrophoneStartAttempt(startAttempt)", publishAt);
+assert.ok(getUserMediaAt >= 0 && addModuleAt > getUserMediaAt && resumeAt > addModuleAt && initializeAt > resumeAt,
+  "OPFS run initialization waits until getUserMedia, worklet loading, and AudioContext resume are ready");
+assert.ok(finishAt > initializeAt && publishAt > finishAt,
+  "startup becomes non-cancelable immediately before publishing active microphone state");
+assert.match(streamSource, /store\.initializeMicrophone\([\s\S]*?\),\s*\(\)\s*=>\s*store\.discardEmptyMicrophoneRun\(/,
+  "late initialization completion invokes exact-token cleanup after cancellation or timeout");
+assert.match(html, /if \(!isMicrophoneStartAttemptCurrent\(attempt\)\) \{\s*try \{ await onLateValue\?\.\(value\); \}/,
+  "late initialization cleanup is awaited after the write settles without blocking cancellation itself");
 const guardStart = html.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const guardEnd = html.indexOf("\n    async function startStreamingMicrophone", guardStart);
 const guardSource = html.slice(guardStart, guardEnd);
+const attemptStart = html.indexOf("    function isMicrophoneStartAttemptCurrent(");
+const attemptEnd = html.indexOf("\n    function finishMicrophoneStartAttempt", attemptStart);
+const attemptGuardSource = html.slice(attemptStart, attemptEnd);
+assert.match(attemptGuardSource, /currentTopicSlug\s*===\s*attempt\.topicSlug\s*&&\s*currentSessionId\s*===\s*attempt\.sessionId\s*&&\s*rootDirHandle\s*===\s*attempt\.rootHandle/,
+  "microphone startup identity includes topic, session, and workspace scope");
+assert.match(guardSource, /startAttempt\s*&&\s*!isMicrophoneStartAttemptCurrent\(startAttempt\)/,
+  "streaming microphone startup rechecks the attempt identity before capture proceeds");
 
 class FakeElement {
   constructor() {
@@ -75,20 +95,26 @@ function harness({ rootDirHandle = null, localSttEnabled = false, localSttWorker
   const navigator = { mediaDevices: { getUserMedia: async () => { micCalls++; throw new Error("測試不得開啟麥克風"); } } };
   api = new Function(
     "document", "navigator", "currentTopicSlug", "currentSessionId", "rootDirHandle", "localSttEnabled", "localSttWorkerReady",
-    "recordingStartPending", "streamingMicrophoneStarting", "activeStreamingMicrophone", "isAudioImportActive", "isRecordingActive",
-    "recordingTarget", "failedRecordingSave", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration", "showToast", "setLocalSttStatus",
+    "recordingStartPending", "streamingMicrophoneStarting", "microphoneStartCleanupPending", "microphoneStartCleanupAttemptId", "activeStreamingMicrophone", "isAudioImportActive", "isRecordingActive",
+    "recordingTarget", "failedRecordingSave", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration",
+    "MICROPHONE_STARTUP_TIMEOUT_MS", "microphoneStartAttemptId", "activeMicrophoneStartAttempt", "activeStreamAbortController", "activeStreamRun", "mediaStream",
+    "showToast", "setLocalSttStatus",
     "refreshRecordingStatusUI", "enableLocalStt",
     `${source}\nreturn {
       toggleRecording, openRecordingSttPrompt, closeRecordingSttPrompt, confirmRecordingSttEnable, continueRecordingWithoutStt, startPendingRecordingAfterSttReady, cancelPendingRecordingStart,
       setSttEnabled(value) { localSttEnabled = value; },
       setWorkerReady(value) { localSttWorkerReady = value; },
       setScope(topic, session) { currentTopicSlug = topic; currentSessionId = session; },
-      getState() { return { localSttEnabled, recordingSttPromptTarget, recordingSttBypassTarget, pendingRecordingStartAfterSttReady, recordingStartupGeneration, rootDirHandle, localSttWorkerReady, recordingStartPending }; },
+      setStartupLocks() { recordingStartPending = true; streamingMicrophoneStarting = true; },
+      beginAttempt(topic = currentTopicSlug, session = currentSessionId, generation = null) { return beginMicrophoneStartAttempt(topic, session, rootDirHandle, generation); },
+      setDeferredPending(generation) { recordingStartupGeneration = generation; pendingRecordingStartAfterSttReady = { topicSlug: currentTopicSlug, sessionId: currentSessionId, rootHandle: rootDirHandle, generation }; },
+      getState() { return { localSttEnabled, recordingSttPromptTarget, recordingSttBypassTarget, pendingRecordingStartAfterSttReady, recordingStartupGeneration, rootDirHandle, localSttWorkerReady, recordingStartPending, streamingMicrophoneStarting, microphoneStartCleanupPending, activeMicrophoneStartAttempt }; },
       getElement: id => document.getElementById(id)
     };`
   )(
     { getElementById: id => elements.get(id) }, navigator, "synthetic-topic", "synthetic-session", rootDirHandle, localSttEnabled, localSttWorkerReady,
-    false, false, null, false, false, null, null, null, null, null, 0,
+    false, false, false, 0, null, false, false, null, null, null, null, null, 0,
+    60000, 0, null, null, null, null,
     message => toasts.push(message), message => statuses.push(message), () => {}, enableLocalStt
   );
   return { api, elements, toasts, statuses, get micCalls() { return micCalls; }, get enableCalls() { return enableCalls; } };
@@ -181,6 +207,28 @@ async function verifyWorkspacePickerCancelsPendingStart() {
   assert.equal(started, 0, "目錄選擇器等待期間 Worker 就緒不會啟動舊錄音意圖");
 }
 
+async function verifyScopeSwitchCancelsActiveMicrophoneAttempts() {
+  for (const change of ["topic", "session", "workspace root"]) {
+    for (const deferred of [false, true]) {
+      const h = harness();
+      const generation = deferred ? 7 : null;
+      if (deferred) h.api.setDeferredPending(generation);
+      const attempt = h.api.beginAttempt("synthetic-topic", "synthetic-session", generation);
+      h.api.setStartupLocks();
+      assert.equal(h.api.getState().activeMicrophoneStartAttempt, attempt);
+      assert.equal(h.api.cancelPendingRecordingStart(`${change} changed`), true, `${change} change cancels active ${deferred ? "deferred" : "ordinary"} startup`);
+      const state = h.api.getState();
+      assert.equal(state.activeMicrophoneStartAttempt, null, `${change} change releases active startup identity`);
+      assert.equal(state.recordingStartPending, false, `${change} change releases recording-start lock`);
+      assert.equal(state.streamingMicrophoneStarting, false, `${change} change releases streaming-start lock`);
+      if (deferred) {
+        assert.equal(state.pendingRecordingStartAfterSttReady, null, `${change} change clears deferred intent`);
+        assert.ok(state.recordingStartupGeneration > generation, `${change} change invalidates the deferred generation`);
+      }
+    }
+  }
+}
+
 async function verifyStopDuringOpfsInitializationBlocksMicrophone() {
   const state = { enabled: true, ready: true, worker: {}, topic: "synthetic-topic", session: "synthetic-session", generation: 4, pending: { topicSlug: "synthetic-topic", sessionId: "synthetic-session", rootHandle: null, generation: 4 } };
   const guardHarness = new Function(
@@ -206,7 +254,8 @@ async function verifyStopDuringOpfsInitializationBlocksMicrophone() {
 
 Promise.all([
   verifyOpfsPromptAndExplicitEnable(), verifyWorkspaceChoiceAndLoadingGate(), verifyStaleBypassIsConsumed(),
-  verifyAwayAndBackCannotRestorePendingRecording(), verifyWorkspacePickerCancelsPendingStart(), verifyStopDuringOpfsInitializationBlocksMicrophone()
+  verifyAwayAndBackCannotRestorePendingRecording(), verifyWorkspacePickerCancelsPendingStart(),
+  verifyStopDuringOpfsInitializationBlocksMicrophone(), verifyScopeSwitchCancelsActiveMicrophoneAttempts()
 ]).then(() => {
   console.log("通過：OPFS 錄音在 STT 關閉時先詢問；取消不啟用，確認後模型就緒會自動接續錄音。");
   console.log("通過：工作區錄音可選擇不啟用 STT；模型載入中不會啟動麥克風。");

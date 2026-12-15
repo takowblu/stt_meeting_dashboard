@@ -391,6 +391,14 @@
     if (!storage || typeof storage.getDirectory !== "function") throw new Error("Browser-managed OPFS is unavailable.");
     const rootPromise = storage.getDirectory();
     const microphoneWriteChains = new Map();
+    const captureEndpointWriteChains = new Map();
+
+    function serializeCaptureEndpointWrite(recordingId, operation) {
+      const previous = captureEndpointWriteChains.get(recordingId) || Promise.resolve();
+      const write = previous.catch(() => {}).then(operation);
+      captureEndpointWriteChains.set(recordingId, write.catch(() => {}));
+      return write;
+    }
 
     function assertRecordingId(recordingId) {
       const value = String(recordingId || "");
@@ -435,6 +443,54 @@
       return JSON.parse(await (await handle.getFile()).text());
     }
 
+    async function discardStartupRun(recordingId, expected) {
+      const id = assertRecordingId(recordingId);
+      const token = String(expected?.startup_token || "");
+      if (!token) return false;
+      const root = await rootPromise;
+      let namespace;
+      try { namespace = await root.getDirectoryHandle("local-stt-stream-v1", { create: false }); }
+      catch (error) { if (error?.name === "NotFoundError") return false; throw error; }
+      let directory;
+      try { directory = await namespace.getDirectoryHandle(id, { create: false }); }
+      catch (error) { if (error?.name === "NotFoundError") return false; throw error; }
+      let marker;
+      try { marker = await readJson(directory, "startup-token.json"); }
+      catch (error) { if (error?.name === "NotFoundError") return false; throw error; }
+      if (String(marker.recording_id) !== id || marker.startup_token !== token ||
+          String(marker.topic_slug || "") !== String(expected.topic_slug || "") ||
+          String(marker.session_id || "") !== String(expected.session_id || "")) return false;
+      const allowedNames = new Set(["startup-token.json", "source-audio.pcm", "recording-manifest.json", "checkpoint.json", "transcript-r1.json"]);
+      const names = [];
+      for await (const [name] of directory.entries()) names.push(name);
+      if (names.some(name => !allowedNames.has(name))) return false;
+      let source;
+      try { source = await (await directory.getFileHandle("source-audio.pcm", { create: false })).getFile(); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (source && source.size !== 0) return false;
+      let manifest;
+      try { manifest = await readJson(directory, "recording-manifest.json"); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (manifest && (String(manifest.recording_id) !== id || manifest.source_kind !== "microphone_pcm" ||
+          manifest.startup_token !== token || String(manifest.topic_slug || "") !== String(expected.topic_slug || "") ||
+          String(manifest.session_id || "") !== String(expected.session_id || ""))) return false;
+      let checkpoint;
+      try { checkpoint = await readJson(directory, "checkpoint.json"); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (checkpoint && (String(checkpoint.recording_id) !== id || checkpoint.status !== "active" ||
+          Number(checkpoint.window_seq) !== 0 || Number(checkpoint.transcript_revision) !== 0 ||
+          Number(checkpoint.source_cursor_ms) !== 0 || Number(checkpoint.finalized_through_ms) !== 0)) return false;
+      let snapshot;
+      try { snapshot = await readJson(directory, "transcript-r1.json"); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (snapshot && (String(snapshot.recording_id) !== id || Number(snapshot.window_seq) !== 0 ||
+          Number(snapshot.transcript_revision) !== 0 || !Array.isArray(snapshot.rows) || snapshot.rows.length !== 0 ||
+          !Array.isArray(snapshot.finalized_rows) || snapshot.finalized_rows.length !== 0 ||
+          !Array.isArray(snapshot.provisional_rows) || snapshot.provisional_rows.length !== 0)) return false;
+      await namespace.removeEntry(id, { recursive: true });
+      return true;
+    }
+
     return Object.freeze({
       async saveSourceBlob(recordingId, blob, manifest) {
         if (!blob || typeof blob !== "object" || typeof blob.size !== "number") throw new TypeError("Source must be a Blob or File.");
@@ -447,14 +503,158 @@
         await initializeCheckpoint(directory, recordingId);
       },
       async initializeMicrophone(recordingId, manifest) {
-        const directory = await getRunDirectory(recordingId);
-        await writeBlob(directory, "source-audio.pcm", new Blob([], { type: "application/octet-stream" }));
-        await writeBlob(directory, "recording-manifest.json", new Blob([JSON.stringify({
-          schema_version: 1, recording_id: recordingId, source_kind: "microphone_pcm", sample_format: "f32le",
-          saved_cursor_frames: 0, saved_cursor_ms: 0,
-          created_at: new Date().toISOString(), ...manifest
-        }, null, 2)], { type: "application/json" }));
-        await initializeCheckpoint(directory, recordingId);
+        const sampleRate = manifest?.sample_rate == null ? null : positiveNumber(manifest.sample_rate, "sample_rate");
+        const id = assertRecordingId(recordingId);
+        try {
+          await getRunDirectory(id, false);
+          throw new Error(`Refusing to overwrite existing microphone run ${id}.`);
+        } catch (error) {
+          if (!error || error.name !== "NotFoundError") throw error;
+        }
+        const directory = await getRunDirectory(id, true);
+        const startup = { ...manifest, recording_id: id };
+        try {
+          await writeBlob(directory, "startup-token.json", new Blob([JSON.stringify({
+            recording_id: id, startup_token: startup.startup_token,
+            topic_slug: startup.topic_slug, session_id: startup.session_id
+          })], { type: "application/json" }));
+          await writeBlob(directory, "source-audio.pcm", new Blob([], { type: "application/octet-stream" }));
+          await writeBlob(directory, "recording-manifest.json", new Blob([JSON.stringify({
+            schema_version: 1, recording_id: id, source_kind: "microphone_pcm", sample_format: "f32le",
+            ...(sampleRate ? { sample_rate: sampleRate } : {}), saved_cursor_frames: 0, saved_cursor_ms: 0,
+            created_at: new Date().toISOString(), ...startup
+          }, null, 2)], { type: "application/json" }));
+          await initializeCheckpoint(directory, id);
+        } catch (error) {
+          await discardStartupRun(id, startup).catch(cleanupError => console.warn("空白麥克風啟動 run 清理失敗:", cleanupError));
+          throw error;
+        }
+      },
+      async saveFinalizationPending(recordingId, marker) {
+        const id = assertRecordingId(recordingId);
+        const endpoint = marker?.source_endpoint_frames;
+        const durable = marker?.durable_cursor_frames;
+        const rate = positiveNumber(marker?.sample_rate, "sample_rate");
+        if (!Number.isSafeInteger(endpoint) || endpoint < 0 || !Number.isSafeInteger(durable) || durable < 0 || durable > endpoint) {
+          throw new TypeError("Pending microphone finalization requires valid endpoint and durable frame cursors.");
+        }
+        const value = {
+          schema_version: 1, recording_id: id, status: "finalization_pending",
+          source_endpoint_frames: endpoint, durable_cursor_frames: durable, sample_rate: rate,
+          pending_range: {
+            source_start_frame: Number.isSafeInteger(marker?.pending_range?.sourceStartFrame)
+              ? marker.pending_range.sourceStartFrame : durable,
+            source_end_frame: endpoint
+          },
+          checkpoint_window_seq: Number.isSafeInteger(marker?.checkpoint_window_seq) ? marker.checkpoint_window_seq : 0,
+          transcript_revision: Number.isSafeInteger(marker?.transcript_revision) ? marker.transcript_revision : 0,
+          reason: String(marker?.reason || "OPFS microphone finalization did not settle before the response deadline").slice(0, 1000),
+          updated_at: new Date().toISOString()
+        };
+        const directory = await getRunDirectory(id, false);
+        await writeBlob(directory, "finalization-pending.json", new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+        return value;
+      },
+      async markMicrophoneCaptureEndpoint(recordingId, endpointFrames, sampleRate) {
+        const id = assertRecordingId(recordingId);
+        const endpoint = endpointFrames;
+        const rate = positiveNumber(sampleRate, "sampleRate");
+        if (!Number.isSafeInteger(endpoint) || endpoint < 0) throw new TypeError("Microphone capture endpoint must be a non-negative safe frame cursor.");
+        return serializeCaptureEndpointWrite(id, async () => {
+          const directory = await getRunDirectory(id, false);
+          const actualFrames = await this.getMicrophonePcmSavedCursor(id);
+          if (actualFrames > endpoint) throw new Error(`OPFS PCM durable cursor ${actualFrames} exceeds confirmed capture endpoint ${endpoint}.`);
+          const manifest = await readJson(directory, "recording-manifest.json");
+          if (String(manifest.recording_id) !== id || manifest.source_kind !== "microphone_pcm") {
+            throw new Error("Microphone capture endpoint does not match its OPFS manifest.");
+          }
+          const indexedFrames = Number(manifest.saved_cursor_frames || 0);
+          if (!Number.isSafeInteger(indexedFrames) || indexedFrames < 0 || indexedFrames > actualFrames) {
+            throw new Error("OPFS microphone manifest cursor is invalid or ahead of the durable PCM file.");
+          }
+          if (manifest.sample_rate != null && Number(manifest.sample_rate) !== rate) {
+            throw new Error("Microphone capture endpoint sample rate does not match the OPFS manifest.");
+          }
+          let priorEndpoint = null;
+          try { priorEndpoint = await readJson(directory, "capture-endpoint.json"); }
+          catch (error) { if (error?.name !== "NotFoundError") throw error; }
+          if (priorEndpoint && String(priorEndpoint.recording_id) === id &&
+              ["capture_saved", "capture_partial"].includes(priorEndpoint.status) &&
+              Number.isSafeInteger(priorEndpoint.endpoint_frames) && priorEndpoint.endpoint_frames !== endpoint) {
+            throw new Error("Microphone capture endpoint is immutable once confirmed.");
+          }
+          const updatedAt = new Date().toISOString();
+          const next = {
+            ...manifest,
+            sample_rate: rate,
+            saved_cursor_frames: actualFrames,
+            saved_cursor_ms: Math.floor(actualFrames * 1000 / rate),
+            capture_endpoint_frames: endpoint,
+            capture_status: actualFrames === endpoint ? "capture_saved" : "capture_partial",
+            capture_endpoint_updated_at: updatedAt
+          };
+          const captureEndpoint = {
+            schema_version: 1, recording_id: id, status: next.capture_status,
+            endpoint_frames: endpoint, durable_cursor_frames: actualFrames, sample_rate: rate,
+            updated_at: updatedAt
+          };
+          // Persist the confirmed endpoint independently first, so a manifest-index
+          // write failure cannot erase the only recovery proof of where capture ended.
+          await writeBlob(directory, "capture-endpoint.json", new Blob([JSON.stringify(captureEndpoint, null, 2)], { type: "application/json" }));
+          let manifestError = null;
+          try {
+            await writeBlob(directory, "recording-manifest.json", new Blob([JSON.stringify(next, null, 2)], { type: "application/json" }));
+          } catch (error) { manifestError = error; }
+          return { manifest: next, captureEndpoint, actualFrames, endpointFrames: endpoint,
+            status: next.capture_status, manifestError };
+        });
+      },
+      async markMicrophoneCaptureEndpointUnknown(recordingId, sampleRate, reason = "AudioWorklet did not confirm a capture endpoint") {
+        const id = assertRecordingId(recordingId);
+        const rate = positiveNumber(sampleRate, "sampleRate");
+        return serializeCaptureEndpointWrite(id, async () => {
+          const directory = await getRunDirectory(id, false);
+          const manifest = await readJson(directory, "recording-manifest.json");
+          if (String(manifest.recording_id) !== id || manifest.source_kind !== "microphone_pcm") {
+            throw new Error("Unknown microphone endpoint does not match its OPFS manifest.");
+          }
+          if (manifest.sample_rate != null && Number(manifest.sample_rate) !== rate) {
+            throw new Error("Unknown microphone endpoint sample rate does not match the OPFS manifest.");
+          }
+          let priorEndpoint = null;
+          try { priorEndpoint = await readJson(directory, "capture-endpoint.json"); }
+          catch (error) { if (error?.name !== "NotFoundError") throw error; }
+          const actualFrames = await this.getMicrophonePcmSavedCursor(id);
+          const manifestEndpoint = manifest.capture_endpoint_frames;
+          if (manifestEndpoint != null && (!Number.isSafeInteger(manifestEndpoint) || manifestEndpoint < 0)) {
+            throw new Error("Microphone manifest contains an invalid confirmed capture endpoint.");
+          }
+          const sidecarConfirmed = priorEndpoint && String(priorEndpoint.recording_id) === id &&
+            ["capture_saved", "capture_partial"].includes(priorEndpoint.status) &&
+            Number.isSafeInteger(priorEndpoint.endpoint_frames) && priorEndpoint.endpoint_frames >= 0;
+          if (sidecarConfirmed || manifestEndpoint != null) {
+            const endpoint = sidecarConfirmed ? priorEndpoint.endpoint_frames : manifestEndpoint;
+            if (sidecarConfirmed && manifestEndpoint != null && endpoint !== manifestEndpoint) {
+              throw new Error("Microphone manifest and capture endpoint sidecar disagree; refusing to replace either endpoint.");
+            }
+            if (actualFrames > endpoint) throw new Error("Durable microphone PCM extends beyond its previously confirmed endpoint.");
+            const status = actualFrames === endpoint ? "capture_saved" : "capture_partial";
+            const confirmedEndpoint = {
+              schema_version: 1, recording_id: id, status, endpoint_frames: endpoint,
+              durable_cursor_frames: actualFrames, sample_rate: rate,
+              updated_at: new Date().toISOString()
+            };
+            await writeBlob(directory, "capture-endpoint.json", new Blob([JSON.stringify(confirmedEndpoint, null, 2)], { type: "application/json" }));
+            return { captureEndpoint: confirmedEndpoint, actualFrames, status, confirmedEndpointPreserved: true };
+          }
+          const captureEndpoint = {
+            schema_version: 1, recording_id: id, status: "endpoint_unknown", endpoint_frames: null,
+            durable_cursor_frames: actualFrames, sample_rate: rate, reason: String(reason || "AudioWorklet did not confirm a capture endpoint").slice(0, 1000),
+            updated_at: new Date().toISOString()
+          };
+          await writeBlob(directory, "capture-endpoint.json", new Blob([JSON.stringify(captureEndpoint, null, 2)], { type: "application/json" }));
+          return { captureEndpoint, actualFrames, status: "endpoint_unknown" };
+        });
       },
       async appendMicrophonePcm(recordingId, samples, sampleRate) {
         if (!(samples instanceof Float32Array)) throw new TypeError("Microphone PCM must be Float32Array.");
@@ -510,6 +710,30 @@
         if (file.size % Float32Array.BYTES_PER_ELEMENT !== 0) throw new Error("OPFS 麥克風來源尾端不是完整 Float32 frame。");
         return file.size / Float32Array.BYTES_PER_ELEMENT;
       },
+      async reconcileMicrophonePcmManifest(recordingId, sampleRate) {
+        const id = assertRecordingId(recordingId);
+        const rate = positiveNumber(sampleRate, "sampleRate");
+        const directory = await getRunDirectory(id, false);
+        const actualFrames = await this.getMicrophonePcmSavedCursor(id);
+        let manifest = await readJson(directory, "recording-manifest.json");
+        if (String(manifest.recording_id) !== id || manifest.source_kind !== "microphone_pcm") {
+          throw new Error("Microphone PCM manifest does not match the requested run.");
+        }
+        const indexedFrames = Number(manifest.saved_cursor_frames || 0);
+        if (!Number.isSafeInteger(indexedFrames) || indexedFrames < 0 || indexedFrames > actualFrames) {
+          throw new Error("OPFS microphone manifest cursor is invalid or ahead of the durable PCM file; refusing recovery.");
+        }
+        if (manifest.sample_rate != null && Number(manifest.sample_rate) !== rate) {
+          throw new Error("Microphone PCM sample rate does not match its persisted manifest.");
+        }
+        manifest = {
+          ...manifest, sample_rate: rate, sample_format: "f32le",
+          saved_cursor_frames: actualFrames, saved_cursor_ms: Math.floor(actualFrames * 1000 / rate),
+          reconciled_at: new Date().toISOString()
+        };
+        await writeBlob(directory, "recording-manifest.json", new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" }));
+        return { manifest, actualFrames };
+      },
       async readMicrophonePcm(recordingId, startFrame, frameCount) {
         const start = Number(startFrame);
         const count = Number(frameCount);
@@ -560,6 +784,9 @@
         }
         return snapshot;
       },
+      async discardEmptyMicrophoneRun(recordingId, expected) {
+        return discardStartupRun(recordingId, expected);
+      },
       async listRuns() {
         const root = await rootPromise;
         let namespace;
@@ -570,15 +797,36 @@
           if (handle.kind !== "directory") continue;
           let manifest = null;
           let checkpoint = null;
+          let finalization = null;
+          let captureEndpoint = null;
           let transcriptRevision = 0;
           try { manifest = await readJson(handle, "recording-manifest.json"); } catch (_) {}
           try { checkpoint = await readJson(handle, "checkpoint.json"); } catch (_) {}
+          try { finalization = await readJson(handle, "finalization-pending.json"); } catch (_) {}
+          try { captureEndpoint = await readJson(handle, "capture-endpoint.json"); } catch (_) {}
           for await (const [name, fileHandle] of handle.entries()) {
             if (fileHandle.kind !== "file") continue;
             const match = /^transcript-r(\d+)\.json$/.exec(name);
             if (match) transcriptRevision = Math.max(transcriptRevision, Number(match[1]));
           }
-          result.push({ recording_id: recordingId, manifest, checkpoint, transcript_revision: transcriptRevision });
+          const terminalCheckpoint = ["paused", "finalized", "finalized_pm"].includes(checkpoint?.status);
+          const captureEndpointConfirmed = Number.isSafeInteger(manifest?.capture_endpoint_frames) ||
+            (String(captureEndpoint?.recording_id) === recordingId && Number.isSafeInteger(captureEndpoint?.endpoint_frames) &&
+              Number.isSafeInteger(captureEndpoint?.durable_cursor_frames) && captureEndpoint.durable_cursor_frames <= captureEndpoint.endpoint_frames &&
+              Number(captureEndpoint.sample_rate) > 0);
+          const finalizationPending = finalization?.status === "finalization_pending" && !captureEndpointConfirmed;
+          const captureEndpointUnknown = String(captureEndpoint?.recording_id) === recordingId &&
+            captureEndpoint?.status === "endpoint_unknown" && captureEndpoint.endpoint_frames === null &&
+            Number.isSafeInteger(captureEndpoint.durable_cursor_frames) && captureEndpoint.durable_cursor_frames >= 0 &&
+            Number(captureEndpoint.sample_rate) > 0;
+          const captureStatus = captureEndpoint?.status || manifest?.capture_status;
+          const captureSavedSttDraining = captureStatus === "capture_saved" && !terminalCheckpoint;
+          const capturePartialSttDraining = captureStatus === "capture_partial" && !terminalCheckpoint;
+          result.push({ recording_id: recordingId, manifest, checkpoint, finalization, finalization_pending: finalizationPending,
+            capture_endpoint: captureEndpoint,
+            capture_endpoint_confirmed: captureEndpointConfirmed, capture_endpoint_unknown: captureEndpointUnknown,
+            capture_saved_stt_draining: captureSavedSttDraining,
+            capture_partial_stt_draining: capturePartialSttDraining, transcript_revision: transcriptRevision });
         }
         return result.sort((a, b) => String(b.manifest?.created_at || "").localeCompare(String(a.manifest?.created_at || "")) || a.recording_id.localeCompare(b.recording_id));
       },
@@ -849,13 +1097,14 @@
           return snapshot;
         });
       },
-      pause(reason = "stream interrupted") {
+      pause(reason = "stream interrupted", metadata = {}) {
         if (closed) return operation.then(() => stitcher.snapshot());
         closed = true;
         return serialize(async () => {
           const snapshot = stitcher.snapshot();
           await options.store.saveTranscript(recordingId, snapshot);
           await options.store.saveCheckpoint(recordingId, {
+            ...metadata,
             recording_id: recordingId,
             window_seq: snapshot.window_seq,
             source_cursor_ms: lastSourceCursorMs,
@@ -875,6 +1124,110 @@
       get bufferedDurationMs() { return scheduler.getBufferedDurationMs(); },
       get committedSourceCursorMs() { return lastSourceCursorMs; }
     });
+  }
+
+  async function recoverMicrophonePcmRun(options) {
+    if (!options || !options.store || typeof options.store.reconcileMicrophonePcmManifest !== "function" ||
+        typeof options.store.readMicrophonePcm !== "function" || typeof options.createRun !== "function") {
+      throw new TypeError("Microphone PCM recovery requires OPFS reconciliation, range reads, and a run factory.");
+    }
+    const recordingId = String(options.recordingId || "");
+    if (!recordingId) throw new TypeError("recordingId is required.");
+    const manifest = options.manifest || {};
+    if (String(manifest.recording_id) !== recordingId || manifest.source_kind !== "microphone_pcm") {
+      throw new Error("Microphone recovery manifest does not match the requested run.");
+    }
+    const sampleRate = positiveNumber(manifest.sample_rate, "sample_rate");
+    const checkpoint = options.checkpoint || {};
+    if (String(checkpoint.recording_id) !== recordingId) throw new Error("Microphone checkpoint does not match the requested run.");
+    const cursorMs = Number(checkpoint.source_cursor_ms || 0);
+    if (!Number.isFinite(cursorMs) || cursorMs < 0) throw new Error("Microphone checkpoint source cursor is invalid.");
+    const initialSnapshot = options.initialSnapshot;
+    if (!initialSnapshot || String(initialSnapshot.recording_id) !== recordingId || Number(initialSnapshot.window_seq) !== Number(checkpoint.window_seq)) {
+      throw new Error("Microphone transcript and checkpoint are inconsistent; refusing recovery.");
+    }
+    const startAtMs = Math.max(0, cursorMs - Number(options.leftContextMs ?? DEFAULTS.leftContextMs));
+    if (!Number.isFinite(startAtMs) || startAtMs > cursorMs) throw new Error("Microphone recovery context is invalid.");
+    const reconciliation = await options.store.reconcileMicrophonePcmManifest(recordingId, sampleRate);
+    const durableFrames = reconciliation.actualFrames;
+    if (!Number.isSafeInteger(durableFrames) || durableFrames < 0) throw new Error("OPFS returned an invalid durable PCM frame count.");
+    const checkpointFrames = Math.floor(cursorMs * sampleRate / 1000);
+    if (checkpointFrames > durableFrames) throw new Error("Microphone transcript checkpoint is ahead of durable PCM; refusing recovery.");
+
+    const marker = options.finalizationMarker || null;
+    let endpointFrames = null;
+    if (marker) {
+      if (String(marker.recording_id) !== recordingId || marker.status !== "finalization_pending" ||
+          !Number.isSafeInteger(marker.source_endpoint_frames) || marker.source_endpoint_frames < 0 ||
+          !Number.isSafeInteger(marker.durable_cursor_frames) || marker.durable_cursor_frames < 0 ||
+          marker.durable_cursor_frames > marker.source_endpoint_frames || marker.durable_cursor_frames > durableFrames ||
+          Number(marker.sample_rate) !== sampleRate) {
+        throw new Error("Microphone finalization marker conflicts with the durable OPFS source; refusing recovery.");
+      }
+      endpointFrames = marker.source_endpoint_frames;
+      if (durableFrames > endpointFrames) throw new Error("Durable microphone PCM extends beyond the confirmed endpoint; refusing recovery.");
+    } else if (options.captureEndpoint?.status === "endpoint_unknown") {
+      const captureEndpoint = options.captureEndpoint;
+      if (String(captureEndpoint.recording_id) !== recordingId || captureEndpoint.endpoint_frames !== null ||
+          !Number.isSafeInteger(captureEndpoint.durable_cursor_frames) || captureEndpoint.durable_cursor_frames < 0 ||
+          captureEndpoint.durable_cursor_frames > durableFrames || Number(captureEndpoint.sample_rate) !== sampleRate) {
+        throw new Error("Unknown microphone endpoint sidecar conflicts with durable OPFS source; refusing recovery.");
+      }
+    } else if (options.captureEndpoint) {
+      const captureEndpoint = options.captureEndpoint;
+      if (String(captureEndpoint.recording_id) !== recordingId ||
+          !Number.isSafeInteger(captureEndpoint.endpoint_frames) || captureEndpoint.endpoint_frames < 0 ||
+          !Number.isSafeInteger(captureEndpoint.durable_cursor_frames) || captureEndpoint.durable_cursor_frames < 0 ||
+          captureEndpoint.durable_cursor_frames > captureEndpoint.endpoint_frames ||
+          captureEndpoint.durable_cursor_frames > durableFrames || Number(captureEndpoint.sample_rate) !== sampleRate ||
+          !["capture_saved", "capture_partial"].includes(captureEndpoint.status)) {
+        throw new Error("Microphone capture endpoint sidecar conflicts with the durable OPFS source; refusing recovery.");
+      }
+      endpointFrames = captureEndpoint.endpoint_frames;
+      if (durableFrames > endpointFrames) throw new Error("Durable microphone PCM extends beyond the confirmed endpoint; refusing recovery.");
+    } else if (Number.isSafeInteger(manifest.capture_endpoint_frames) && manifest.capture_endpoint_frames >= 0) {
+      endpointFrames = manifest.capture_endpoint_frames;
+      if (durableFrames > endpointFrames) throw new Error("Durable microphone PCM extends beyond the confirmed endpoint; refusing recovery.");
+    }
+    const endpointComplete = endpointFrames !== null && durableFrames === endpointFrames;
+    const hasKnownUnsavedTail = endpointFrames !== null && durableFrames < endpointFrames;
+    const unknownInterruptedEndpoint = endpointFrames === null;
+    const startFrame = Math.floor(startAtMs * sampleRate / 1000);
+    const run = options.createRun({
+      initialSnapshot, startCursorMs: cursorMs, startBufferMs: startAtMs,
+      startWindowSeq: Number(checkpoint.window_seq) || 0
+    });
+    for (let frame = startFrame; frame < durableFrames; frame += sampleRate) {
+      if (options.signal?.aborted) throw new DOMException("Microphone PCM recovery was cancelled.", "AbortError");
+      if (typeof options.isCurrentScope === "function" && !options.isCurrentScope()) {
+        throw new Error("Recovery target changed; microphone PCM remains in the original OPFS run.");
+      }
+      const count = Math.min(sampleRate, durableFrames - frame);
+      const samples = await options.store.readMicrophonePcm(recordingId, frame, count);
+      if (!(samples instanceof Float32Array) || samples.length !== count) throw new Error("OPFS returned an incomplete microphone PCM range; refusing recovery.");
+      await run.push(samples, sampleRate, { sourceStartMs: frame * 1000 / sampleRate });
+      options.onProgress?.({ readCursorFrames: frame + count, durableFrames, endpointFrames });
+    }
+
+    let snapshot;
+    if (endpointComplete) {
+      snapshot = await run.finish();
+      return { status: "finalized", snapshot, run, sampleRate, durableFrames, endpointFrames, lostRange: null };
+    }
+    const reason = hasKnownUnsavedTail
+      ? `OPFS recovery found confirmed endpoint ${endpointFrames} frames but only ${durableFrames} durable PCM frames.`
+      : `Page ended without a durable microphone endpoint marker; recovered only ${durableFrames} verified OPFS frames.`;
+    const unsavedRange = hasKnownUnsavedTail ? { start_frame: durableFrames, end_frame: endpointFrames } : null;
+    snapshot = await run.pause(reason, {
+      source_endpoint_frames: endpointFrames,
+      durable_cursor_frames: durableFrames,
+      endpoint_status: unknownInterruptedEndpoint ? "unknown_after_interruption" : "confirmed_with_unsaved_tail",
+      ...(unsavedRange ? { unsaved_range: unsavedRange } : {})
+    });
+    return {
+      status: unknownInterruptedEndpoint ? "endpoint_unknown" : "paused_with_unsaved_tail",
+      snapshot, run, sampleRate, durableFrames, endpointFrames, lostRange: unsavedRange
+    };
   }
 
   function createPersistedPcmInferencePump(options) {
@@ -955,5 +1308,5 @@
     });
   }
 
-  return Object.freeze({ DEFAULTS, createWindowScheduler, createTranscriptStitcher, groupTranscriptRowsIntoSentences, resampleMonoLinear, finalizedRowsToSrt, createOpfsRunStore, createStreamingRun, createPersistedPcmInferencePump });
+  return Object.freeze({ DEFAULTS, createWindowScheduler, createTranscriptStitcher, groupTranscriptRowsIntoSentences, resampleMonoLinear, finalizedRowsToSrt, createOpfsRunStore, createStreamingRun, createPersistedPcmInferencePump, recoverMicrophonePcmRun });
 });

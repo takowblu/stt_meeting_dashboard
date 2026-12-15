@@ -3,10 +3,16 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 
 const html = fs.readFileSync(path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html"), "utf8").replace(/\r\n/g, "\n");
+const helperStart = html.indexOf("    function beginMicrophoneStartAttempt(");
 const start = html.indexOf("    async function toggleRecording(");
 const end = html.indexOf("\n    function chunkNumberFromName", start);
-assert.ok(start >= 0 && end > start, "canonical microphone recording lifecycle exists");
-const source = html.slice(start, end);
+assert.ok(helperStart >= 0 && start > helperStart && end > start, "canonical microphone startup helper and recording lifecycle exist");
+const startupHelpers = html.slice(helperStart, start);
+const source = `${startupHelpers}\n${html.slice(start, end)}`;
+assert.match(startupHelpers, /currentTopicSlug\s*===\s*attempt\.topicSlug\s*&&\s*currentSessionId\s*===\s*attempt\.sessionId\s*&&\s*rootDirHandle\s*===\s*attempt\.rootHandle/,
+  "each microphone startup attempt remains bound to its original topic, session, and workspace");
+assert.match(source, /const stream = await requestMicrophoneStream\(startAttempt,\s*constraints\);[\s\S]*?if \(!isMicrophoneStartAttemptCurrent\(startAttempt\)\) return;/,
+  "recording setup cannot consume a stream after its captured session attempt becomes stale");
 
 function deferred() {
   let resolve;
@@ -43,7 +49,8 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
     "currentTopicSlug", "currentSessionId", "rootDirHandle", "isAudioImportActive", "mediaStream", "mediaRecorder",
     "audioChunks", "isRecordingActive", "recordingStartTime", "timerIntervalId", "chunkIntervalSec", "workspaceArchiveSegmentSec", "chunkCounter",
     "autoChunkTimerId", "recordingTarget", "recordingPendingSaves", "recordingFinalizing", "recordingStopEventPending", "failedRecordingSave",
-    "recordingStartPending", "streamingMicrophoneStarting", "activeStreamingMicrophone", "localSttEnabled", "localSttWorkerReady", "localSttStreamingMode", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration",
+    "recordingStartPending", "streamingMicrophoneStarting", "microphoneStartCleanupPending", "microphoneStartCleanupAttemptId", "activeStreamingMicrophone", "localSttEnabled", "localSttWorkerReady", "localSttStreamingMode", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration",
+    "MICROPHONE_STARTUP_TIMEOUT_MS", "microphoneStartAttemptId", "activeMicrophoneStartAttempt", "activeStreamAbortController", "activeStreamRun",
     "openRecordingSttPrompt", "setLocalSttStatus",
     `${source}\nreturn {
       toggleRecording, stopAllRecording, triggerManualChunk, retryFailedRecordingSave, refreshRecordingStatusUI,
@@ -59,7 +66,9 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
     async (blob, _metadata, target) => { writes.push({ blob, target }); return writes.length === 1 ? pendingWrite.promise : true; },
     message => messages.push(message), message => { throw new Error(message); }, { warn() {} }, () => {},
     "topic-A", "session-A", { name: "root-A", async queryPermission() { return "granted"; } }, false, null, null, [], false, 0, null, 60, 60, 0, null, null, 0, false, false, null,
-    false, false, null, true, true, false, null, null, null, 0, () => { throw new Error("STT prompt must not open for a ready workspace route"); }, () => {}
+    false, false, false, 0, null, true, true, false, null, null, null, 0,
+    60000, 0, null, null, null,
+    () => { throw new Error("STT prompt must not open for a ready workspace route"); }, () => {}
   );
 
   await api.toggleRecording();
