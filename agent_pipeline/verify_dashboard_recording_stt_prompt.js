@@ -23,6 +23,8 @@ assert.match(source, /if \(!localSttEnabled && !mayContinueWithoutStt\) \{\s*ope
   "STT 關閉時先詢問，不應直接拒絕或取得麥克風");
 assert.match(source, /if \(localSttEnabled && !localSttWorkerReady\)[\s\S]*?return;/,
   "模型載入期間不得啟動麥克風");
+assert.match(source, /await startStreamingMicrophone\(startupGeneration, recordingTarget, startAttempt\);\s*\} catch \(error\) \{\s*if \(recordingTarget === startAttempt\.workspaceTarget\) recordingTarget = null;/,
+  "本機串流啟動失敗時必須清除本次目的地，讓 PM 可以重試錄音");
 assert.match(html, /if \(pendingRecordingStartAfterSttReady\)\s*\{\s*startPendingRecordingAfterSttReady\(\)/,
   "Worker 回報 ready 時必須接續已確認的錄音要求");
 const enableStart = html.indexOf("    async function enableLocalStt()");

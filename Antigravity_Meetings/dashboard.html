@@ -2875,6 +2875,7 @@
           try {
             await startStreamingMicrophone(startupGeneration, recordingTarget, startAttempt);
           } catch (error) {
+            if (recordingTarget === startAttempt.workspaceTarget) recordingTarget = null;
             if (activeMicrophoneStartAttempt === startAttempt) showToast(`❌ 無法開始工作區串流錄音：${error.message || error}`);
           } finally {
             if (activeMicrophoneStartAttempt === startAttempt) {
@@ -4868,14 +4869,14 @@
         }
         if (outcome.status === "capture_saved") {
           microphone.opfsFinalizationStatus = "capture_saved_stt_draining";
-          setLocalSttStatus(`麥克風原始音訊已保存至 ${Math.floor(Number(outcome.value.durableCursorFrames) * 1000 / context.sampleRate)} ms；逐字稿待完成。`);
+          setLocalSttStatus(`麥克風原始音訊已保存至 ${Math.floor(Number(outcome.value.durableCursorFrames) * 1000 / microphone.context.sampleRate)} ms；逐字稿待完成。`);
           refreshRecordingStatusUI();
           return true;
         }
         if (outcome.status === "capture_partial") {
           microphone.opfsFinalizationStatus = "capture_partial_stt_draining";
-          const startMs = Math.floor(Number(outcome.value.durableCursorFrames) * 1000 / context.sampleRate);
-          const endMs = Math.floor(Number(outcome.value.endpointFrames) * 1000 / context.sampleRate);
+          const startMs = Math.floor(Number(outcome.value.durableCursorFrames) * 1000 / microphone.context.sampleRate);
+          const endMs = Math.floor(Number(outcome.value.endpointFrames) * 1000 / microphone.context.sampleRate);
           setLocalSttStatus(`麥克風原始音訊已保存至 ${startMs} ms；已確認終點 ${endMs} ms，未保存尾段 ${startMs}–${endMs} ms；逐字稿僅處理已保存音訊。`);
           refreshRecordingStatusUI();
           return true;

@@ -98,6 +98,7 @@ async function verifySlowInferenceDoesNotBlockDurableCapture() {
 
   slowFirstInference.resolve();
   await pump.waitUntilCaughtUp();
+  coordinator.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: expected.length });
   coordinator.handleMessage({ type: "drained" });
   await coordinator.finishDrain();
 
@@ -155,6 +156,7 @@ async function verifyStorageFailuresReportExactDurableBoundary() {
       const abort = messages.find(item => item.type === "abort");
       assert.equal(abort.sourceStartFrame, 10, "append failure stops at the prior durable boundary");
       assert.equal(messages.filter(item => item.type === "ack").length, 1, "unpersisted PCM is not acknowledged");
+      coordinator.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 20 });
       coordinator.handleMessage({ type: "aborted", sourceStartFrame: 10, sourceEndFrame: 20 });
       await coordinator.finishDrain();
       assert.equal(persisted.length, 10, "failed PCM append leaves only the first block durable");
@@ -167,6 +169,7 @@ async function verifyStorageFailuresReportExactDurableBoundary() {
       assert.equal(coordinator.savedCursorFrames, 20, "saved cursor reports the exact post-write boundary");
       assert.equal(messages.some(item => item.type === "abort"), false, "audio-durable PCM is not mislabeled as lost");
       assert.equal(savedErrors.length, 1);
+      coordinator.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 20 });
       coordinator.handleMessage({ type: "drained" });
       await coordinator.finishDrain();
       assert.equal(pump.inferenceCursorFrames, 20, "the inference pump receives the exact audio-durable boundary");
