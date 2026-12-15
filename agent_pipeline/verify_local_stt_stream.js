@@ -50,8 +50,9 @@ class FakeDirectoryHandle {
     for (const [name, handle] of this.directories) yield [name, handle];
     for (const [name, handle] of this.files) yield [name, handle];
   }
-  async removeEntry(name) {
-    if (!this.files.delete(name)) throw Object.assign(new Error("missing file"), { name: "NotFoundError" });
+  async removeEntry(name, { recursive = false } = {}) {
+    if (this.files.delete(name) || this.directories.delete(name)) return;
+    throw Object.assign(new Error("missing entry"), { name: "NotFoundError" });
   }
 }
 
@@ -195,6 +196,24 @@ const opfs = Stream.createOpfsRunStore({ async getDirectory() { opfsCalls += 1; 
 console.log("PASS: bounded rolling windows, 5s hop / 1s left context / 0.5s lookahead, backpressure, ordered stitching, stable-prefix finalization, overlap deduplication, true repeated words, EOF drain, and finalized-only SRT.");
 console.log("PASS: word-level Chinese and English rows group into sentence display rows with punctuation, pause/speaker boundaries, original start times, and provisional status.");
 async function verifyOpfs() {
+  const startupRunId = "startup-empty-run";
+  const startupExpected = { startup_token: "synthetic-startup-token", topic_slug: "synthetic-topic", session_id: "synthetic-session" };
+  await opfs.initializeMicrophone(startupRunId, startupExpected);
+  assert.equal(await opfs.discardEmptyMicrophoneRun(startupRunId, { ...startupExpected, startup_token: "wrong-token" }), false, "discard requires the exact startup token");
+  assert.equal(await opfs.discardEmptyMicrophoneRun(startupRunId, startupExpected), true, "a zero-frame run owned by this startup attempt is safely discarded");
+  assert.equal((await opfs.listRuns()).some(run => run.recording_id === startupRunId), false, "cancelled startup leaves no phantom OPFS run");
+  await opfs.initializeMicrophone("startup-nonempty-run", startupExpected);
+  await opfs.appendMicrophonePcm("startup-nonempty-run", new Float32Array([0.5]), 16000);
+  assert.equal(await opfs.discardEmptyMicrophoneRun("startup-nonempty-run", startupExpected), false, "nonempty PCM run is never discarded");
+  assert.equal((await opfs.listRuns()).some(run => run.recording_id === "startup-nonempty-run"), true, "nonempty source remains available for recovery");
+  await opfs.initializeMicrophone("startup-partial-run", startupExpected);
+  const startupNamespace = await opfsRoot.getDirectoryHandle("local-stt-stream-v1", { create: false });
+  const partialRunDirectory = await startupNamespace.getDirectoryHandle("startup-partial-run", { create: false });
+  await partialRunDirectory.removeEntry("checkpoint.json");
+  await partialRunDirectory.removeEntry("transcript-r1.json");
+  assert.equal(await opfs.discardEmptyMicrophoneRun("startup-partial-run", startupExpected), true, "partial initialization is removed only when the exact startup marker proves ownership and PCM is empty");
+  assert.equal((await opfs.listRuns()).some(run => run.recording_id === "startup-partial-run"), false, "provably owned partial initialization leaves no phantom run");
+
   await opfs.saveSourceBlob("opfs-run", new Blob(["approved local source"], { type: "audio/mp4" }), { source_name: "synthetic.m4a" });
   assert.equal((await opfs.loadCheckpoint("opfs-run")).window_seq, 0, "new sources receive a durable empty checkpoint before inference starts");
   assert.equal((await opfs.loadTranscript("opfs-run", 1)).window_seq, 0, "new sources have a loadable empty transcript revision before inference starts");
@@ -244,7 +263,7 @@ async function verifyOpfs() {
   assert.equal(finalCheckpoint.transcript_durable, true);
   assert.equal(finalCheckpoint.window_seq, 2);
   const history = await opfs.listRuns();
-  assert.equal(history.length, 2);
+  assert.equal(history.length, 3, "history keeps both real runs and the nonempty synthetic startup recovery run");
   assert.equal(history.find(run => run.recording_id === "opfs-run").transcript_revision, 2);
 
   const retryCalls = new Map();

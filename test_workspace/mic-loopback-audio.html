@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>合成音訊回授測試</title>
+<body style="font:16px system-ui;max-width:38rem;margin:3rem auto;padding:0 1rem">
+  <h1>合成音訊回授測試</h1>
+  <p>播放短促 440 Hz 合成音，供同一台裝置的麥克風回授測試。音訊不傳送、不儲存於此頁。</p>
+  <button id="check" type="button">檢查麥克風權限狀態</button>
+  <button id="play" type="button">播放 8 秒合成音</button>
+  <button id="stop" type="button" disabled>停止</button>
+  <p id="status" role="status" aria-live="polite">尚未播放</p>
+  <p id="permission" role="status" aria-live="polite">尚未查詢麥克風權限</p>
+  <script>
+    let context = null;
+    let oscillator = null;
+    let stopTimer = null;
+    const status = document.getElementById("status");
+    document.getElementById("check").addEventListener("click", async () => {
+      let permission = "不支援權限查詢";
+      try { permission = (await navigator.permissions.query({ name: "microphone" })).state; }
+      catch (error) { permission = `查詢失敗 (${error.name})`; }
+      let inputCount = "無法取得";
+      try { inputCount = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === "audioinput").length; }
+      catch (error) { inputCount = `查詢失敗 (${error.name})`; }
+      document.getElementById("permission").textContent = `IAB 麥克風權限：${permission}；可見音訊輸入裝置數：${inputCount}`;
+    });
+    function stopTone(message = "已停止") {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+      if (oscillator) {
+        try { oscillator.stop(); } catch (_) {}
+        oscillator.disconnect();
+        oscillator = null;
+      }
+      document.getElementById("play").disabled = false;
+      document.getElementById("stop").disabled = true;
+      status.textContent = message;
+    }
+    document.getElementById("play").addEventListener("click", async () => {
+      context ||= new AudioContext();
+      await context.resume();
+      oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.value = 440;
+      gain.gain.value = 0.12;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      document.getElementById("play").disabled = true;
+      document.getElementById("stop").disabled = false;
+      status.textContent = "正在播放合成音；8 秒後自動停止";
+      stopTimer = setTimeout(() => stopTone("合成音已播放 8 秒並停止"), 8000);
+    });
+    document.getElementById("stop").addEventListener("click", () => stopTone());
+    window.addEventListener("pagehide", () => stopTone("頁面離開，合成音已停止"));
+  </script>
+</body>
+</html>

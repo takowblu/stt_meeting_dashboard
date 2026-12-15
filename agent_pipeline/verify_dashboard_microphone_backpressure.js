@@ -29,12 +29,25 @@ const toggleStart = source.indexOf("    async function toggleRecording(");
 const toggleEnd = source.indexOf("\n    function stopAllRecording()", toggleStart);
 assert.ok(toggleStart >= 0 && toggleEnd > toggleStart);
 const toggleSource = source.slice(toggleStart, toggleEnd);
-assert.match(toggleSource, /if\s*\(!rootDirHandle\)[\s\S]*?startStreamingMicrophone\(startupGeneration\)/, "no configured directory routes the main control to OPFS capture with its cancellation token");
+const startupHelperStart = source.indexOf("    function beginMicrophoneStartAttempt(");
+assert.ok(startupHelperStart >= 0 && startupHelperStart < toggleStart, "recording startup helper exists before the main control");
+const startupHelpers = source.slice(startupHelperStart, toggleStart);
+assert.match(toggleSource, /if\s*\(!rootDirHandle\)[\s\S]*?startStreamingMicrophone\(startupGeneration,\s*null,\s*startAttempt\)/,
+  "no configured directory routes the main control to OPFS capture with its per-attempt cancellation token");
 assert.match(toggleSource, /queryPermission\(\{\s*mode:\s*"readwrite"\s*\}\)/, "workspace recording checks write permission before capture");
 assert.match(toggleSource, /if\s*\(!workspacePermission\)[\s\S]*?未啟動麥克風/, "missing workspace permission fails closed before capture");
-assert.match(toggleSource, /localSttEnabled\s*&&\s*localSttStreamingMode[\s\S]*?startStreamingMicrophone\(startupGeneration,\s*recordingTarget\)/,
+assert.match(toggleSource, /localSttEnabled\s*&&\s*localSttStreamingMode[\s\S]*?startStreamingMicrophone\(startupGeneration,\s*recordingTarget,\s*startAttempt\)/,
   "the live microphone uses the streaming path for either OPFS or a selected workspace");
-assert.match(source, /pause_reason:\s*String\(error\.message\s*\|\|\s*error\)/, "a microphone-start failure leaves a paused OPFS checkpoint instead of an active empty run");
+assert.match(startupHelpers, /currentTopicSlug\s*===\s*attempt\.topicSlug\s*&&\s*currentSessionId\s*===\s*attempt\.sessionId\s*&&\s*rootDirHandle\s*===\s*attempt\.rootHandle/,
+  "a startup token is bound to its original topic, session, and workspace root");
+assert.match(startupHelpers, /waitForMicrophoneStartStep[\s\S]*?Promise\.race\(\[guarded, attempt\.cancelPromise\]\)/,
+  "microphone permission and later setup awaits share one cancellation/deadline race");
+assert.match(startupHelpers, /if\s*\(!isMicrophoneStartAttemptCurrent\(attempt\)\)\s*\{\s*stream\.getTracks\(\)\.forEach\(track\s*=>\s*track\.stop\(\)\)/,
+  "a stream that resolves after cancellation is stopped before it can reach a recorder");
+assert.match(startupHelpers, /setTimeout\(\(\)\s*=>\s*cancelMicrophoneStartAttempt\(attempt,\s*true\),\s*MICROPHONE_STARTUP_TIMEOUT_MS\)/,
+  "a pending microphone permission request has a bounded startup timeout");
+assert.match(source, /discardEmptyMicrophoneRun\(recordingId[\s\S]*?startup_token:\s*startAttempt\.startupToken/, "a cancelled empty microphone startup run is discarded only with its attempt token");
+assert.match(source, /finishMicrophoneStartAttempt\(startAttempt\)[\s\S]*?activeStreamingMicrophone\s*=\s*microphone/, "startup is made non-cancelable before active capture is published");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const end = source.indexOf("\n    let localSttPumpActive", start);
@@ -244,18 +257,20 @@ async function verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference() 
   const api = new Function(
     "window", "navigator", "AudioContext", "AudioWorkletNode", "document", "Blob", "URL",
     "localSttEnabled", "localSttStreamingMode", "localSttWorkerReady", "localSttWorker", "localSttPumpActive", "localSttPending", "activeStreamRun", "localSttWorkerReadyPromise",
-    "currentTopicSlug", "currentSessionId", "activeStreamAbortController", "activeStreamingMicrophone", "streamingMicrophoneStarting", "currentStreamingRecordingId", "createStreamingRun",
+    "currentTopicSlug", "currentSessionId", "activeStreamAbortController", "activeStreamingMicrophone", "streamingMicrophoneStarting", "microphoneStartCleanupPending", "microphoneStartCleanupAttemptId", "currentStreamingRecordingId", "createStreamingRun",
     "setLocalSttStatus", "renderStreamTranscript", "showToast", "isCurrentSessionModelReady", "recordingTarget", "recordingStartTime", "isRecordingActive",
     "recordingFinalizing", "timerIntervalId", "updateRecTimerUI", "refreshRecordingStatusUI", "refreshStreamRunHistory", "rootDirHandle",
+    "MICROPHONE_STARTUP_TIMEOUT_MS", "microphoneStartAttemptId", "activeMicrophoneStartAttempt", "recordingStartPending", "mediaStream",
     "setInterval", "clearInterval",
-    `${handlers}\nreturn { startStreamingMicrophone, stopStreamingMicrophone, getMicrophone: () => activeStreamingMicrophone, getStarting: () => streamingMicrophoneStarting };`
+    `${startupHelpers}${handlers}\nreturn { startStreamingMicrophone, stopStreamingMicrophone, getMicrophone: () => activeStreamingMicrophone, getStarting: () => streamingMicrophoneStarting };`
   )(
     { AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode, LocalSttStream: localSttStream, LocalSttMicrophoneCapture: Capture },
     { mediaDevices: { async getUserMedia() { getUserMediaCount += 1; return mediaStream; } } }, FakeAudioContext, FakeAudioWorkletNode, document, Blob,
     { createObjectURL: () => "blob:synthetic", revokeObjectURL() {} }, true, true, true, {}, false, new Map(), null, null,
-    "synthetic-topic", "synthetic-session", null, null, false, () => "mic-backpressure-test", () => run,
+    "synthetic-topic", "synthetic-session", null, null, false, false, 0, () => "mic-backpressure-test", () => run,
     message => statusMessages.push(message), () => {}, message => messages.push({ type: "toast", message }), () => true, null, 0, false,
-    false, null, () => 1, () => {}, async () => {}, { name: "synthetic-root" }, () => 1, () => {}
+    false, null, () => 1, () => {}, async () => {}, { name: "synthetic-root" },
+    60000, 0, null, false, null, () => 1, () => {}
   );
 
   await api.startStreamingMicrophone();

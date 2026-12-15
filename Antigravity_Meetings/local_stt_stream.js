@@ -435,6 +435,54 @@
       return JSON.parse(await (await handle.getFile()).text());
     }
 
+    async function discardStartupRun(recordingId, expected) {
+      const id = assertRecordingId(recordingId);
+      const token = String(expected?.startup_token || "");
+      if (!token) return false;
+      const root = await rootPromise;
+      let namespace;
+      try { namespace = await root.getDirectoryHandle("local-stt-stream-v1", { create: false }); }
+      catch (error) { if (error?.name === "NotFoundError") return false; throw error; }
+      let directory;
+      try { directory = await namespace.getDirectoryHandle(id, { create: false }); }
+      catch (error) { if (error?.name === "NotFoundError") return false; throw error; }
+      let marker;
+      try { marker = await readJson(directory, "startup-token.json"); }
+      catch (error) { if (error?.name === "NotFoundError") return false; throw error; }
+      if (String(marker.recording_id) !== id || marker.startup_token !== token ||
+          String(marker.topic_slug || "") !== String(expected.topic_slug || "") ||
+          String(marker.session_id || "") !== String(expected.session_id || "")) return false;
+      const allowedNames = new Set(["startup-token.json", "source-audio.pcm", "recording-manifest.json", "checkpoint.json", "transcript-r1.json"]);
+      const names = [];
+      for await (const [name] of directory.entries()) names.push(name);
+      if (names.some(name => !allowedNames.has(name))) return false;
+      let source;
+      try { source = await (await directory.getFileHandle("source-audio.pcm", { create: false })).getFile(); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (source && source.size !== 0) return false;
+      let manifest;
+      try { manifest = await readJson(directory, "recording-manifest.json"); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (manifest && (String(manifest.recording_id) !== id || manifest.source_kind !== "microphone_pcm" ||
+          manifest.startup_token !== token || String(manifest.topic_slug || "") !== String(expected.topic_slug || "") ||
+          String(manifest.session_id || "") !== String(expected.session_id || ""))) return false;
+      let checkpoint;
+      try { checkpoint = await readJson(directory, "checkpoint.json"); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (checkpoint && (String(checkpoint.recording_id) !== id || checkpoint.status !== "active" ||
+          Number(checkpoint.window_seq) !== 0 || Number(checkpoint.transcript_revision) !== 0 ||
+          Number(checkpoint.source_cursor_ms) !== 0 || Number(checkpoint.finalized_through_ms) !== 0)) return false;
+      let snapshot;
+      try { snapshot = await readJson(directory, "transcript-r1.json"); }
+      catch (error) { if (error?.name !== "NotFoundError") throw error; }
+      if (snapshot && (String(snapshot.recording_id) !== id || Number(snapshot.window_seq) !== 0 ||
+          Number(snapshot.transcript_revision) !== 0 || !Array.isArray(snapshot.rows) || snapshot.rows.length !== 0 ||
+          !Array.isArray(snapshot.finalized_rows) || snapshot.finalized_rows.length !== 0 ||
+          !Array.isArray(snapshot.provisional_rows) || snapshot.provisional_rows.length !== 0)) return false;
+      await namespace.removeEntry(id, { recursive: true });
+      return true;
+    }
+
     return Object.freeze({
       async saveSourceBlob(recordingId, blob, manifest) {
         if (!blob || typeof blob !== "object" || typeof blob.size !== "number") throw new TypeError("Source must be a Blob or File.");
@@ -447,14 +495,31 @@
         await initializeCheckpoint(directory, recordingId);
       },
       async initializeMicrophone(recordingId, manifest) {
-        const directory = await getRunDirectory(recordingId);
-        await writeBlob(directory, "source-audio.pcm", new Blob([], { type: "application/octet-stream" }));
-        await writeBlob(directory, "recording-manifest.json", new Blob([JSON.stringify({
-          schema_version: 1, recording_id: recordingId, source_kind: "microphone_pcm", sample_format: "f32le",
-          saved_cursor_frames: 0, saved_cursor_ms: 0,
-          created_at: new Date().toISOString(), ...manifest
-        }, null, 2)], { type: "application/json" }));
-        await initializeCheckpoint(directory, recordingId);
+        const id = assertRecordingId(recordingId);
+        try {
+          await getRunDirectory(id, false);
+          throw new Error(`Refusing to overwrite existing microphone run ${id}.`);
+        } catch (error) {
+          if (!error || error.name !== "NotFoundError") throw error;
+        }
+        const directory = await getRunDirectory(id, true);
+        const startup = { ...manifest, recording_id: id };
+        try {
+          await writeBlob(directory, "startup-token.json", new Blob([JSON.stringify({
+            recording_id: id, startup_token: startup.startup_token,
+            topic_slug: startup.topic_slug, session_id: startup.session_id
+          })], { type: "application/json" }));
+          await writeBlob(directory, "source-audio.pcm", new Blob([], { type: "application/octet-stream" }));
+          await writeBlob(directory, "recording-manifest.json", new Blob([JSON.stringify({
+            schema_version: 1, recording_id: id, source_kind: "microphone_pcm", sample_format: "f32le",
+            saved_cursor_frames: 0, saved_cursor_ms: 0,
+            created_at: new Date().toISOString(), ...startup
+          }, null, 2)], { type: "application/json" }));
+          await initializeCheckpoint(directory, id);
+        } catch (error) {
+          await discardStartupRun(id, startup).catch(cleanupError => console.warn("空白麥克風啟動 run 清理失敗:", cleanupError));
+          throw error;
+        }
       },
       async appendMicrophonePcm(recordingId, samples, sampleRate) {
         if (!(samples instanceof Float32Array)) throw new TypeError("Microphone PCM must be Float32Array.");
@@ -559,6 +624,9 @@
           throw new Error("Durable transcript does not match the checkpoint; refusing to skip or duplicate audio.");
         }
         return snapshot;
+      },
+      async discardEmptyMicrophoneRun(recordingId, expected) {
+        return discardStartupRun(recordingId, expected);
       },
       async listRuns() {
         const root = await rootPromise;

@@ -1420,6 +1420,9 @@
           <button id="btnRecToggle" class="btn btn-primary" onclick="toggleRecording()">
             ▶️ 開始錄音
           </button>
+          <button id="btnCancelRecordingStart" class="btn" type="button" onclick="cancelMicrophoneStartAttempt()" hidden>
+            取消啟動
+          </button>
           <span id="recordingRouteStatus" role="status" aria-live="polite" style="font-size:11.5px;color:var(--text-secondary);">錄音目的地將依工作區授權狀態選擇</span>
           <button id="btnCutManual" class="btn" onclick="triggerManualChunk()" disabled>
             ✂️ 立即切檔
@@ -1973,10 +1976,15 @@
     let failedRecordingSave = null;
     let recordingStartPending = false;
     let streamingMicrophoneStarting = false;
+    let microphoneStartCleanupPending = false;
+    let microphoneStartCleanupAttemptId = 0;
     let recordingSttPromptTarget = null;
     let recordingSttBypassTarget = null;
     let pendingRecordingStartAfterSttReady = null;
     let recordingStartupGeneration = 0;
+    const MICROPHONE_STARTUP_TIMEOUT_MS = 60000;
+    let microphoneStartAttemptId = 0;
+    let activeMicrophoneStartAttempt = null;
 
     // =========================================================================
     // 可拖曳分隔條系統 (Splitter Layout Engine)
@@ -2603,9 +2611,143 @@
       }
     }
 
+    function beginMicrophoneStartAttempt(topicSlug, sessionId, rootHandle, startupGeneration = null) {
+      let rejectCancellation;
+      const attempt = {
+        id: ++microphoneStartAttemptId, topicSlug, sessionId, rootHandle, startupGeneration,
+        cancelable: true, cancelled: false, getUserMediaPending: false, timeoutId: null,
+        rejectGetUserMedia: null, stream: null, context: null, abortController: null, run: null,
+        workspaceTarget: null
+      };
+      attempt.cancelPromise = new Promise((_, reject) => { rejectCancellation = reject; });
+      attempt.cancelPromise.catch(() => {});
+      attempt.rejectCancellation = rejectCancellation;
+      activeMicrophoneStartAttempt = attempt;
+      attempt.timeoutId = setTimeout(() => cancelMicrophoneStartAttempt(attempt, true), MICROPHONE_STARTUP_TIMEOUT_MS);
+      refreshRecordingStatusUI();
+      return attempt;
+    }
+
+    async function waitForMicrophoneStartStep(attempt, promise, onLateValue = null) {
+      if (!isMicrophoneStartAttemptCurrent(attempt)) throw new DOMException("麥克風啟動已取消或逾時。", "AbortError");
+      const guarded = Promise.resolve(promise).then(async value => {
+        if (!isMicrophoneStartAttemptCurrent(attempt)) {
+          try { await onLateValue?.(value); } catch (error) { console.warn("麥克風啟動延遲資源清理失敗:", error); }
+          throw new DOMException("麥克風啟動已取消或逾時；延遲資源已清理。", "AbortError");
+        }
+        return value;
+      });
+      return Promise.race([guarded, attempt.cancelPromise]);
+    }
+
+    function isMicrophoneStartAttemptCurrent(attempt) {
+      return !!attempt && activeMicrophoneStartAttempt === attempt && !attempt.cancelled &&
+        currentTopicSlug === attempt.topicSlug && currentSessionId === attempt.sessionId && rootDirHandle === attempt.rootHandle &&
+        (attempt.startupGeneration == null || isDeferredRecordingStartCurrent(attempt.startupGeneration, attempt.topicSlug, attempt.sessionId));
+    }
+
+    function finishMicrophoneStartAttempt(attempt) {
+      if (!attempt || activeMicrophoneStartAttempt !== attempt) return false;
+      clearTimeout(attempt.timeoutId);
+      attempt.timeoutId = null;
+      attempt.rejectGetUserMedia = null;
+      attempt.cancelable = false;
+      attempt.rejectCancellation = null;
+      activeMicrophoneStartAttempt = null;
+      return true;
+    }
+
+    function finishMicrophoneStartCleanup(attempt) {
+      if (!attempt || microphoneStartCleanupAttemptId !== attempt.id) return false;
+      microphoneStartCleanupAttemptId = 0;
+      microphoneStartCleanupPending = false;
+      refreshRecordingStatusUI();
+      return true;
+    }
+
+    function cancelMicrophoneStartAttempt(attempt = activeMicrophoneStartAttempt, timedOut = false) {
+      if (!attempt || activeMicrophoneStartAttempt !== attempt || !attempt.cancelable) return false;
+      activeMicrophoneStartAttempt = null;
+      attempt.cancelled = true;
+      attempt.cancelable = false;
+      microphoneStartCleanupPending = true;
+      microphoneStartCleanupAttemptId = attempt.id;
+      clearTimeout(attempt.timeoutId);
+      attempt.timeoutId = null;
+      attempt.rejectCancellation?.(new DOMException(timedOut
+        ? "麥克風啟動逾時；錄音未開始。"
+        : "已取消麥克風啟動；錄音未開始。", "AbortError"));
+      attempt.rejectCancellation = null;
+      if (attempt.stream) {
+        attempt.stream.getTracks().forEach(track => track.stop());
+        if (mediaStream === attempt.stream) mediaStream = null;
+        attempt.stream = null;
+      }
+      if (attempt.context && attempt.context.state !== "closed") void attempt.context.close().catch(() => {});
+      if (attempt.abortController && activeStreamAbortController === attempt.abortController) {
+        attempt.abortController.abort();
+        activeStreamAbortController = null;
+      }
+      if (attempt.run && activeStreamRun === attempt.run) activeStreamRun = null;
+      if (attempt.workspaceTarget && recordingTarget === attempt.workspaceTarget) recordingTarget = null;
+      const message = timedOut
+        ? "麥克風啟動逾時；錄音未開始，保存位置未變更。請確認瀏覽器權限或裝置後重試。"
+        : "已取消麥克風啟動；錄音未開始，保存位置未變更。";
+      if (attempt.startupGeneration != null && pendingRecordingStartAfterSttReady?.generation === attempt.startupGeneration) {
+        pendingRecordingStartAfterSttReady = null;
+        recordingStartupGeneration += 1;
+        setLocalSttStatus(message);
+      }
+      recordingStartPending = false;
+      streamingMicrophoneStarting = false;
+      const routeStatus = document.getElementById("recordingRouteStatus");
+      if (routeStatus) routeStatus.textContent = message;
+      attempt.rejectGetUserMedia?.(new DOMException(message, "AbortError"));
+      showToast(message, "warning");
+      refreshRecordingStatusUI();
+      return true;
+    }
+
+    async function requestMicrophoneStream(attempt, constraints) {
+      if (!isMicrophoneStartAttemptCurrent(attempt)) {
+        if (activeMicrophoneStartAttempt === attempt) cancelMicrophoneStartAttempt(attempt);
+        throw new DOMException("錄音目標已變更；麥克風未啟動。", "AbortError");
+      }
+      attempt.getUserMediaPending = true;
+      refreshRecordingStatusUI();
+      let getUserMediaPromise;
+      try {
+        getUserMediaPromise = navigator.mediaDevices.getUserMedia(constraints);
+      } catch (error) {
+        attempt.getUserMediaPending = false;
+        attempt.rejectGetUserMedia = null;
+        throw error;
+      }
+      const guardedStream = Promise.resolve(getUserMediaPromise).then(stream => {
+        if (!isMicrophoneStartAttemptCurrent(attempt)) {
+          stream.getTracks().forEach(track => track.stop());
+          if (activeMicrophoneStartAttempt === attempt) cancelMicrophoneStartAttempt(attempt);
+          throw new DOMException("麥克風授權回應已過期；音軌已停止，未開始錄音。", "AbortError");
+        }
+        attempt.stream = stream;
+        attempt.getUserMediaPending = false;
+        attempt.rejectGetUserMedia = null;
+        refreshRecordingStatusUI();
+        return stream;
+      });
+      try {
+        return await waitForMicrophoneStartStep(attempt, guardedStream, stream => stream.getTracks().forEach(track => track.stop()));
+      } finally {
+        attempt.getUserMediaPending = false;
+        attempt.rejectGetUserMedia = null;
+      }
+    }
+
     async function toggleRecording(startupGeneration = null) {
-      if (recordingStartPending || streamingMicrophoneStarting) {
-        showToast("⏳ 錄音正在啟動或確認保存路徑；請稍候再操作。");
+      if (recordingStartPending || streamingMicrophoneStarting || microphoneStartCleanupPending) {
+        showToast(microphoneStartCleanupPending
+          ? "⏳ 正在釋放已取消的錄音資源；完成後即可重試。"
+          : "⏳ 錄音正在啟動或確認保存路徑；請稍候再操作。");
         return;
       }
       if (pendingRecordingStartAfterSttReady && startupGeneration !== pendingRecordingStartAfterSttReady.generation) {
@@ -2658,6 +2800,7 @@
           showToast(`⏳ ${message}`);
           return;
         }
+        const startAttempt = beginMicrophoneStartAttempt(requestedTopicSlug, requestedSessionId, rootDirHandle, startupGeneration);
         recordingStartPending = true;
         refreshRecordingStatusUI();
         if (!rootDirHandle) {
@@ -2670,15 +2813,20 @@
             setLocalSttStatus(message);
             showToast(`⏳ ${message}`);
             recordingStartPending = false;
+            finishMicrophoneStartAttempt(startAttempt);
             refreshRecordingStatusUI();
             return;
           }
           try {
-            await startStreamingMicrophone(startupGeneration);
+            await startStreamingMicrophone(startupGeneration, null, startAttempt);
           } catch (error) {
-            showToast(`❌ 無法開始暫存錄音：${error.message || error}`);
+            if (activeMicrophoneStartAttempt === startAttempt) showToast(`❌ 無法開始暫存錄音：${error.message || error}`);
           } finally {
-            recordingStartPending = false;
+            if (activeMicrophoneStartAttempt === startAttempt) {
+              recordingStartPending = false;
+              finishMicrophoneStartAttempt(startAttempt);
+            }
+            finishMicrophoneStartCleanup(startAttempt);
             refreshRecordingStatusUI();
           }
           return;
@@ -2688,10 +2836,20 @@
         let workspacePermission = false;
         try {
           const permission = await workspaceRootHandle.queryPermission({ mode: "readwrite" });
+          if (!isMicrophoneStartAttemptCurrent(startAttempt)) {
+            if (activeMicrophoneStartAttempt === startAttempt) cancelMicrophoneStartAttempt(startAttempt);
+            finishMicrophoneStartCleanup(startAttempt);
+            return;
+          }
           workspacePermission = permission === "granted" ||
             (permission !== "denied" && await workspaceRootHandle.requestPermission({ mode: "readwrite" }) === "granted");
         } catch (error) {
           console.warn("無法確認工作區寫入權限:", error);
+        }
+        if (!isMicrophoneStartAttemptCurrent(startAttempt)) {
+          if (activeMicrophoneStartAttempt === startAttempt) cancelMicrophoneStartAttempt(startAttempt);
+          finishMicrophoneStartCleanup(startAttempt);
+          return;
         }
         if (!workspacePermission) {
           const message = "已設定工作區資料夾，但目前沒有寫入權限；請重新授權後再開始。未啟動麥克風，也未改存到其他位置。";
@@ -2699,54 +2857,49 @@
           if (routeStatus) routeStatus.textContent = "工作區權限未確認；錄音尚未開始";
           showToast(`⚠️ ${message}`);
           recordingStartPending = false;
+          finishMicrophoneStartAttempt(startAttempt);
           refreshRecordingStatusUI();
           return;
         }
-        if (rootDirHandle !== workspaceRootHandle || currentTopicSlug !== requestedTopicSlug || currentSessionId !== requestedSessionId ||
-            !isDeferredRecordingStartCurrent(startupGeneration, requestedTopicSlug, requestedSessionId)) {
-          showToast("⚠️ 授權期間工作區或場次已變更；本次不會啟動錄音，請確認目前場次後重試。");
-          recordingStartPending = false;
-          refreshRecordingStatusUI();
+        if (!isMicrophoneStartAttemptCurrent(startAttempt)) {
+          if (activeMicrophoneStartAttempt === startAttempt) cancelMicrophoneStartAttempt(startAttempt);
+          finishMicrophoneStartCleanup(startAttempt);
           return;
         }
         const routeStatus = document.getElementById("recordingRouteStatus");
         if (routeStatus) routeStatus.textContent = `本次將保存至 ${workspaceRootHandle.name} · ${requestedTopicSlug}/${requestedSessionId}`;
         recordingTarget = { topicSlug: requestedTopicSlug, sessionId: requestedSessionId, rootHandle: workspaceRootHandle };
+        startAttempt.workspaceTarget = recordingTarget;
         refreshRecordingStatusUI();
         if (localSttEnabled && localSttStreamingMode) {
           try {
-            await startStreamingMicrophone(startupGeneration, recordingTarget);
+            await startStreamingMicrophone(startupGeneration, recordingTarget, startAttempt);
           } catch (error) {
-            showToast(`❌ 無法開始工作區串流錄音：${error.message || error}`);
+            if (activeMicrophoneStartAttempt === startAttempt) showToast(`❌ 無法開始工作區串流錄音：${error.message || error}`);
           } finally {
-            recordingStartPending = false;
+            if (activeMicrophoneStartAttempt === startAttempt) {
+              recordingStartPending = false;
+              finishMicrophoneStartAttempt(startAttempt);
+            }
+            finishMicrophoneStartCleanup(startAttempt);
             refreshRecordingStatusUI();
           }
           return;
         }
         try {
-          if (!isDeferredRecordingStartCurrent(startupGeneration, requestedTopicSlug, requestedSessionId)) {
-            recordingTarget = null;
-            recordingStartPending = false;
-            cancelPendingRecordingStart("STT 已停止或錄音目標已變更；未開啟麥克風，這次錄音已取消。");
-            refreshRecordingStatusUI();
+          if (!isMicrophoneStartAttemptCurrent(startAttempt)) {
+            if (activeMicrophoneStartAttempt === startAttempt) cancelMicrophoneStartAttempt(startAttempt);
             return;
           }
           const deviceId = document.getElementById("micSelector").value;
           const constraints = { audio: deviceId ? { deviceId: { exact: deviceId } } : true };
-          mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-          if (!isDeferredRecordingStartCurrent(startupGeneration, requestedTopicSlug, requestedSessionId)) {
-            mediaStream.getTracks().forEach(track => track.stop());
-            mediaStream = null;
-            recordingTarget = null;
-            recordingStartPending = false;
-            cancelPendingRecordingStart("STT 或錄音目標已變更；麥克風未啟動，這次錄音已取消。");
-            refreshRecordingStatusUI();
-            return;
-          }
+          const stream = await requestMicrophoneStream(startAttempt, constraints);
+          if (!isMicrophoneStartAttemptCurrent(startAttempt)) return;
+          mediaStream = stream;
           enumerateAudioInputs();
 
-          recordingTarget = { topicSlug: requestedTopicSlug, sessionId: requestedSessionId, rootHandle: workspaceRootHandle };
+          recordingTarget = startAttempt.workspaceTarget || { topicSlug: requestedTopicSlug, sessionId: requestedSessionId, rootHandle: workspaceRootHandle };
+          startAttempt.workspaceTarget = recordingTarget;
           recordingPendingSaves = 0;
           recordingFinalizing = false;
           recordingStopEventPending = false;
@@ -2765,17 +2918,26 @@
           refreshRecordingStatusUI();
           showToast(`🎙️ 麥克風已啟動，錄音固定歸屬 ${recordingTarget.topicSlug}/${recordingTarget.sessionId}。`);
           startNextChunkRecorder();
+          startAttempt.stream = null;
         } catch (err) {
-          if (mediaStream) mediaStream.getTracks().forEach(track => track.stop());
-          mediaStream = null;
+          if (startAttempt.stream) {
+            startAttempt.stream.getTracks().forEach(track => track.stop());
+            if (mediaStream === startAttempt.stream) mediaStream = null;
+            startAttempt.stream = null;
+          }
+          if (activeMicrophoneStartAttempt !== startAttempt) return;
           isRecordingActive = false;
           clearInterval(timerIntervalId);
           timerIntervalId = null;
-          recordingTarget = null;
+          if (recordingTarget === startAttempt.workspaceTarget) recordingTarget = null;
           refreshRecordingStatusUI();
           alert("無法存取麥克風設備（目前本機可能無麥克風）。\n\n您可以點擊「📁 上傳音檔切檔」或「📝 快速發言模擬」，無麥克風亦可完整操作！\n錯誤：" + err.message);
         } finally {
-          recordingStartPending = false;
+          if (activeMicrophoneStartAttempt === startAttempt) {
+            recordingStartPending = false;
+            finishMicrophoneStartAttempt(startAttempt);
+          }
+          finishMicrophoneStartCleanup(startAttempt);
           refreshRecordingStatusUI();
         }
       } else {
@@ -2843,7 +3005,10 @@
     }
 
     function cancelPendingRecordingStart(message = "待啟動錄音已取消。") {
-      if (!pendingRecordingStartAfterSttReady) return false;
+      const activeAttemptCancelled = activeMicrophoneStartAttempt
+        ? cancelMicrophoneStartAttempt(activeMicrophoneStartAttempt)
+        : false;
+      if (!pendingRecordingStartAfterSttReady) return activeAttemptCancelled;
       pendingRecordingStartAfterSttReady = null;
       recordingStartupGeneration += 1;
       setLocalSttStatus(message);
@@ -3007,6 +3172,8 @@
       const owner = recordingOwnerText();
       if (activeStreamingMicrophone?.stopRequested) status.textContent = `收音已停止；OPFS 正在保存並完成辨識排空 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
       else if (activeStreamingMicrophone) status.textContent = `OPFS 暫存錄音中 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
+      else if (activeMicrophoneStartAttempt?.getUserMediaPending) status.textContent = "等待瀏覽器麥克風授權；若未出現提示，請檢查網站權限或按「取消啟動」。錄音尚未開始。";
+      else if (microphoneStartCleanupPending) status.textContent = "已取消錄音；正在釋放麥克風與保存資源…";
       else if (recordingStartPending || streamingMicrophoneStarting) status.textContent = "正在確認保存路徑並啟動錄音…";
       else if (failedRecordingSave) status.textContent = `保存失敗，待重試 · ${owner}`;
       else if (recordingFinalizing || recordingPendingSaves > 0) status.textContent = `停止中，保存 ${recordingPendingSaves} 段 · ${owner}`;
@@ -3015,10 +3182,12 @@
       else status.textContent = "已停止 (Stopped)";
       const retry = document.getElementById("btnRetryRecordingSave");
       if (retry) retry.hidden = !failedRecordingSave;
+      const cancelStartup = document.getElementById("btnCancelRecordingStart");
+      if (cancelStartup) cancelStartup.hidden = !activeMicrophoneStartAttempt?.cancelable;
       const startStop = document.getElementById("btnRecToggle");
       if (startStop) {
         const streamActive = !!activeStreamingMicrophone;
-        const startPending = recordingStartPending || streamingMicrophoneStarting;
+        const startPending = recordingStartPending || streamingMicrophoneStarting || microphoneStartCleanupPending;
         startStop.disabled = startPending || !!activeStreamingMicrophone?.stopRequested || (!streamActive && !isRecordingActive && !!recordingTarget);
         startStop.className = streamActive || isRecordingActive ? "btn btn-archive" : "btn btn-primary";
         startStop.innerHTML = streamActive || isRecordingActive ? "⏹️ 停止錄音" : "▶️ 開始錄音";
@@ -4211,10 +4380,11 @@
         activeStreamAbortController = null;
       }
     }
-    function assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget = null) {
+    function assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget = null, startAttempt = null) {
       if (!localSttEnabled || !localSttWorkerReady || !localSttWorker || currentTopicSlug !== topicSlug || currentSessionId !== sessionId ||
           (workspaceTarget && rootDirHandle !== workspaceTarget.rootHandle) ||
-          (startupGeneration != null && !isDeferredRecordingStartCurrent(startupGeneration, topicSlug, sessionId))) {
+          (startupGeneration != null && !isDeferredRecordingStartCurrent(startupGeneration, topicSlug, sessionId)) ||
+          (startAttempt && !isMicrophoneStartAttemptCurrent(startAttempt))) {
         throw new DOMException("STT 或錄音目標已變更；未開啟麥克風。", "AbortError");
       }
     }
@@ -4292,11 +4462,14 @@
       });
     }
 
-    async function startStreamingMicrophone(startupGeneration = null, workspaceTarget = null) {
+    async function startStreamingMicrophone(startupGeneration = null, workspaceTarget = null, providedStartAttempt = null) {
+      if (microphoneStartCleanupPending && !providedStartAttempt) throw new Error("已取消錄音的資源仍在釋放中，請稍候再重試。");
       if (!localSttEnabled || !localSttWorkerReady || !localSttWorker || !localSttStreamingMode) throw new Error("請先啟用暫存本機 STT 並等待模型載入；未就緒前不會存取麥克風。");
       if (!currentTopicSlug || !currentSessionId || !isCurrentSessionModelReady()) throw new Error("請先選擇並載入有效場次；錄音 run 會綁定目前場次。");
       if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || !window.AudioContext) throw new Error("此瀏覽器不支援本機 AudioWorklet 麥克風串流。");
-      if (streamingMicrophoneStarting || activeStreamingMicrophone || activeStreamRun || localSttPumpActive || localSttPending.size) throw new Error("目前有其他本機 STT 工作進行中，請完成後再開始錄音。");
+      if ((activeMicrophoneStartAttempt && activeMicrophoneStartAttempt !== providedStartAttempt) || streamingMicrophoneStarting || activeStreamingMicrophone || activeStreamRun || localSttPumpActive || localSttPending.size) throw new Error("目前有其他本機 STT 工作進行中，請完成後再開始錄音。");
+      const startAttempt = providedStartAttempt || beginMicrophoneStartAttempt(currentTopicSlug, currentSessionId, rootDirHandle, startupGeneration);
+      if (workspaceTarget) startAttempt.workspaceTarget = workspaceTarget;
       streamingMicrophoneStarting = true;
       refreshRecordingStatusUI();
 
@@ -4328,31 +4501,40 @@
         if (currentTopicSlug !== topicSlug || currentSessionId !== sessionId || !isCurrentSessionModelReady()) {
           throw new Error("麥克風啟動期間場次已變更；未建立暫存 run，請確認目前場次後重試。");
         }
-        await store.initializeMicrophone(recordingId, {
-          topic_slug: topicSlug, session_id: sessionId,
-          ...(workspaceTarget ? { workspace_name: workspaceTarget.rootHandle.name, archive_kind: "webm_segments" } : {})
-        });
-        opfsInitialized = true;
-        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget);
-        stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { deviceId: { exact: deviceId } } : true });
-        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget);
+        stream = await requestMicrophoneStream(startAttempt, { audio: deviceId ? { deviceId: { exact: deviceId } } : true });
+        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget, startAttempt);
         if (workspaceTarget) workspaceArchive = createWorkspaceArchiveCapture(stream, workspaceTarget);
         context = new AudioContext();
-        activeStreamAbortController = new AbortController();
+        startAttempt.stream = stream;
+        startAttempt.context = context;
+        const abortController = new AbortController();
+        startAttempt.abortController = abortController;
+        activeStreamAbortController = abortController;
         const run = createStreamingRun(recordingId, {}, { topicSlug, sessionId });
+        startAttempt.run = run;
         activeStreamRun = run;
         workletUrl = URL.createObjectURL(new Blob([workletSource], { type: "text/javascript" }));
-        await context.audioWorklet.addModule(workletUrl);
-        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget);
+        await waitForMicrophoneStartStep(startAttempt, context.audioWorklet.addModule(workletUrl));
+        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget, startAttempt);
         URL.revokeObjectURL(workletUrl);
         workletUrl = null;
+        if (context.state === "suspended") await waitForMicrophoneStartStep(startAttempt, context.resume());
+        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget, startAttempt);
+        const startupToken = `mic-start-${startAttempt.id}-${recordingId}`;
+        startAttempt.startupToken = startupToken;
+        await waitForMicrophoneStartStep(startAttempt, store.initializeMicrophone(recordingId, {
+          topic_slug: topicSlug, session_id: sessionId, startup_token: startupToken,
+          ...(workspaceTarget ? { workspace_name: workspaceTarget.rootHandle.name, archive_kind: "webm_segments" } : {})
+        }), () => store.discardEmptyMicrophoneRun(recordingId, {
+          startup_token: startupToken, topic_slug: topicSlug, session_id: sessionId
+        }));
+        opfsInitialized = true;
+        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget, startAttempt);
         node = new AudioWorkletNode(context, "local-stt-pcm-stream", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
         source = context.createMediaStreamSource(stream);
         destination = context.createMediaStreamDestination();
         source.connect(node);
         node.connect(destination);
-        if (context.state === "suspended") await context.resume();
-        assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget);
         microphone = { stream, context, node, source, destination, run, store, recordingId, topicSlug, sessionId, savedCursorFrames: 0, lostRange: null, error: null, stopRequested: false, capture: null, inferencePump: null, workspaceArchive: null };
         if (workspaceTarget) {
           recordingTarget = workspaceTarget;
@@ -4424,8 +4606,16 @@
           }
         });
         node.port.onmessage = event => microphone.capture.handleMessage(event.data);
-        activeStreamingMicrophone = microphone;
         streamingMicrophoneStarting = false;
+        if (activeMicrophoneStartAttempt === startAttempt) {
+          recordingStartPending = false;
+          finishMicrophoneStartAttempt(startAttempt);
+        }
+        activeStreamingMicrophone = microphone;
+        startAttempt.stream = null;
+        startAttempt.context = null;
+        startAttempt.abortController = null;
+        startAttempt.run = null;
         const routeStatus = document.getElementById("recordingRouteStatus");
         if (routeStatus) routeStatus.textContent = workspaceTarget
           ? `即時辨識保存於 OPFS；音訊分段寫入 ${workspaceTarget.rootHandle.name} · ${topicSlug}/${sessionId}`
@@ -4437,22 +4627,14 @@
           ? `工作區錄音 run ${recordingId} 已啟動；OPFS 與工作區同時保存音訊，STT 使用同一串流視窗。`
           : `暫存麥克風 run ${recordingId} 已啟動；音訊先按序保存至 OPFS，再由循序推論佇列讀取。`);
       } catch (error) {
-        streamingMicrophoneStarting = false;
+        if (activeMicrophoneStartAttempt === startAttempt) streamingMicrophoneStarting = false;
         if (opfsInitialized && store) {
           try {
-            if (activeStreamRun) {
-              await activeStreamRun.pause(error.message || error);
-            } else {
-              const checkpoint = await store.loadCheckpoint(recordingId);
-              await store.saveCheckpoint(recordingId, {
-                ...checkpoint,
-                status: "paused",
-                pause_reason: String(error.message || error)
-              });
-            }
-          } catch (checkpointError) {
-            console.warn("暫存錄音啟動失敗；無法更新 OPFS checkpoint:", checkpointError);
-          }
+            const removed = await store.discardEmptyMicrophoneRun(recordingId, {
+              startup_token: startAttempt.startupToken, topic_slug: topicSlug, session_id: sessionId
+            });
+            if (!removed) console.warn("啟動失敗時 OPFS run 已非空；保留來源資料供恢復。");
+          } catch (discardError) { console.warn("無法安全清除空白啟動 run；來源資料已保留:", discardError); }
         }
         if (workspaceArchive) {
           const archiveResult = await workspaceArchive.abort().catch(cause => ({ error: cause }));
@@ -4460,12 +4642,18 @@
         }
         if (workspaceTarget && recordingTarget === workspaceTarget) recordingTarget = null;
         stream?.getTracks().forEach(track => track.stop());
+        if (startAttempt.stream === stream) startAttempt.stream = null;
         if (context && context.state !== "closed") await context.close().catch(() => {});
         if (workletUrl) URL.revokeObjectURL(workletUrl);
-        if (activeStreamRun) activeStreamRun = null;
-        activeStreamAbortController = null;
+        if (startAttempt.run && activeStreamRun === startAttempt.run) activeStreamRun = null;
+        if (startAttempt.abortController && activeStreamAbortController === startAttempt.abortController) activeStreamAbortController = null;
+        if (activeMicrophoneStartAttempt === startAttempt) {
+          if (startAttempt.workspaceTarget && recordingTarget === startAttempt.workspaceTarget) recordingTarget = null;
+          setLocalSttStatus(`無法開始暫存麥克風錄音：${error.message || error}`);
+          finishMicrophoneStartAttempt(startAttempt);
+        }
+        finishMicrophoneStartCleanup(startAttempt);
         refreshRecordingStatusUI();
-        setLocalSttStatus(`無法開始暫存麥克風錄音：${error.message || error}`);
         throw error;
       }
     }

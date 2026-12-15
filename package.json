@@ -5,6 +5,7 @@
   "scripts": {
     "build:site": "node scripts/build-static-site.js",
     "verify:js": "node scripts/run-js-verifiers.js",
-    "verify:browser-import": "node scripts/build-static-site.js && node scripts/verify_browser_agent_import_chrome.js"
+    "verify:browser-import": "node scripts/build-static-site.js && node scripts/verify_browser_agent_import_chrome.js",
+    "verify:browser-mic": "node scripts/build-static-site.js && node scripts/verify_browser_microphone_capture.js"
   }
 }
