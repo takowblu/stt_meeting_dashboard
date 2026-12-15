@@ -17,7 +17,7 @@
       /* 文字層級 */
       --text-primary: #2E2723;
       --text-secondary: #756B63;
-      --text-muted: #968B82;
+      --text-muted: #70665E;
 
       /* 線條與邊框 */
       --border-hairline: #EDE7DE;
@@ -606,7 +606,7 @@
     }
 
     .badge-tag {
-      font-size: 10.5px;
+      font-size: 11.5px;
       padding: 2px 7px;
       border-radius: 4px;
       font-weight: 600;
@@ -667,7 +667,7 @@
     .confirmed-info { display: flex; flex-direction: column; gap: 3px; }
     .confirmed-title { font-size: 12.5px; color: var(--text-primary); font-weight: 500; }
     .confirmed-meta {
-      font-size: 10.5px;
+      font-size: 11.5px;
       color: var(--text-muted);
       display: flex;
       gap: 12px;
@@ -680,7 +680,7 @@
       flex-wrap: wrap;
       gap: 7px;
       color: var(--text-muted);
-      font-size: 10.5px;
+      font-size: 11.5px;
     }
     .source-highlight {
       outline: 2px solid var(--accent);
@@ -1105,8 +1105,28 @@
       #pendingSection,
       #confirmedSection {
         flex: none !important;
-        height: 320px !important;
-        min-height: 220px;
+        height: auto !important;
+        min-height: 0;
+        overflow: visible;
+      }
+      #pendingSection .scroll-body,
+      #confirmedSection .scroll-body {
+        flex: 0 0 auto;
+        min-height: 0;
+        overflow: visible;
+      }
+      #pendingSection .prompt-box {
+        flex-wrap: wrap;
+        align-items: stretch;
+      }
+      #pendingSection .prompt-text {
+        flex: 1 1 100%;
+        min-width: 0;
+        word-break: normal;
+        overflow-wrap: anywhere;
+      }
+      #pendingSection .prompt-box .btn-copy {
+        flex: 1 1 auto;
       }
       #mainVerticalGutter,
       #leftGutter,

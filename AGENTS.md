@@ -6,6 +6,7 @@
 
 - 先檢查 Git 狀態與適用的 `AGENTS.md`，確認工作目錄及既有修改。
 - 以 GitHub Issues（https://github.com/takowblu/stt_meeting_dashboard/issues）的狀態、決策、依賴和授權紀錄為工作依據，僅透過 GitHub API 讀寫 Issue，不用網頁介面追蹤或更新；不要使用 `docs/archive/ISSUES_ARCHIVE.md` 作為現行狀態。需要程式或文件修改的 GitHub Issue 使用 `codex/issue-<number>-<short-description>` 分支，提交訊息包含 Issue 編號。
+- GitHub API 憑證由被 `.gitignore` 排除的根目錄 `.env` 提供：`GIT_KEY` 是 token，`GIT_REPO_URL` 是 repository URL。API 連線失敗時，先確認這兩項存在，再檢查網路連線及 REST API HTTP 狀態；不得只根據 shell 環境變數、`gh` CLI 或 Keychain 沒有憑證就判定 GitHub API 不可用。絕不輸出、提交或記錄 token 值；不得把 `.env` 加入版控。
 - 修改看板流程時，閱讀相關 User Story；將 Agent 結果驗證、狀態合併或檔案發布移入網站時，閱讀 `agent_pipeline/AGENT_RUNBOOK.md` 和相關資料契約。除非 GitHub Issue 明確要求維護過渡 Worker，不要新增使用者端 PowerShell／Node 執行依賴。
 
 ## 資料與驗收界線
