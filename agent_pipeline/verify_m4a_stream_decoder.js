@@ -189,6 +189,10 @@ async function verifyFragmentDefaults() {
 async function verifyMalformedAndOutOfBounds() {
   const malformed = createBlob(concat(u32(4), Buffer.from("ftyp", "ascii")));
   await assert.rejects(() => parseM4aIndex(malformed), /Invalid top-level M4A atom size/);
+  await assert.rejects(() => decodeM4aToPcm(malformed, async () => {}, {
+    AudioDecoderClass: FakeAudioDecoder,
+    EncodedAudioChunkClass: FakeEncodedAudioChunk,
+  }), error => error.stage === "container-parse" && /Invalid top-level M4A atom size/.test(error.message));
 
   const truncatedExtended = createBlob(concat(u32(1), Buffer.from("mdat", "ascii"), u32(0)));
   await assert.rejects(() => parseM4aIndex(truncatedExtended), /Truncated extended top-level M4A atom/);
@@ -259,6 +263,7 @@ async function verifyBoundedDecodeAndFlush() {
   const file = buildNormalFile({ sampleSizes: [2, 2, 2], durations: [1024, 1024, 1024], padMdatBytes: 2 * 1024 * 1024 });
   const rows = [];
   let decoderInstance;
+  const stages = [];
   class RecordingAudioDecoder extends FakeAudioDecoder {
     constructor(config) { super(config); decoderInstance = this; }
   }
@@ -269,11 +274,13 @@ async function verifyBoundedDecodeAndFlush() {
     AudioDecoderClass: RecordingAudioDecoder,
     EncodedAudioChunkClass: FakeEncodedAudioChunk,
     maxQueuedSamples: 1,
+    onStage: stage => stages.push(stage),
   });
   assert.equal(result.sampleCount, 3);
   assert.equal(result.durationMs, 64);
   assert.equal(result.sampleRate, 48000);
   assert.equal(rows.length, 3, "all decoded PCM output must be delivered before EOF returns");
+  assert.deepEqual([...new Set(stages)], ["container-parse", "aac-decode", "stt-persist"], "status callback must identify parser, decoder, and transcript-persistence stages");
   assert.equal(decoderInstance.maxQueueSize, 1, "decode queue must respect the configured bound");
   assert.equal(decoderInstance.closed, true, "decoder must close after EOF flush");
   assert.deepEqual(rows.map(row => row.timestampUs), [0, 21333, 42667]);
@@ -291,7 +298,7 @@ async function verifyRejectsMismatchedAudioConfig() {
   await assert.rejects(() => decodeM4aToPcm(file, async () => {}, {
     AudioDecoderClass: FakeAudioDecoder,
     EncodedAudioChunkClass: FakeEncodedAudioChunk,
-  }), /cannot decode the AAC profile/);
+  }), error => error.stage === "aac-decode" && /cannot decode the AAC profile/.test(error.message));
 }
 
 (async () => {

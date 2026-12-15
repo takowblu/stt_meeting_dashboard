@@ -85,23 +85,66 @@ function createHelpers({ workspace = makeWorkspace(), saveOverride = null } = {}
   };
 }
 
-function syntheticRuntime({ duration = 135, captureSupported = true, webmSupported = true } = {}) {
+function syntheticRuntime({ duration = 135, audioContextSupported = true, suspendedContext = false, webmSupported = true } = {}) {
   let recorderId = 0;
-  const tracks = [{ stopped: false, stop() { this.stopped = true; } }];
+  const tracks = [{ readyState: "live", stop() { this.readyState = "ended"; } }];
+  const contexts = [];
+  const audioInstances = [];
+  const events = [];
   class FakeAudio {
-    constructor() { this.duration = duration; this.currentTime = 0; this.readyState = 1; this.ended = false; this.error = null; }
-    captureStream() { return captureSupported ? { getAudioTracks: () => tracks, getTracks: () => tracks } : undefined; }
-    async play() { this.paused = false; }
+    constructor() { this.duration = duration; this.currentTime = 0; this.readyState = 1; this.ended = false; this.error = null; this.paused = true; audioInstances.push(this); }
+    captureStream() { throw new Error("audio import must not capture directly from an audible media element"); }
+    async play() {
+      assert.equal(this.sourceDestination?.kind, "media-stream-destination", "audio source must route only to the recorder stream");
+      assert.notEqual(this.sourceDestination, this.audioContext.destination, "audio source must never connect to speaker output");
+      assert.equal(this.silentOutputGain?.sourceConnected, true, "the silent speaker branch must receive the source node");
+      assert.equal(this.silentOutputGain?.speakerConnected, true, "the silent speaker branch must connect to the output destination");
+      this.paused = false;
+      this.played = true;
+    }
     pause() { this.paused = true; }
     removeAttribute() {}
     load() {}
   }
+  class FakeAudioContext {
+    constructor() { this.state = suspendedContext ? "suspended" : "running"; this.destination = { kind: "speaker-output" }; this.directSpeakerConnections = 0; this.speakerOutputGainValues = []; this.closed = false; contexts.push(this); events.push("context-create"); }
+    createMediaElementSource(audio) {
+      audio.audioContext = this;
+      return {
+        connect(destination) {
+          if (destination === audio.audioContext.destination) audio.audioContext.directSpeakerConnections++;
+          if (destination.kind === "media-stream-destination") audio.sourceDestination = destination;
+          if (destination.kind === "silent-output-gain") {
+            destination.sourceConnected = true;
+            audio.silentOutputGain = destination;
+          }
+        },
+        disconnect() {}
+      };
+    }
+    createMediaStreamDestination() {
+      return { kind: "media-stream-destination", stream: { getAudioTracks: () => tracks, getTracks: () => tracks }, disconnect() {} };
+    }
+    createGain() {
+      const context = this;
+      return { kind: "silent-output-gain", gain: { value: 1 }, sourceConnected: false, speakerConnected: false, connect(destination) {
+        if (destination === context.destination) {
+          this.speakerConnected = true;
+          context.speakerOutputGainValues.push({ gain: this.gain.value, sourceConnected: this.sourceConnected });
+        }
+      }, disconnect() {} };
+    }
+    async resume() { events.push("context-resume"); this.state = "running"; }
+    async close() { this.state = "closed"; this.closed = true; }
+  }
   class FakeRecorder {
     static isTypeSupported(type) { return webmSupported && (type === "audio/webm;codecs=opus" || type === "audio/webm"); }
-    constructor(_stream, options) { this.mimeType = options.mimeType; this.state = "inactive"; this.listeners = {}; this.id = ++recorderId; }
+    constructor(stream, options) { this.stream = stream; this.mimeType = options.mimeType; this.state = "inactive"; this.listeners = {}; this.id = ++recorderId; }
     addEventListener(type, callback) { this.listeners[type] = callback; }
     start() { this.state = "recording"; }
     stop() {
+      assert.equal(this.stream.getAudioTracks().length, 1, "natural EOF must not remove the destination track while MediaRecorder is active");
+      assert.equal(this.stream.getAudioTracks()[0].readyState, "live", "destination track must remain live through recorder stop");
       this.state = "inactive";
       queueMicrotask(() => {
         this.listeners.dataavailable({ data: new Blob([`synthetic-${this.id}`], { type: this.mimeType }) });
@@ -113,7 +156,11 @@ function syntheticRuntime({ duration = 135, captureSupported = true, webmSupport
   return {
     AudioClass: FakeAudio,
     MediaRecorderClass: FakeRecorder,
-    cryptoApi: { subtle: { digest: async (_algorithm, bytes) => { assert.ok(bytes.byteLength > 0); return hash; } } },
+    AudioContextClass: audioContextSupported ? FakeAudioContext : null,
+    contexts,
+    audioInstances,
+    events,
+    cryptoApi: { subtle: { digest: async (_algorithm, bytes) => { events.push("source-hash"); assert.ok(bytes.byteLength > 0); return hash; } } },
     urlApi: { createObjectURL: () => "blob:synthetic-audio", revokeObjectURL() {} },
     intervalSec: 60,
     waitForMetadata: async audio => { assert.equal(audio.readyState, 1); },
@@ -142,10 +189,24 @@ async function verify60SecondIndependentWebmChunksAndSourceRanges() {
   assert.ok(audioNames.every(name => harness.workspace.inbox.children.get(name).content.type.startsWith("audio/webm")));
 }
 
+async function verifyShortNaturalEofUsesSilentStableAudioStream() {
+  const harness = createHelpers();
+  const runtime = syntheticRuntime({ duration: 4.2, suspendedContext: true });
+  const result = await harness.split(sourceFile, target, runtime);
+  assert.equal(result.savedCount, 1, "short speech must persist its final chunk at natural EOF");
+  assert.equal(runtime.audioInstances[0].played, true);
+  assert.equal(runtime.contexts[0].directSpeakerConnections, 0, "the source must not connect directly to speaker output");
+  assert.deepEqual(runtime.contexts[0].speakerOutputGainValues, [{ gain: 0, sourceConnected: true }], "the connected speaker output branch must be explicitly muted with zero gain");
+  assert.equal(runtime.contexts[0].closed, true, "the per-import AudioContext must be closed after saving");
+  assert.equal(runtime.contexts[0].state, "closed");
+  assert.deepEqual(runtime.events.slice(0, 3), ["context-create", "context-resume", "source-hash"], "resume must be requested before source hashing leaves the file-picker activation task");
+  assert.deepEqual([...harness.workspace.inbox.children.keys()].filter(name => name.endsWith(".webm")), ["seg_001.webm"]);
+}
+
 async function verifyUnsupportedBrowserAndInvalidAudioFailClosed() {
-  for (const runtime of [syntheticRuntime({ captureSupported: false }), syntheticRuntime({ webmSupported: false })]) {
+  for (const runtime of [syntheticRuntime({ audioContextSupported: false }), syntheticRuntime({ webmSupported: false })]) {
     const harness = createHelpers();
-    await assert.rejects(harness.split(sourceFile, target, runtime), /無法|WebM|音訊軌/);
+    await assert.rejects(harness.split(sourceFile, target, runtime), /無法|WebM|音訊串流|缺少/);
     assert.equal(harness.workspace.inbox.children.size, 0, "unsupported input must write neither audio nor manifest");
   }
   const noCrypto = createHelpers();
@@ -194,12 +255,14 @@ async function verifyFailedWorkspaceWriteDoesNotFallBackToUntrackedDownload() {
 
 Promise.all([
   verify60SecondIndependentWebmChunksAndSourceRanges(),
+  verifyShortNaturalEofUsesSilentStableAudioStream(),
   verifyUnsupportedBrowserAndInvalidAudioFailClosed(),
   verifyWorkerSaveUsesCapturedSessionAndRetainsSourceMetadata(),
   verifyFailedWorkspaceWriteDoesNotFallBackToUntrackedDownload()
 ]).then(() => {
   console.log("PASS: synthetic 135-second source emits independent WebM chunks with contiguous 60/60/final-short source ranges and stable SHA-256.");
-  console.log("PASS: unsupported capture/codec and unavailable source hashing fail before creating files.");
+  console.log("PASS: short speech at natural EOF uses a stable MediaStreamDestination track and does not route audio to speakers.");
+  console.log("PASS: unsupported Web Audio/codec and unavailable source hashing fail before creating files.");
   console.log("PASS: source sidecars are written with the captured session target and preserve source identity/range.");
   console.log("PASS: failed source-aware writes clean partial files and never fall back to untracked downloads.");
 }).catch(error => {

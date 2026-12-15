@@ -359,15 +359,30 @@
     return mono;
   }
 
+  function errorAtStage(error, stage) {
+    if (error && error.stage) return error;
+    const wrapped = new Error(error && error.message ? error.message : String(error), { cause: error });
+    wrapped.stage = stage;
+    return wrapped;
+  }
+
   async function decodeM4aToPcm(file, onPcm, options = {}) {
     if (typeof onPcm !== "function") throw new TypeError("onPcm callback is required.");
     const Decoder = options.AudioDecoderClass || globalThis.AudioDecoder;
     const Chunk = options.EncodedAudioChunkClass || globalThis.EncodedAudioChunk;
-    if (!Decoder || !Chunk) throw new Error("This browser does not provide WebCodecs AudioDecoder.");
-    const index = await parseM4aIndex(file);
+    let stage = "container-parse";
+    const reportStage = value => { stage = value; options.onStage?.(value); };
+    if (!Decoder || !Chunk) throw errorAtStage(new Error("This browser does not provide WebCodecs AudioDecoder."), "aac-decode");
+    reportStage("container-parse");
+    let index;
+    try { index = await parseM4aIndex(file); }
+    catch (error) { throw errorAtStage(error, stage); }
+    reportStage("aac-decode");
     const config = { codec: index.codec, sampleRate: index.sampleRate, numberOfChannels: index.channelCount, description: index.description };
-    const support = await Decoder.isConfigSupported(config);
-    if (!support || !support.supported) throw new Error("This browser cannot decode the AAC profile in the selected M4A.");
+    let support;
+    try { support = await Decoder.isConfigSupported(config); }
+    catch (error) { throw errorAtStage(error, stage); }
+    if (!support || !support.supported) throw errorAtStage(new Error("This browser cannot decode the AAC profile in the selected M4A."), stage);
     let outputChain = Promise.resolve();
     const maxQueuedSamples = Math.max(1, Number(options.maxQueuedSamples || 8));
     const startAtMs = Number(options.startAtMs || 0);
@@ -386,6 +401,7 @@
         outputChain = outputChain.then(async () => {
           try {
             const samples = mixToMono(audioData);
+            reportStage("stt-persist");
             await onPcm(samples, index.sampleRate, { timestampUs: audioData.timestamp, duration: audioData.duration, recordingId: options.recordingId || null });
           } finally { audioData.close(); }
         }).catch(error => {
@@ -428,6 +444,8 @@
       await outputChain;
       if (decoderError) throw decoderError;
       return { durationMs: index.durationMs ?? Math.round(decodedDurationTicks * 1000 / index.timescale), sampleRate: index.sampleRate, channelCount: index.channelCount, sampleCount: sampleIndex };
+    } catch (error) {
+      throw errorAtStage(error, stage);
     } finally {
       decoder.removeEventListener?.("dequeue", notifyCapacity);
       decoder.close();
