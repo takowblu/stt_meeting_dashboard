@@ -209,6 +209,18 @@ async function verify() {
   assert.equal(captureState.status, "capture_saved", "a fully durable endpoint is recorded in the source manifest");
   assert.equal(captureState.manifest.capture_endpoint_frames, 4);
   assert.equal(captureState.manifest.saved_cursor_frames, 4);
+  await assert.rejects(() => indexFailureStore.markMicrophoneCaptureEndpoint(endpointRunId, null, sampleRate), /endpoint/, "null is not a valid confirmed endpoint even when the durable cursor is zero");
+  const unknownEndpointRunId = "mic-unknown-endpoint";
+  await indexFailureStore.initializeMicrophone(unknownEndpointRunId, { topic_slug: "synthetic", session_id: "unknown-endpoint", sample_rate: sampleRate });
+  const unknownEndpointState = await indexFailureStore.markMicrophoneCaptureEndpointUnknown(unknownEndpointRunId, sampleRate, "missing stop-confirm");
+  assert.equal(unknownEndpointState.status, "endpoint_unknown");
+  await indexFailureStore.saveCheckpoint(unknownEndpointRunId, {
+    recording_id: unknownEndpointRunId, window_seq: 0, transcript_revision: 0,
+    finalized_through_ms: 0, source_cursor_ms: 0, status: "paused", transcript_durable: true
+  });
+  const listedUnknownEndpoint = (await indexFailureStore.listRuns()).find(item => item.recording_id === unknownEndpointRunId);
+  assert.equal(listedUnknownEndpoint.capture_endpoint_unknown, true, "unknown capture remains visible after a terminal transcript checkpoint");
+  assert.equal(listedUnknownEndpoint.capture_endpoint_confirmed, false, "unknown endpoint never becomes a confirmed endpoint");
   const sidecarRunId = "mic-endpoint-sidecar";
   await indexFailureStore.initializeMicrophone(sidecarRunId, { topic_slug: "synthetic", session_id: "endpoint-sidecar", sample_rate: sampleRate });
   await indexFailureStore.appendMicrophonePcm(sidecarRunId, Float32Array.from([0.5, 0.6, 0.7, 0.8]), sampleRate);

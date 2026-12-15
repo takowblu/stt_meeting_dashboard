@@ -328,6 +328,50 @@ async function verifyOpfs() {
   assert.equal(microphoneRun.manifest.topic_slug, "synthetic-topic", "appending mic PCM preserves the original run target binding");
   assert.equal(microphoneRun.manifest.session_id, "synthetic-session");
 
+  const unknownEndpointId = "mic-unknown-endpoint";
+  await opfs.initializeMicrophone(unknownEndpointId, { topic_slug: "synthetic-topic", session_id: "synthetic-session", sample_rate: 16000 });
+  await assert.rejects(() => opfs.markMicrophoneCaptureEndpoint(unknownEndpointId, null, 16000), /endpoint/, "null must never coerce to a confirmed zero-frame endpoint");
+  const unknownEndpoint = await opfs.markMicrophoneCaptureEndpointUnknown(unknownEndpointId, 16000, "synthetic missing stop-confirm");
+  assert.equal(unknownEndpoint.actualFrames, 0);
+  await opfs.saveCheckpoint(unknownEndpointId, {
+    recording_id: unknownEndpointId, window_seq: 0, transcript_revision: 0,
+    finalized_through_ms: 0, source_cursor_ms: 0, status: "paused", transcript_durable: true
+  });
+  const unknownEndpointRun = (await opfs.listRuns()).find(run => run.recording_id === unknownEndpointId);
+  assert.equal(unknownEndpointRun.capture_endpoint_confirmed, false, "an endpoint_unknown marker cannot prove a complete capture");
+  assert.equal(unknownEndpointRun.capture_endpoint_unknown, true, "the unknown capture state remains visible after a terminal transcript checkpoint");
+  assert.equal(unknownEndpointRun.capture_saved_stt_draining, false, "unknown capture cannot be shown as fully saved");
+  assert.equal(unknownEndpointRun.capture_endpoint.status, "endpoint_unknown");
+  const unknownSnapshot = await opfs.loadCheckpointTranscript(unknownEndpointId, unknownEndpointRun.checkpoint);
+  let unknownRecoveryFinished = false;
+  let unknownRecoveryMetadata = null;
+  const unknownRecovery = await Stream.recoverMicrophonePcmRun({
+    recordingId: unknownEndpointId, store: opfs, manifest: unknownEndpointRun.manifest,
+    checkpoint: unknownEndpointRun.checkpoint, initialSnapshot: unknownSnapshot,
+    captureEndpoint: unknownEndpointRun.capture_endpoint,
+    createRun: () => ({
+      async push() {}, async finish() { unknownRecoveryFinished = true; return unknownSnapshot; },
+      async pause(_reason, metadata) { unknownRecoveryMetadata = metadata; return unknownSnapshot; }
+    })
+  });
+  assert.equal(unknownRecovery.status, "endpoint_unknown", "reload recovery preserves an explicit unknown endpoint marker");
+  assert.equal(unknownRecoveryFinished, false, "unknown endpoint recovery never finalizes the run as complete");
+  assert.equal(unknownRecoveryMetadata.endpoint_status, "unknown_after_interruption");
+
+  const pendingEndpointId = "mic-pending-terminal-checkpoint";
+  await opfs.initializeMicrophone(pendingEndpointId, { topic_slug: "synthetic-topic", session_id: "synthetic-session", sample_rate: 16000 });
+  await opfs.appendMicrophonePcm(pendingEndpointId, new Float32Array([0.1, 0.2]), 16000);
+  await opfs.saveFinalizationPending(pendingEndpointId, {
+    source_endpoint_frames: 4, durable_cursor_frames: 2, sample_rate: 16000,
+    pending_range: { sourceStartFrame: 2 }, checkpoint_window_seq: 0, transcript_revision: 0
+  });
+  await opfs.saveCheckpoint(pendingEndpointId, {
+    recording_id: pendingEndpointId, window_seq: 0, transcript_revision: 0,
+    finalized_through_ms: 0, source_cursor_ms: 0, status: "paused", transcript_durable: true
+  });
+  const pendingEndpointRun = (await opfs.listRuns()).find(run => run.recording_id === pendingEndpointId);
+  assert.equal(pendingEndpointRun.finalization_pending, true, "a terminal transcript checkpoint cannot hide an unresolved OPFS capture endpoint");
+
   const slowRecordingId = "mic-slow-pcm-integrity";
   await opfs.initializeMicrophone(slowRecordingId, { topic_slug: "synthetic-topic", session_id: "synthetic-session" });
   const slowSampleRate = 16000;

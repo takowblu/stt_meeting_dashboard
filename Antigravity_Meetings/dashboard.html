@@ -4169,6 +4169,8 @@
         option.value = run.recording_id;
         const finalizationLabel = run.finalization_pending
           ? `OPFS 收尾待確認 · 已保存 ${Math.floor(Number(run.finalization?.durable_cursor_frames || 0) * 1000 / Number(run.manifest?.sample_rate || run.finalization?.sample_rate || 1))} ms`
+          : run.capture_endpoint_unknown
+            ? `收音終點未知 · 已確認寫入 ${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames || 0) * 1000 / Number(run.capture_endpoint?.sample_rate || run.manifest?.sample_rate || 1))} ms`
           : run.capture_saved_stt_draining
             ? `原始音訊已保存 · 待完成逐字稿 (${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames ?? run.manifest?.saved_cursor_frames ?? 0) * 1000 / Number(run.manifest?.sample_rate || run.capture_endpoint?.sample_rate || 1))} ms)`
             : run.capture_partial_stt_draining
@@ -4190,6 +4192,8 @@
         renderStreamTranscript(snapshot, `已載入 revision ${snapshot.transcript_revision}`, run.manifest);
         setLocalSttStatus(run.finalization_pending
           ? `已載入 ${recordingId} 的逐字稿 revision ${snapshot.transcript_revision}；該麥克風 run 的 OPFS 收尾仍待核對，保存狀態未知。`
+          : run.capture_endpoint_unknown
+            ? `已載入 ${recordingId} 的逐字稿；已確認寫入 ${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames || 0) * 1000 / Number(run.capture_endpoint?.sample_rate || run.manifest?.sample_rate || 1))} ms，但麥克風收音終點未知，無法判斷錄音是否完整。`
           : run.capture_saved_stt_draining
             ? `已載入 ${recordingId}；原始音訊已保存至 ${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames ?? run.manifest?.saved_cursor_frames ?? 0) * 1000 / Number(run.manifest?.sample_rate || run.capture_endpoint?.sample_rate || 1))} ms，逐字稿待完成。`
             : `已從 OPFS 載入 ${recordingId}；尚未啟動模型或重跑音訊。`);
@@ -4605,6 +4609,19 @@
           onSavedCursor: cursor => { microphone.savedCursorFrames = cursor; },
           getDurableCursor: () => store.getMicrophonePcmSavedCursor(recordingId),
           onCaptureSettled: async state => {
+            if (!Number.isSafeInteger(state.endpointFrames) || state.endpointFrames < 0) {
+              const result = await store.markMicrophoneCaptureEndpointUnknown(recordingId, context.sampleRate,
+                state.error?.message || "AudioWorklet did not confirm a microphone capture endpoint.");
+              microphone.opfsFinalizationStatus = "pending";
+              microphone.error = state.error || new Error("麥克風收音終點未知；不能標記為完整保存。");
+              const message = `收音已停止；OPFS 已確認寫入 ${Math.floor(result.actualFrames * 1000 / context.sampleRate)} ms PCM，但錄音終點未知，無法判定是否完整或有遺失。此 run 已保留待恢復。`;
+              setLocalSttStatus(message);
+              const routeStatus = document.getElementById("recordingRouteStatus");
+              if (routeStatus) routeStatus.textContent = `麥克風保存狀態未知；終點未確認，已寫入 ${Math.floor(result.actualFrames * 1000 / context.sampleRate)} ms，run 保留待恢復`;
+              refreshRecordingStatusUI();
+              await refreshStreamRunHistory();
+              return result;
+            }
             const result = await store.markMicrophoneCaptureEndpoint(recordingId, state.endpointFrames, context.sampleRate);
             microphone.opfsFinalizationStatus = state.captureStatus === "capture_saved" ? "capture_saved_stt_draining" : "capture_partial_stt_draining";
             setLocalSttStatus(state.captureStatus === "capture_saved"
@@ -4638,7 +4655,10 @@
             const routeStatus = document.getElementById("recordingRouteStatus");
             if (routeStatus) routeStatus.textContent = `麥克風 OPFS 收尾待確認；最後確認保存至 ${Math.floor(durableCursorFrames * 1000 / context.sampleRate)} ms，來源終點 ${Number.isSafeInteger(endpointFrames) ? `${Math.floor(endpointFrames * 1000 / context.sampleRate)} ms` : "未知"}。`;
             const snapshot = run.snapshot();
-            const marker = store.saveFinalizationPending(recordingId, {
+            const marker = endpointFrames === null
+              ? store.markMicrophoneCaptureEndpointUnknown(recordingId, context.sampleRate,
+                  state.error?.message || "AudioWorklet did not confirm a microphone capture endpoint.")
+              : store.saveFinalizationPending(recordingId, {
               source_endpoint_frames: endpointFrames,
               durable_cursor_frames: durableCursorFrames,
               sample_rate: context.sampleRate,

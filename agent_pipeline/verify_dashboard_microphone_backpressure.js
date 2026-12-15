@@ -54,6 +54,8 @@ assert.match(source, /sourceStartFrame:\s*durableCursorFrames/, "the pending int
 assert.match(source, /opfsFinalizationStatus\s*=\s*"pending"/, "a workspace archive result preserves the distinct unknown OPFS finalization state");
 assert.match(source, /onBackpressureWarning:\s*warning\s*=>[\s\S]*?void stopStreamingMicrophone\(\)/,
   "a rising OPFS append backlog automatically stops microphone capture through the normal stop-confirm path");
+assert.match(source, /onCaptureSettled:\s*async state\s*=>\s*\{\s*if\s*\(!Number\.isSafeInteger\(state\.endpointFrames\)\s*\|\|\s*state\.endpointFrames\s*<\s*0\)[\s\S]*?markMicrophoneCaptureEndpointUnknown[\s\S]*?markMicrophoneCaptureEndpoint\(/,
+  "an unknown Worklet endpoint is persisted and reported as unknown without passing null to the confirmed-endpoint writer");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const end = source.indexOf("\n    let localSttPumpActive", start);
