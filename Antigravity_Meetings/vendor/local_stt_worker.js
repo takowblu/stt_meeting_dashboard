@@ -222,6 +222,27 @@ function assignSpeakers(words, diarization) {
   }).filter(item => item.text);
 }
 
+function validateWordTimestamps(words, audioDurationMs) {
+  if (!Array.isArray(words)) return;
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    if (!String(word?.text || "").trim()) continue;
+    const timestamp = word.timestamp;
+    const validTuple = Array.isArray(timestamp) && timestamp.length === 2 &&
+      typeof timestamp[0] === "number" && typeof timestamp[1] === "number";
+    const startSeconds = validTuple ? timestamp[0] : Number.NaN;
+    const endSeconds = validTuple ? timestamp[1] : Number.NaN;
+    const startMs = startSeconds * 1000;
+    const endMs = endSeconds * 1000;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs || endMs > audioDurationMs) {
+      const observed = validTuple ? `[${String(timestamp[0])}, ${String(timestamp[1])}] 秒` : "缺失或格式錯誤";
+      const error = new Error(`本機 STT 第 ${index + 1} 個辨識詞時間戳 ${observed} 無效或超出 ${audioDurationMs} ms 音訊範圍；音訊已保留，未保存此逐字稿。`);
+      error.retryable = false;
+      throw error;
+    }
+  }
+}
+
 let currentSegmentId = "segment";
 
 self.onmessage = async event => {
@@ -277,6 +298,7 @@ self.onmessage = async event => {
     const diarization = diarizationResult.segments;
     const currentDiarizationError = diarizationResult.error || diarizationError;
     const words = Array.isArray(output.chunks) ? output.chunks : [];
+    validateWordTimestamps(words, reportedDurationMs);
     const streamSegments = isStreamWindow
       ? words.map((word, index) => ({
           transcript_id: `${segmentId}-t${String(index + 1).padStart(4, "0")}`,
