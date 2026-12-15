@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const Stream = require("../Antigravity_Meetings/local_stt_stream.js");
+const Capture = require("../Antigravity_Meetings/local_stt_microphone_capture.js");
 
 class FakeFileHandle {
   constructor() { this.kind = "file"; this.bytes = new Uint8Array(0); this.failNextWrite = false; }
@@ -239,6 +240,59 @@ async function verify() {
   const listedSidecarRun = (await indexFailureStore.listRuns()).find(item => item.recording_id === sidecarRunId);
   assert.equal(listedSidecarRun.capture_endpoint_confirmed, true, "run listing recognizes the endpoint sidecar after manifest failure");
   assert.equal(listedSidecarRun.capture_saved_stt_draining, true, "saved audio remains recoverable after manifest failure");
+
+  const lateEndpointRoot = new FakeDirectoryHandle();
+  const lateEndpointStore = Stream.createOpfsRunStore({ async getDirectory() { return lateEndpointRoot; } });
+  const lateEndpointRunId = "mic-late-stop-confirm";
+  await lateEndpointStore.initializeMicrophone(lateEndpointRunId, { topic_slug: "synthetic", session_id: "late-stop-confirm", sample_rate: sampleRate });
+  let resolveAppendStarted;
+  const appendStarted = new Promise(resolve => { resolveAppendStarted = resolve; });
+  let releaseAppend;
+  const appendGate = new Promise(resolve => { releaseAppend = resolve; });
+  let pendingMarkerWrite;
+  const lateCapture = Capture.createPcmCoordinator({
+    appendPcm: async (samples, rate) => {
+      resolveAppendStarted();
+      await appendGate;
+      return lateEndpointStore.appendMicrophonePcm(lateEndpointRunId, samples, rate);
+    },
+    getDurableCursor: () => lateEndpointStore.getMicrophonePcmSavedCursor(lateEndpointRunId),
+    onCaptureSettled: state => lateEndpointStore.markMicrophoneCaptureEndpoint(lateEndpointRunId, state.endpointFrames, sampleRate),
+    inferencePump: { inferenceCursorFrames: 0, publishSavedCursor() {}, async waitUntilCaughtUp() {} },
+    postToWorklet() {},
+    onFinalizationPending: () => {
+      pendingMarkerWrite = lateEndpointStore.markMicrophoneCaptureEndpointUnknown(lateEndpointRunId, sampleRate, "synthetic delayed stop-confirm");
+      return pendingMarkerWrite;
+    },
+    async finish() {
+      return lateEndpointStore.saveCheckpoint(lateEndpointRunId, {
+        recording_id: lateEndpointRunId, window_seq: 0, transcript_revision: 0,
+        finalized_through_ms: 0, source_cursor_ms: 4, status: "finalized", transcript_durable: true
+      });
+    }
+  });
+  lateCapture.handleMessage({
+    type: "pcm", sourceStartFrame: 0, sourceEndFrame: 4, sampleRate,
+    samples: Float32Array.from([0.1, 0.2, 0.3, 0.4]).buffer
+  });
+  await appendStarted;
+  const pendingCapture = lateCapture.finishDrainWithin(5);
+  releaseAppend();
+  const pendingOutcome = await pendingCapture;
+  assert.equal(pendingOutcome.status, "finalization_pending", "a delayed stop-confirm returns the bounded pending state");
+  await pendingMarkerWrite;
+  const unknownBeforeLateAck = (await lateEndpointStore.listRuns()).find(item => item.recording_id === lateEndpointRunId);
+  assert.equal(unknownBeforeLateAck.capture_endpoint_unknown, true, "deadline state is durably visible while the endpoint is unknown");
+  lateCapture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 4 });
+  lateCapture.handleMessage({ type: "drained" });
+  await lateCapture.state.capturePromise;
+  await lateCapture.state.finishPromise;
+  const confirmedAfterLateAck = (await lateEndpointStore.listRuns()).find(item => item.recording_id === lateEndpointRunId);
+  assert.equal(confirmedAfterLateAck.capture_endpoint_confirmed, true, "a late stop-confirm replaces the durable unknown sidecar");
+  assert.equal(confirmedAfterLateAck.capture_endpoint.status, "capture_saved");
+  assert.equal(confirmedAfterLateAck.capture_endpoint.endpoint_frames, 4);
+  assert.equal(confirmedAfterLateAck.capture_endpoint.durable_cursor_frames, 4);
+  assert.equal(confirmedAfterLateAck.checkpoint.status, "finalized", "the late confirmation can finish transcript checkpointing");
   console.log("PASS: 12 seconds of synthetic PCM persist during deliberately slow inference; bounded sequential OPFS reads reproduce every sample and both cursors converge.");
   console.log("PASS: simulated OPFS write failure reports the exact saved frame/time boundary and does not claim the failed block is recoverable.");
   console.log("PASS: a manifest-index failure reports audio that reached OPFS as saved and exposes its exact frame/time cursor.");
@@ -246,6 +300,7 @@ async function verify() {
   console.log("PASS: reload reconciliation derives complete Float32 frames from the PCM file and safely rebases the manifest cursor.");
   console.log("PASS: a confirmed capture endpoint and durable frame cursor are persisted in the manifest for reload recovery.");
   console.log("PASS: an independent capture-endpoint sidecar survives manifest-index failure and remains available to reload recovery.");
+  console.log("PASS: a delayed stop-confirm first persists endpoint-unknown, then replaces it with the exact capture-saved sidecar and finalizes the checkpoint.");
   console.log("LIMIT: synthetic storage and inference only; no real microphone, browser OPFS, Chrome timing, or ASR model behavior is covered.");
 }
 

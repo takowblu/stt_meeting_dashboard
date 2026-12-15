@@ -27,11 +27,21 @@
       finalizationMarkerError: null,
       finishResponsePromise: null
     };
+    let resolveEndpointConfirmation;
+    const endpointConfirmationPromise = new Promise(resolve => { resolveEndpointConfirmation = resolve; });
+    let resolveWorkletDrain;
+    const workletDrainPromise = new Promise(resolve => { resolveWorkletDrain = resolve; });
     const safeCursor = value => Number.isSafeInteger(value) && value >= 0;
 
     function finishCapture() {
       if (state.capturePromise) return state.capturePromise;
-      state.capturePromise = state.chain.then(async () => {
+      state.capturePromise = (async () => {
+        // The final PCM append can settle before the Worklet processes stop-confirm.
+        // Do not freeze an unknown endpoint until both the endpoint handshake and
+        // the Worklet's final drain have arrived.
+        await endpointConfirmationPromise;
+        await workletDrainPromise;
+        await state.chain;
         const endpointFrames = safeCursor(state.endpointFrames) ? state.endpointFrames : null;
         const durableCursorFrames = typeof options.getDurableCursor === "function"
           ? await options.getDurableCursor()
@@ -56,7 +66,7 @@
         await options.onCaptureSettled?.(snapshot);
         state.finalizationPending = false;
         return snapshot;
-      });
+      })();
       state.capturePromise.catch(() => {});
       return state.capturePromise;
     }
@@ -181,11 +191,16 @@
         options.onBackpressureWarning?.(message, state);
       } else if (message.type === "aborted") {
         if (state.lostRange) state.lostRange.sourceEndFrame = Number(message.sourceEndFrame);
+        resolveWorkletDrain();
         void finishDrain();
       } else if (message.type === "drained") {
+        resolveWorkletDrain();
         void finishDrain();
       } else if (message.type === "endpoint-confirmed") {
-        if (safeCursor(message.sourceEndFrame)) state.endpointFrames = message.sourceEndFrame;
+        if (safeCursor(message.sourceEndFrame)) {
+          state.endpointFrames = message.sourceEndFrame;
+          resolveEndpointConfirmation();
+        }
         if (state.lostRange && state.lostRange.sourceEndFrame == null && safeCursor(state.endpointFrames)) {
           state.lostRange.sourceEndFrame = state.endpointFrames;
         }

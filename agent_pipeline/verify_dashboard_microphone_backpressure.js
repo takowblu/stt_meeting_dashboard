@@ -255,6 +255,7 @@ async function verifyCoordinatorStopsOnDelayedAppendWarning() {
   assert.equal(workletMessages.some(message => message.type === "ack"), false, "the pending append is not acknowledged before it settles");
 
   append.resolve(1000);
+  capture.handleMessage({ type: "drained" });
   const response = await finishResponse;
   assert.equal(response.status, "capture_partial");
   assert.equal(response.value.savedCursorFrames, 1000);
@@ -556,6 +557,90 @@ async function verifyBoundedPendingFinalizationResponse() {
   console.log("PASS: a hung append returns `finalization_pending` on the deadline without acking or advancing cursors; late success resumes finalization once.");
 }
 
+async function verifyEndpointHandshakePrecedesCaptureClassification() {
+  const append = deferred();
+  const appendStarted = deferred();
+  let capture;
+  let settledCapture = null;
+  let persistedEndpointStatus = "unset";
+  capture = Capture.createPcmCoordinator({
+    appendPcm() { appendStarted.resolve(); return append.promise; },
+    getDurableCursor: async () => 4,
+    inferencePump: {
+      inferenceCursorFrames: 0,
+      publishSavedCursor() {},
+      async waitUntilCaughtUp() {}
+    },
+    postToWorklet() {},
+    onCaptureSettled(state) {
+      settledCapture = state;
+      persistedEndpointStatus = state.captureStatus;
+    },
+    onFinalizationPending(snapshot) {
+      if (!Number.isSafeInteger(snapshot.endpointFrames)) persistedEndpointStatus = "endpoint_unknown";
+      return Promise.resolve({ saved: true });
+    },
+    async finish(state) { return { captureStatus: state.captureStatus }; }
+  });
+
+  capture.handleMessage({
+    type: "pcm", sourceStartFrame: 0, sourceEndFrame: 4, sampleRate: 4,
+    samples: Float32Array.from([0.1, 0.2, 0.3, 0.4]).buffer
+  });
+  const boundedResponse = capture.finishDrainWithin(1000);
+  await appendStarted.promise;
+  append.resolve(4);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settledCapture, null,
+    "a completed OPFS append cannot classify capture before Worklet stop-confirm supplies an endpoint");
+
+  capture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 4 });
+  capture.handleMessage({ type: "drained" });
+  const outcome = await boundedResponse;
+  assert.equal(outcome.status, "capture_saved", "a late but confirmed endpoint classifies all durable PCM as saved");
+  assert.equal(settledCapture.endpointFrames, 4);
+  assert.equal(persistedEndpointStatus, "capture_saved", "the confirmed marker supersedes any earlier unknown pending marker");
+  await capture.state.finishPromise;
+
+  const lateEndpointAppend = deferred();
+  const lateEndpointStarted = deferred();
+  let lateCapture;
+  let lateSettled = null;
+  let lateEndpointStatus = "unset";
+  lateCapture = Capture.createPcmCoordinator({
+    appendPcm() { lateEndpointStarted.resolve(); return lateEndpointAppend.promise; },
+    getDurableCursor: async () => 4,
+    inferencePump: { inferenceCursorFrames: 0, publishSavedCursor() {}, async waitUntilCaughtUp() {} },
+    postToWorklet() {},
+    onCaptureSettled(state) { lateSettled = state; lateEndpointStatus = state.captureStatus; },
+    onFinalizationPending(snapshot) {
+      if (!Number.isSafeInteger(snapshot.endpointFrames)) lateEndpointStatus = "endpoint_unknown";
+      return Promise.resolve({ saved: true });
+    },
+    async finish(state) { return { captureStatus: state.captureStatus }; }
+  });
+  lateCapture.handleMessage({
+    type: "pcm", sourceStartFrame: 0, sourceEndFrame: 4, sampleRate: 4,
+    samples: Float32Array.from([0.1, 0.2, 0.3, 0.4]).buffer
+  });
+  const timedOutResponse = lateCapture.finishDrainWithin(5);
+  await lateEndpointStarted.promise;
+  lateEndpointAppend.resolve(4);
+  const timedOut = await timedOutResponse;
+  assert.equal(timedOut.status, "finalization_pending", "the existing bounded response remains available while stop-confirm is delayed");
+  assert.equal(timedOut.endpointFrames, null, "the timeout never invents an endpoint");
+  assert.equal(lateEndpointStatus, "endpoint_unknown", "the timeout path conservatively records the unknown endpoint");
+  assert.equal(lateSettled, null, "timeout does not freeze an unknown capture classification");
+
+  lateCapture.handleMessage({ type: "endpoint-confirmed", sourceEndFrame: 4 });
+  lateCapture.handleMessage({ type: "drained" });
+  await lateCapture.state.capturePromise;
+  await lateCapture.state.finishPromise;
+  assert.equal(lateSettled.captureStatus, "capture_saved", "a late stop-confirm can complete final classification after the caller receives pending");
+  assert.equal(lateEndpointStatus, "capture_saved", "the late confirmed endpoint supersedes the timeout's unknown marker");
+  console.log("PASS: capture classification waits for both stop-confirm endpoint and Worklet drain; bounded timeout stays pending and a late endpoint safely replaces unknown status.");
+}
+
 async function verifySlowInferenceIsNotOpfsFinalizationPending() {
   const slowInference = deferred();
   let captureSaved = null;
@@ -594,6 +679,7 @@ async function verifySlowInferenceIsNotOpfsFinalizationPending() {
 
 verifyCaptureAcknowledgesPersistenceWithoutWaitingForInference()
   .then(verifyCoordinatorStopsOnDelayedAppendWarning)
+  .then(verifyEndpointHandshakePrecedesCaptureClassification)
   .then(verifyBoundedPendingFinalizationResponse)
   .then(verifySlowInferenceIsNotOpfsFinalizationPending)
   .catch(error => { console.error(error); process.exitCode = 1; });
