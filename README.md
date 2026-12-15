@@ -1,8 +1,8 @@
 # 智慧會議即時看板與待確認追蹤系統 (Antigravity Meetings)
 
-> 目標為可部署的瀏覽器優先會議網站：Chrome 錄音、本機 STT、匯入與驗證 Agent 結構化結果，再呈現可追溯的會議資料。
+> 目標為可部署的瀏覽器優先會議網站：以 Chrome 現場錄音與本機 STT 為主要入口，保存並呈現可追溯的會議資料；Agent JSON 匯入用於測試及補充交接。
 
-**產品方向（進行中）**：使用者端不安裝 PowerShell、Node.js、桌面程式或外掛；本機 STT 模型是唯一允許額外下載的執行資料。不選本機工作區時，網站以 OPFS 瀏覽器暫存空間進行工作；使用者可選擇授權資料夾作為另一個工作區。第一階段 Agent 結果由瀏覽器匯入 JSON。網站端 JavaScript 驗證、journal、PM 合併、看板發布與音訊歸檔已加入，合成 verifier 通過；仍需完成部署 Chrome 實機驗收及跨平台驗收 [#36–#39](https://github.com/takowblu/stt_meeting_dashboard/issues)。舊 PowerShell Worker 僅留作遷移來源，不是部署網站的使用者流程。
+**產品方向（進行中）**：主要使用流程是現場錄音 → 本機 STT → 音訊與逐字稿保存 → 會議資料呈現。Agent JSON 匯入是測試及補充交接方式，不是主要產品入口。使用者端不安裝 PowerShell、Node.js、桌面程式或外掛；本機 STT 模型是唯一允許額外下載的執行資料。不選本機工作區時，網站以 OPFS 瀏覽器暫存空間進行工作；使用者可選擇授權資料夾作為另一個工作區。網站端 JavaScript 的匯入驗證、journal、PM 合併、看板發布與音訊歸檔已加入，合成 verifier 通過；仍需完成現場錄音部署 Chrome 實機驗收及跨平台驗收 [#36–#39](https://github.com/takowblu/stt_meeting_dashboard/issues)。舊 PowerShell Worker 僅留作遷移來源，不是部署網站的使用者流程。
 
 專案分工與測試方式請見[專案管理文件](docs/PROJECT_MANAGEMENT.md)；第一階段需求見[User Stories](docs/USER_STORIES.md)；新手測試流程見[測試計畫](docs/USER_TEST_PLAN.md)；互動原型位於 `test_workspace/prototype/`；待辦與進度請見[GitHub Issues](https://github.com/takowblu/stt_meeting_dashboard/issues)。
 
@@ -70,10 +70,10 @@ https://<deployed-site>/
 3. 系統將在背景定時將分段音檔（`seg_001.webm`, `seg_002.webm`）自動寫入 `audio/inbox/`。
 4. 點擊音訊控制區 **`[啟用本機 STT]`**。模型固定 revision，首次啟用時才下載至瀏覽器快取；辨識音訊留在本機。逐字稿 JSON 是主資料，SRT 是匯出。若本機推論或模型載入錯誤，Dashboard 顯示錯誤，不會改用雲端音訊辨識或要求安裝服務。
 
-### 步驟 2：在網站匯入 Agent 結果（#39 瀏覽器實機驗收中）
+### 步驟 2：檢查現場錄音與本機 STT 結果
 未選本機目錄時，網站從 OPFS 的瀏覽器暫存工作區載入及保存索引、場次資料、PM 狀態、逐字稿與音訊；重新整理後可繼續同一瀏覽器來源下的工作。使用者也可改選本機資料夾。第一次使用任一工作區時會建立 `workspace_index.json`；舊 `workspace_index.js` 和 `dashboard_data.js` 可由瀏覽器以受限解析方式相容讀取，不會當成網頁程式執行。場次重載、背景刷新、Agent 發布與看板呈現都走目前工作區，不從網站部署來源讀取使用者會議資料。瀏覽器暫存資料可能在使用者清除網站資料或瀏覽器回收儲存空間時消失；重要資料應選本機工作區並另行備份。
 
-本機 STT 產生 `transcript_handoff/<segment>.r<n>.json`，內容包含逐字文字及來源中繼資料，不含音訊 bytes。Agent 結果第一階段以結構化 JSON 交由使用者在瀏覽器匯入；網站 JavaScript 驗證來源、識別值、revision 和引用，再更新場次處理狀態、合併最新 PM 狀態、發布看板並在成功後歸檔音檔。這條使用者流程不啟動 PowerShell Worker，也不要求安裝 Node.js。合成流程 verifier 已覆蓋提交、恢復、雜湊歸檔及重複匯入拒絕；尚未完成已授權 FSA 工作區的 Chrome 實機驗收。雲端 Agent API 整合延後另行決策。
+主要流程在錄音期間由瀏覽器保存音訊並執行本機 STT；停止錄音後應檢查音訊保存狀態、逐字稿及看板資料。`transcript_handoff/<segment>.r<n>.json` 提供逐字文字與來源中繼資料，不含音訊 bytes。Agent JSON 匯入可用於測試驗證、補充交接或重跑結果；網站 JavaScript 會驗證來源、識別值、revision 和引用，再更新場次處理狀態、合併最新 PM 狀態、發布看板並在成功後歸檔音檔。這條流程不啟動 PowerShell Worker，也不要求安裝 Node.js。合成流程 verifier 已覆蓋提交、恢復、雜湊歸檔及重複匯入拒絕；現場錄音、本機 STT 與已授權 FSA 工作區仍需在部署 Chrome 實機驗收。雲端 Agent API 整合延後另行決策。
 
 ### 步驟 3：會中即時看板互動與 PM 拍板
 * **嚴格預設「待確認」工作台**：所有缺負責人、缺截止日或語意模糊之事項一律預設列出，點擊 **`[📋 複製問句]`** 即可直接發送至通訊軟體催促。

@@ -33,7 +33,7 @@ let server = null;
 let chrome = null;
 let profilePath = null;
 let connection = null;
-let seeded = false;
+let seedAttempted = false;
 let recordingId = null;
 let failure = null;
 let cleanupPromise = null;
@@ -204,7 +204,6 @@ const seedExpression = `(${async function seedMicWorkspace(topic, session, token
   if (indexHandle) {
     const existingIndex = await read(base, "workspace_index.json");
     if (!Array.isArray(existingIndex.topics) || existingIndex.topics.length !== 0) throw new Error("Temporary workspace already has topics; refusing to seed or overwrite.");
-    await base.removeEntry("workspace_index.json");
   }
   const topics = await base.getDirectoryHandle("topics", { create: true });
   const existing = await topics.getDirectoryHandle(topic, { create: false }).then(() => true).catch(error => {
@@ -218,6 +217,7 @@ const seedExpression = `(${async function seedMicWorkspace(topic, session, token
     ] }
   ] };
   const topicDir = await topics.getDirectoryHandle(topic, { create: true });
+  await write(topicDir, "mic-browser-qa-marker.json", { topic_slug: topic, session_id: session, token });
   const sessions = await topicDir.getDirectoryHandle("sessions", { create: true });
   const sessionDir = await sessions.getDirectoryHandle(session, { create: true });
   await sessionDir.getDirectoryHandle("audio", { create: true });
@@ -227,7 +227,6 @@ const seedExpression = `(${async function seedMicWorkspace(topic, session, token
   await write(sessionDir, "session_state.json", worker);
   await write(sessionDir, "pm_state.json", pm);
   await write(sessionDir, "dashboard_data.json", dashboard);
-  await write(sessionDir, "mic-browser-qa-marker.json", { topic_slug: topic, session_id: session, token });
   await write(base, "workspace_index.json", index);
   return { topic, session, token, index: index.topics.length };
 }.toString()})(${JSON.stringify(TOPIC)}, ${JSON.stringify(SESSION)}, ${JSON.stringify(TOKEN)})`;
@@ -236,22 +235,34 @@ const cleanupExpression = `(${async function cleanupMicWorkspace(topic, session,
   const root = await navigator.storage.getDirectory();
   const temp = await root.getDirectoryHandle("meeting-dashboard-temporary", { create: false });
   const base = await temp.getDirectoryHandle("Antigravity_Meetings", { create: false });
-  const topicDir = await (await base.getDirectoryHandle("topics", { create: false })).getDirectoryHandle(topic, { create: false });
-  const sessionDir = await (await topicDir.getDirectoryHandle("sessions", { create: false })).getDirectoryHandle(session, { create: false });
-  const marker = JSON.parse(await (await (await sessionDir.getFileHandle("mic-browser-qa-marker.json", { create: false })).getFile()).text());
+  const topics = await base.getDirectoryHandle("topics", { create: false });
+  const topicDir = await topics.getDirectoryHandle(topic, { create: false });
+  const marker = JSON.parse(await (await (await topicDir.getFileHandle("mic-browser-qa-marker.json", { create: false })).getFile()).text());
   if (marker.topic_slug !== topic || marker.session_id !== session || marker.token !== token) throw new Error("Synthetic cleanup marker mismatch; refusing to remove data.");
-  const indexHandle = await base.getFileHandle("workspace_index.json", { create: false });
-  const index = JSON.parse(await (await indexHandle.getFile()).text());
-  if (!Array.isArray(index.topics) || !index.topics.some(item => item.topic_slug === topic)) throw new Error("Seed topic missing from index; refusing broad cleanup.");
-  index.topics = index.topics.filter(item => item.topic_slug !== topic);
-  if (index.topics.length) {
-    const writable = await indexHandle.createWritable({ keepExistingData: false });
-    await writable.write(JSON.stringify(index, null, 2)); await writable.close();
-  } else {
-    await base.removeEntry("workspace_index.json");
+  const indexHandle = await base.getFileHandle("workspace_index.json", { create: false }).catch(error => {
+    if (error.name === "NotFoundError") return null; throw error;
+  });
+  let remainingTopics = null;
+  if (indexHandle) {
+    const index = JSON.parse(await (await indexHandle.getFile()).text());
+    if (!Array.isArray(index.topics)) throw new Error("Workspace index is invalid; refusing partial cleanup.");
+    const matches = index.topics.filter(item => item?.topic_slug === topic).length;
+    if (matches > 1) throw new Error("Synthetic topic appears more than once in workspace index; refusing cleanup.");
+    if (matches === 1) {
+      index.topics = index.topics.filter(item => item?.topic_slug !== topic);
+      remainingTopics = index.topics.length;
+      if (index.topics.length) {
+        const writable = await indexHandle.createWritable({ keepExistingData: false });
+        await writable.write(JSON.stringify(index, null, 2)); await writable.close();
+      } else {
+        await base.removeEntry("workspace_index.json");
+      }
+    } else {
+      remainingTopics = index.topics.length;
+    }
   }
-  await (await base.getDirectoryHandle("topics", { create: false })).removeEntry(topic, { recursive: true });
-  return { removed: topic, remainingTopics: index.topics.length };
+  await topics.removeEntry(topic, { recursive: true });
+  return { removed: topic, remainingTopics };
 }.toString()})(${JSON.stringify(TOPIC)}, ${JSON.stringify(SESSION)}, ${JSON.stringify(TOKEN)})`;
 
 async function waitForDashboard() {
@@ -302,7 +313,7 @@ async function cleanup() {
   if (cleanupPromise) return cleanupPromise;
   cleanupPromise = (async () => {
   const errors = [];
-  if (seeded && connection) {
+  if (seedAttempted && connection) {
     try {
       if (recordingId) await connection.evaluate(`(async () => {
         const root = await navigator.storage.getDirectory();
@@ -312,7 +323,7 @@ async function cleanup() {
         if (manifest.recording_id !== ${JSON.stringify(recordingId)} || manifest.topic_slug !== ${JSON.stringify(TOPIC)} || manifest.session_id !== ${JSON.stringify(SESSION)} || manifest.source_kind !== "microphone_pcm") throw new Error("Synthetic run ownership check failed.");
         await ns.removeEntry(${JSON.stringify(recordingId)}, { recursive: true }); return true;
       })()`, 15000).catch(error => { if (!String(error.message).includes("NotFoundError")) throw error; });
-      await connection.evaluate(cleanupExpression, 15000); seeded = false; console.log("Synthetic OPFS run/topic/session cleanup: passed.");
+      await connection.evaluate(cleanupExpression, 15000); seedAttempted = false; console.log("Synthetic OPFS run/topic/session cleanup: passed.");
     }
     catch (error) { errors.push(new Error(`Synthetic OPFS cleanup failed closed: ${error.message}`)); }
   }
@@ -446,9 +457,9 @@ async function main() {
   if (!capabilities.storage || !capabilities.secure) fail(`Seed page lacks secure OPFS access: ${JSON.stringify(capabilities)}.`);
   const gpu = await evaluate(`(async () => { if (!navigator.gpu) return { available:false, reason:"navigator.gpu absent" }; const adapter=await navigator.gpu.requestAdapter(); return { available:!!adapter, info:adapter?.info || null }; })()`);
   if (!gpu.available) fail(`Headless Chrome has no WebGPU adapter; refusing to trigger automatic q8 fallback: ${JSON.stringify(gpu)}.`);
+  seedAttempted = true;
   const seededResult = await evaluate(seedExpression);
   if (seededResult.topic !== TOPIC || seededResult.session !== SESSION) fail("Unexpected synthetic seed result.");
-  seeded = true;
   console.log("Seeded isolated browser temporary OPFS workspace with one exact synthetic topic/session.");
   await send("Page.navigate", { url: `http://${HOST}:${SITE_PORT}/dist/index.html` });
   connection.lastUrl = `http://${HOST}:${SITE_PORT}/dist/index.html`;
