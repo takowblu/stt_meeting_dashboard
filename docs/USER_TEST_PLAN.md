@@ -44,7 +44,7 @@
 - 先前 IAB 重測無法重新取得目錄選擇器授權，當時未播放聲音或再次啟動麥克風。目標 Chrome 的 FSA 重新授權、實際麥克風與 STT 仍未驗收。
 - 同日後續 IAB localhost 重測使用 `test_workspace/mic-loopback-audio.html` 播放 8 秒 440 Hz 合成音；看板按「直接錄音」後仍停在舊版「正在確認保存路徑並啟動錄音…」，未進入錄音中，也沒有音訊檔證據。按「取消啟動」後立即回到停止狀態、開始按鈕恢復。合成音頁確認播放並自動停止；唯讀權限查詢回報麥克風 `prompt`、可見 1 個音訊輸入裝置。沒有使用真實會議音訊、下載模型或授予 FSA 目錄。
 - 為此等待情境新增明確提示後，再以 IAB localhost 實際觸發一次：頁面顯示「等待瀏覽器麥克風授權；若未出現提示，請檢查網站權限或按『取消啟動』。錄音尚未開始。」；按取消後立即回到停止並恢復開始按鈕。這驗證 IAB 權限等待提示和取消復原，不能證明麥克風收到合成聲音或錄音成功。IAB 唯讀權限狀態為 `prompt`，且沒有可操作的原生授權 UI。
-- 2026-12-15 新增並執行 `node scripts/verify_browser_microphone_capture.js` 兩次：在 Chrome 159.0.8154.59 headless（此主機 macOS 13.7.6、x86_64）使用 `--use-fake-device-for-media-stream`、`--use-fake-ui-for-media-stream` 及在 `test_workspace/` 暫時生成的 440 Hz WAV。Dashboard 於隔離 OPFS 暫存工作區進入錄音中；停止後找到非零 `audio/inbox/seg_001.webm`（814、842 bytes），待命 UI 恢復。兩次均清除此次唯一合成 topic/session、臨時 Chrome profile 及 WAV，並確認 8765／9222 埠已釋放。這是 headless fake-device 的 Dashboard／MediaRecorder／OPFS 整合證據，不代表實體麥克風、原生授權 UI、語音辨識、STT、FSA 或 HTTPS 驗收。本機沒有 `npm`，因此 package script `verify:browser-mic` 未能在本機以 npm 呼叫；等效的 Node 建置與驗證命令已直接通過。
+- 2026-12-15 新增並執行 `node scripts/verify_browser_microphone_capture.js` 三次：在 Chrome 159.0.8154.59 headless（此主機 macOS 13.7.6、x86_64）使用 `--use-fake-device-for-media-stream`、`--use-fake-ui-for-media-stream` 及在 `test_workspace/` 暫時生成的 440 Hz WAV。最新一次以全新 profile、未載入 STT 模型，選擇「直接錄音」；Dashboard 於隔離 OPFS 暫存工作區進入錄音中，停止後找到非零 `audio/inbox/seg_001.webm`（800 bytes）。此前兩次為 814、842 bytes。三次皆清除本次合成 topic/session、臨時 Chrome profile 及 WAV，並確認 8765／9222 埠已釋放。這證明無 STT 時可現場收音並將 WebM 分段保存到瀏覽器 OPFS；它是 headless fake-device 的 Dashboard／MediaRecorder／OPFS 整合證據，不代表實體麥克風、原生授權 UI、語音辨識、STT、FSA 或 HTTPS 驗收。本機沒有 `npm`，因此 package script `verify:browser-mic` 未能在本機以 npm 呼叫；等效的 Node 建置與驗證命令已直接通過。
 
 ### 條件式：高階經理唯讀分享體驗
 
