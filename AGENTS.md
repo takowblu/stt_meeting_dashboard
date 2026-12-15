@@ -1,23 +1,33 @@
 # 專案指引
 
-本專案是以靜態 HTML/JavaScript 看板、本機 JSON 資料和 PowerShell Worker 組成的會議追蹤工具。依任務讀取必要文件，不要求每次變更都載入整份專案文件。
+本專案目標是可部署的瀏覽器優先會議追蹤網站：Chrome 處理錄音、本機 STT、Agent 結果匯入／驗證與資料呈現。不選本機資料夾時仍須以 OPFS 瀏覽器暫存區完整工作；選資料夾是可選的保存位置。使用者不需安裝 PowerShell、Node.js 或桌面工具；本機 STT 模型是唯一允許額外下載的執行資料。現有 PowerShell Worker 是待由網站端 JavaScript 取代的過渡實作（GitHub #39）。依任務讀取必要文件，不要求每次變更都載入整份專案文件。
 
 ## 開始工作
 
 - 先檢查 Git 狀態與適用的 `AGENTS.md`，確認工作目錄及既有修改。
-- 以 `docs/ISSUES.md` 的狀態、決策、依賴和授權紀錄為工作依據。需要程式或文件修改的 Issue 使用 `codex/issue-<id>-<short-description>` 分支，提交訊息包含 Issue ID。
-- 修改看板流程時，閱讀相關 User Story；修改 Worker、狀態合併或檔案發布時，閱讀 `agent_pipeline/AGENT_RUNBOOK.md` 和相關資料契約。
+- GitHub Issues 是工作狀態、依賴與驗收證據的追蹤紀錄，僅透過 GitHub API 讀寫，不用網頁介面追蹤或更新；不要使用 `docs/archive/ISSUES_ARCHIVE.md` 作為現行狀態。使用者在目前對話中的明確指示與授權即為有效決定，不要求再到 Issue 重複核准；可將決定記錄到 Issue 供追蹤。需要程式或文件修改的 GitHub Issue 使用 `codex/issue-<number>-<short-description>` 分支，提交訊息包含 Issue 編號。
+- 在判定 GitHub API 不可用前，先檢查 repo `.env` 是否有 API 憑證與 repo URL（目前名稱為 `GIT_KEY`、`GIT_REPO_URL`）；只檢查變數名稱／是否存在，不得輸出、回報、提交或寫入日誌任何憑證值。若存在，透過 GitHub REST API 以記憶體中的憑證讀取／更新 Issue，並確認 HTTP/API 回應；只有憑證缺失、無效或 API 存取確實失敗後，才使用下方 fallback。
+- 每次處理 Issue，先從 GitHub API 讀取當前 Issue 與近期留言，逐條對照驗收條件，寫出「已證據支持／尚未完成／本輪下一步」；以這份差額決定工作順序。不得只看本機舊文件、分支名稱或前次記憶推定 Issue 狀態。
+- 開始任何實作、測試或文件整理前，明確指出它會解除哪一條尚未滿足的驗收條件。若沒有對應條件或依賴關係，先停下該工作並改做當前驗收差額；不得用新增計畫、額外測試或泛化的「範圍整理」代替產品交付。已通過的驗收路徑不重複實作，只補缺少的證據。
+- GitHub Issue 是交付範圍與進度的唯一執行追蹤來源；不要為同一 Issue 另建平行路線圖或副本驗收文件。跨 Issue 的產品方向留在既有 User Stories／專案管理文件，Issue 本身逐項記錄實作、證據、未解條件與下一步。
+- 本機瀏覽器測試固定使用 loopback 與 repo 驗證器指定的 port；#39 Chrome runner 使用 `127.0.0.1:8765` 提供測試網站、`127.0.0.1:9222` 提供 CDP。此為已授權的例行測試設定，不逐次詢問使用者或另選 port。先檢查並重用本任務已啟動的 listener；若 port 被其他程序占用，不終止該程序，使用既有服務或回報精確衝突。沙盒需要權限升級時沿用這些固定 port，不向使用者索取另一個 port／測試授權。
+- 若本次環境沒有可用的 GitHub API 工具，先依目前分支、Runbook、User Stories 和非封存專案文件繼續可逆的本機工作；把未讀到的 Issue 決策列為限制，不得讓 API 工具缺席阻止與其無關的產品實作或驗證。不得以此推定部署、真實資料或權限操作已獲核准。
+- 一般產品／工程取捨由團隊依「可交付功能與可驗收結果」投票決定；採多數方案。沒有明確多數時，由執行者選擇最小、可逆且最直接改善核心使用流程的方案，記錄理由後繼續，不因偏好差異暫停。資料契約、單一寫入者、隱私與不可逆操作的明確限制仍須遵守。
+- 修改看板流程時，閱讀相關 User Story；將 Agent 結果驗證、狀態合併或檔案發布移入網站時，閱讀 `agent_pipeline/AGENT_RUNBOOK.md` 和相關資料契約。除非 GitHub Issue 明確要求維護過渡 Worker，不要新增使用者端 PowerShell／Node 執行依賴。
 
 ## 資料與驗收界線
 
 - 一般測試與驗證使用 `test_workspace/` 合成資料，不修改正式會議資料，也不把真實會議內容複製到測試區。
-- Worker 獨占寫入 `session_state.json`；PM 前端獨占寫入 `pm_state.json`。發布時合併最新狀態。不得讓兩者共寫同一狀態檔。
+- 使用者已授權 File System Access API（FSA）目錄測試，但範圍僅限 `test_workspace/` 內明確建立的合成資料副本；不得透過 FSA 選取、讀取或寫入其他資料夾。測試需先確認目標是本輪建立的專用副本，並只清理本輪建立的檔案。
+- 狀態檔保留單一寫入者契約：目前過渡期由 PowerShell Worker 寫 `session_state.json`、PM 前端寫 `pm_state.json`；網站端遷移依 #39 由 JavaScript pipeline 模組接手 Worker 狀態與發布，PM 狀態仍由 PM 前端寫入。不得讓兩個模組共寫同一狀態檔。
 - Mock fixture 只能證明合成流程，不得描述為真實音訊辨識或模型能力。
 - 區分腳本／靜態檢查證據與實際瀏覽器操作證據。錄音、File System Access API、目錄授權及重新載入保存，只有在目標瀏覽器實際操作後才可標示驗收完成；受阻或未執行的項目須如實記錄。
-- 真實會議資料、憑證、外部費用、部署、權限擴張及難以復原的資料操作，依 `docs/ISSUES.md` 要求取得明確核准。
+- 真實會議資料、憑證、外部費用、部署、權限擴張及難以復原的資料操作，須先取得專案負責人明確核准；核准可在目前對話中給予，Issue 僅作後續追蹤記錄。權限授予須限定明確的位置、用途與範圍；不得把一次授權擴大到其他路徑或資料。
 
 ## 修改與驗證
 
 - 優先做範圍最小且符合已記錄決策的修改；產品狀態語意或資料契約不明時，先記錄問題與依賴，不自行改寫規則。
-- 使用與修改相符的既有驗證工具：PowerShell Worker／狀態變更可參考 `agent_pipeline/verify_state_contract.ps1`；看板狀態合併可參考 `agent_pipeline/verify_dashboard_state_merge.js` 與 `agent_pipeline/verify_dashboard_pending_confirmation.js`。
-- 完成時記錄改動範圍、實際執行的驗證及結果、未解限制，並更新對應 Issue。沒有執行的驗證不可宣稱通過。
+- 功能優先採端到端垂直切片；不要求尚未納入該切片的平台矩陣、選配儲存或後續功能先全部完成，才可交付已明確限定的切片。每項證據標示實際環境和未覆蓋範圍；不以合成結果替代真實音訊或目標瀏覽器驗收。
+- 使用與修改相符的既有驗證工具：網站端狀態遷移以 JavaScript 合成驗證為主；過渡期 PowerShell 契約可參考 `agent_pipeline/verify_state_contract.ps1`。看板狀態合併可參考 `agent_pipeline/verify_dashboard_state_merge.js` 與 `agent_pipeline/verify_dashboard_pending_confirmation.js`。Node.js／PowerShell 是開發驗證工具，不是部署網站的使用者端安裝需求。
+- 完成時記錄改動範圍、實際執行的驗證及結果、未解限制，並透過 GitHub API 更新對應 Issue。若環境沒有可用 API 工具，完成其餘工作並在本機交付紀錄明確標示 Issue 尚未更新；不得改用網頁介面或讓此限制阻止可逆的本機交付。沒有執行的驗證不可宣稱通過。
+- Issue 驗收條件只有在其明列的操作與環境均有證據時才勾選；更新時同步記錄剩餘差額和下一個可執行步驟。合成、headless、localhost、HTTPS、原生 UI 及真實音訊證據須分開描述。

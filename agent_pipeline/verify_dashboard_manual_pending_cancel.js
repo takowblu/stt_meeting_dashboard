@@ -10,7 +10,7 @@ assert.ok(script, "dashboard inline application script exists");
 new vm.Script(script, { filename: "dashboard-inline.js" });
 for (const id of ["manualPendingForm", "manualPendingTitle", "manualPendingOwner", "manualPendingDue"]) assert.match(dashboard, new RegExp(`id="${id}"`));
 const start = script.indexOf("    function promptNewPendingItem()");
-const end = script.indexOf("\n    function loadScriptDynamically(", start);
+const end = script.indexOf("\n    function pmStateStorageKey(", start);
 assert.ok(start >= 0 && end > start, "manual pending form handlers resolve");
 const handlers = script.slice(start, end);
 assert.doesNotMatch(handlers, /window\.prompt|\bprompt\s*\(/, "manual pending creation must not use native prompts");

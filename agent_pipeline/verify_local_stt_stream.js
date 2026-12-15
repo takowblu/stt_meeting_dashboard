@@ -55,7 +55,7 @@ class FakeDirectoryHandle {
   }
 }
 
-const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000 });
+const scheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", maxBufferedMs: 15000, leftContextMs: 1000, lookaheadMs: 500 });
 const sampleRate = 1000;
 assert.deepEqual(Stream.DEFAULTS, { hopMs: 5000, leftContextMs: 2000, lookaheadMs: 200, maxBufferedMs: 15000 }, "stream defaults use 5s hop + 2s left context + 0.2s lookahead");
 const firstBatch = scheduler.push(new Float32Array(5500), sampleRate);
@@ -84,7 +84,7 @@ assert.throws(() => scheduler.push(new Float32Array(1), sampleRate), /closed/);
 const bounded = Stream.createWindowScheduler({ maxBufferedMs: 2 });
 assert.throws(() => bounded.push(new Float32Array(3), 1000), /backpressure/);
 assert.deepEqual(Stream.resampleMonoLinear(new Float32Array([0, 1]), 2, 4), new Float32Array([0, 0.5, 1, 1]));
-const resumedScheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", startBufferMs: 1000, startCursorMs: 3000, startWindowSeq: 4 });
+const resumedScheduler = Stream.createWindowScheduler({ recordingId: "synthetic-run", leftContextMs: 1000, startBufferMs: 1000, startCursorMs: 3000, startWindowSeq: 4 });
 const resumedWindows = resumedScheduler.push(new Float32Array(7500), 1000);
 assert.equal(resumedWindows[0].window_seq, 5, "resumed window numbering continues from the durable checkpoint");
 assert.equal(resumedWindows[0].analysis_start_ms, 2000, "resumed windows retain the configured 1-second left-context pre-roll");
@@ -282,6 +282,26 @@ async function verifyOpfs() {
   assert.equal(restoredRetryStitcher.snapshot().failed_windows[0].status, "failed_pm", "PM failure survives committed transcript recovery");
   await assert.rejects(() => opfs.removeFinalizedRun("retry-run", retryCheckpoint), /before finalized/);
 
+  const nonretryableCalls = new Map();
+  const nonretryableRun = Stream.createStreamingRun({
+    recordingId: "nonretryable-input-run", store: opfs,
+    schedulerOptions: { hopMs: 3000, leftContextMs: 1000, lookaheadMs: 500 },
+    transcribeWindow: async request => {
+      const count = (nonretryableCalls.get(request.windowSeq) || 0) + 1;
+      nonretryableCalls.set(request.windowSeq, count);
+      if (request.windowSeq === 1) throw Object.assign(new Error("Input sample metadata mismatch"), { retryable: false });
+      return { segments: [] };
+    }
+  });
+  await nonretryableRun.push(new Float32Array(10000), 1000);
+  const nonretryableSnapshot = await nonretryableRun.finish();
+  assert.equal(nonretryableCalls.get(1), 1, "non-retryable input failures stop after one attempt");
+  assert.equal(nonretryableSnapshot.failed_windows[0].attempts, 1);
+  assert.equal(nonretryableSnapshot.failed_windows[0].error, "Input sample metadata mismatch");
+  assert.equal(nonretryableSnapshot.failed_windows.length, 1);
+  const nonretryableCheckpoint = await opfs.loadCheckpoint("nonretryable-input-run");
+  assert.equal(nonretryableCheckpoint.status, "finalized_pm");
+
   await opfs.initializeMicrophone("mic-manifest-run", { topic_slug: "synthetic-topic", session_id: "synthetic-session" });
   await opfs.appendMicrophonePcm("mic-manifest-run", new Float32Array([0.1, 0.2]), 16000);
   assert.deepEqual(await opfs.readMicrophonePcm("mic-manifest-run", 0, 2), new Float32Array([0.1, 0.2]), "OPFS range reader returns exact saved Float32 PCM");
@@ -354,7 +374,7 @@ async function verifyOpfs() {
   };
   const resumedRequests = [];
   const resumedLiveRun = Stream.createStreamingRun({
-    recordingId: "resume-run", store: opfs, initialSnapshot: resumedSnapshot, startCursorMs: 4000,
+    recordingId: "resume-run", store: opfs, initialSnapshot: resumedSnapshot, schedulerOptions: { leftContextMs: 1000 }, startCursorMs: 4000,
     startBufferMs: 2000, startWindowSeq: 4,
     transcribeWindow: async request => { resumedRequests.push(request); return { segments: request.windowSeq === 5 ? [{ text: "continued", start_ms: 2100, end_ms: 2300 }] : [] }; }
   });
@@ -372,7 +392,7 @@ async function verifyOpfs() {
   const packetResumeRequests = [];
   const packetResumeRun = Stream.createStreamingRun({
     recordingId: "nonaligned-packet-resume", store: opfs,
-    startCursorMs: 4000, startBufferMs: 2000,
+    schedulerOptions: { leftContextMs: 1000 }, startCursorMs: 4000, startBufferMs: 2000,
     transcribeWindow: async request => { packetResumeRequests.push(request); return { segments: [] }; }
   });
   const packetPcm = Float32Array.from({ length: 120000 }, (_, index) => (index + 1) / 150000);

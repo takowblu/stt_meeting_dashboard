@@ -72,7 +72,7 @@ const context = vm.createContext({
   titleFallbackTrigger,
   pendingListContainer,
   hidePendingCard,
-  window: { addEventListener() {} },
+  window: { navigator: { locks: { request: async (_name, _options, callback) => callback() } }, addEventListener() {} },
   setTimeout() {}
 });
 

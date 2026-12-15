@@ -39,7 +39,7 @@ assert.match(disableFunction, /DOMException\([^\n]*AbortError/,
 assert.match(disableFunction, /pending\.reject\(abortError\)/);
 const renderStart = app.indexOf("    function renderStreamTranscript(");
 const renderEnd = app.indexOf("    async function refreshStreamRunHistory()", renderStart);
-assert.match(app.slice(renderStart, renderEnd), /identity\.topicSlug !== currentTopicSlug \|\| identity\.sessionId !== currentSessionId/,
+assert.match(app.slice(renderStart, renderEnd), /const topicSlug = identity\.topicSlug \|\| identity\.topic_slug;[\s\S]*const sessionId = identity\.sessionId \|\| identity\.session_id;[\s\S]*if \(topicSlug !== currentTopicSlug \|\| sessionId !== currentSessionId\) return;/,
   "a late snapshot from a run bound to another session cannot replace the current transcript");
 const exportStart = app.indexOf("    async function exportLocalTranscriptSrt()");
 const exportEnd = app.indexOf("    function ", exportStart + 20);
@@ -114,8 +114,23 @@ assert.match(resumeFunction, /packet\.timestampUs != null && Number\.isFinite\(N
     "checkpoint resume labels decoder output with its actual packet timestamp, not the seek request");
 assert.doesNotMatch(resumeFunction, /Number\(packet\.timestampUs \|\| 0\)/,
   "a decoder without packet timestamps leaves the scheduler's existing position fallback intact");
-assert.match(app, /setSessionLoadState\("ready", "", generation\);\s*refreshStreamRunHistory\(\)/,
-  "Dashboard initialization/reload populates history after the selected session is ready");
+const loadSessionStart = app.indexOf("    function loadCurrentSession(");
+const loadSessionEnd = app.indexOf("\n    function refreshDashboardData(", loadSessionStart);
+assert.ok(loadSessionStart >= 0 && loadSessionEnd > loadSessionStart, "workspace session loader resolves");
+const loadSessionFunction = app.slice(loadSessionStart, loadSessionEnd);
+assert.match(app, /async function detectAndPromptDirectoryAuthorization\(\)[\s\S]*createTemporaryRootHandle\(\)[\s\S]*await onDirectoryGranted\(\)/,
+  "bootstrap initializes the browser workspace and passes it through workspace loading");
+const workspaceGrantStart = app.indexOf("    async function onDirectoryGranted()");
+const workspaceGrantEnd = app.indexOf("\n    async function ", workspaceGrantStart + 10);
+const workspaceGrantFunction = app.slice(workspaceGrantStart, workspaceGrantEnd);
+assert.match(workspaceGrantFunction, /await workspaceStore\.loadWorkspaceIndex\(grantedRoot\)[\s\S]*renderTopicAndSessionSelectors\(\)[\s\S]*loadCurrentSession\(\)/,
+  "workspace bootstrap selects the active session after loading its index");
+assert.match(loadSessionFunction, /window\.BrowserWorkspaceStore\.loadSessionData\(capturedRoot, topicSlug, sessionId\)[\s\S]*await loadCurrentCaseState\(topicSlug\)[\s\S]*setSessionLoadState\("ready", "", generation\);[\s\S]*refreshStreamRunHistory\(\)\.catch\(/,
+  "selected-session load reaches ready after case-state loading, then refreshes OPFS history");
+const dashboardRefreshStart = app.indexOf("    function refreshDashboardData(");
+const dashboardRefreshEnd = app.indexOf("\n    function renderTopicAndSessionSelectors(", dashboardRefreshStart);
+assert.match(app.slice(dashboardRefreshStart, dashboardRefreshEnd), /loadCurrentSession\(isManual\)/,
+  "manual reload uses the same selected-session loader and OPFS history lifecycle");
 assert.match(app, /function switchTopic\(newSlug\)[\s\S]*?refreshStreamRunHistory\(\)[\s\S]*?function switchSession\(newSessionId\)[\s\S]*?refreshStreamRunHistory\(\)/,
   "topic and session changes refresh the selected scope's run history");
 
@@ -251,7 +266,7 @@ const exportFunctionForHarness = extractFunction(app, "    async function export
   worker.setDiarization(null);
   await worker.onMessage({
     type: "transcribe_window", recordingId: "run-m4a-test", windowSeq: 2, analysisStartMs: 1000,
-    sampleRate: 16000, audioDurationMs: 1000, audio: Float32Array.from([0.1, 0.2]).buffer
+    sampleRate: 16000, audioDurationMs: 1000, audio: new Float32Array(16000).fill(0.1).buffer
   });
   const completion = posted.find(message => message.type === "complete");
   assert.ok(completion, "Worker completes a stream window");

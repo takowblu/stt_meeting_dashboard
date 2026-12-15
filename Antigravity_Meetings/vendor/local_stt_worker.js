@@ -1,5 +1,6 @@
 /* Local-only inference bridge. Model files are fetched from the pinned Hub revisions. */
 async function loadLocalRuntime() {
+  if (self.__TRANSFORMERS_RUNTIME) return;
   await import("./transformers-3.8.1.js");
   await import("./whisper_prompt_support.js");
 }
@@ -8,34 +9,44 @@ const ASR_ADAPTERS = Object.freeze({
   "large-v3-turbo": Object.freeze({
     model: "onnx-community/whisper-large-v3-turbo_timestamped",
     revision: "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a",
-    language: "chinese", webgpuDtype: "q4f16", wasmDtype: "q8"
-  }),
-  "breeze-asr-25": Object.freeze({
-    model: "markno5/Breeze-ASR-25-ONNX",
-    revision: "0b36e70f4eeb88a5c0c14124cdf530511bb222e3",
-    language: "zh", webgpuDtype: "q4", wasmDtype: "q8"
+    language: "chinese", webgpuDtype: "q4", wasmDtype: "q8"
   })
 });
 const DEFAULT_ASR_ADAPTER_ID = "large-v3-turbo";
+const DEFAULT_ASR_ADAPTER = ASR_ADAPTERS[DEFAULT_ASR_ADAPTER_ID];
 const requestedAdapter = new URL(self.location.href).searchParams.get("adapter");
-const selectedAdapter = Object.entries(ASR_ADAPTERS).find(([, item]) => `${item.model}@${item.revision}` === requestedAdapter);
-if (requestedAdapter && !selectedAdapter) throw new Error("要求的本機 ASR adapter 未登錄或 revision 不符。");
-const [ACTIVE_ASR_ADAPTER_ID, ACTIVE_ASR_ADAPTER] = selectedAdapter || [DEFAULT_ASR_ADAPTER_ID, ASR_ADAPTERS[DEFAULT_ASR_ADAPTER_ID]];
+if (requestedAdapter && requestedAdapter !== `${DEFAULT_ASR_ADAPTER.model}@${DEFAULT_ASR_ADAPTER.revision}`) {
+  throw new Error("本產品固定使用 Whisper large-v3-turbo；拒絕切換 ASR 模型。");
+}
+const ACTIVE_ASR_ADAPTER_ID = DEFAULT_ASR_ADAPTER_ID;
+const ACTIVE_ASR_ADAPTER = DEFAULT_ASR_ADAPTER;
 const DIARIZATION_MODEL = "onnx-community/pyannote-segmentation-3.0";
 const DIARIZATION_REVISION = "733a93b6473d019a773298e08cefa686894b1854";
 const ASR_LANGUAGE = ACTIVE_ASR_ADAPTER.language;
+const DIAGNOSTIC_LANGUAGE = new URL(self.location.href).searchParams.get("diagnostic-language");
+if (DIAGNOSTIC_LANGUAGE && !["chinese", "english"].includes(DIAGNOSTIC_LANGUAGE)) {
+  throw new Error("診斷語言只接受 chinese 或 english。");
+}
+const ACTIVE_ASR_LANGUAGE = DIAGNOSTIC_LANGUAGE || ASR_LANGUAGE;
+const ASR_SAMPLE_RATE = 16000;
+// The retained test_workspace harness can request WASM/q8 for same-input comparison; Dashboard never sets this.
+const DIAGNOSTIC_DEVICE = new URL(self.location.href).searchParams.get("diagnostic-device");
+const DIAGNOSTIC_TOKEN_TRACE = new URL(self.location.href).searchParams.get("diagnostic-token-trace") === "1";
 let recognizer = null;
 let diarizationProcessor = null;
 let diarizationModel = null;
 let diarizationError = null;
 let activeConfig = null;
+let runtimeModules = null;
+let diarizationLoadPromise = null;
 
 function post(type, payload = {}) { self.postMessage({ type, ...payload }); }
 
 async function initialize({ streaming = false } = {}) {
   await loadLocalRuntime();
-  const { pipeline, env, AutoProcessor, AutoModelForAudioFrameClassification } = self.__TRANSFORMERS_RUNTIME || {};
-  if (!pipeline || !env || !AutoProcessor || !AutoModelForAudioFrameClassification) throw new Error("本機推論 runtime 未載入。");
+  runtimeModules = self.__TRANSFORMERS_RUNTIME || {};
+  const { pipeline, env } = runtimeModules;
+  if (!pipeline || !env) throw new Error("本機推論 runtime 未載入。");
   env.allowRemoteModels = true;
   env.allowLocalModels = false;
   env.useBrowserCache = true;
@@ -43,7 +54,7 @@ async function initialize({ streaming = false } = {}) {
   let device = "wasm";
   let model = ACTIVE_ASR_ADAPTER.model;
   let dtype = ACTIVE_ASR_ADAPTER.wasmDtype;
-  if (self.navigator.gpu && self.isSecureContext) {
+  if (DIAGNOSTIC_DEVICE !== "wasm" && self.navigator.gpu && self.isSecureContext) {
     try {
       const adapter = await self.navigator.gpu.requestAdapter();
       if (adapter) { device = "webgpu"; dtype = ACTIVE_ASR_ADAPTER.webgpuDtype; }
@@ -62,12 +73,29 @@ async function initialize({ streaming = false } = {}) {
     device = "wasm"; dtype = ACTIVE_ASR_ADAPTER.wasmDtype;
     recognizer = await pipeline("automatic-speech-recognition", model, loadOptions({ device, model, dtype }));
   }
-  activeConfig = { adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision };
+  activeConfig = { adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, language: ACTIVE_ASR_LANGUAGE };
   if (streaming) {
     diarizationProcessor = null;
     diarizationModel = null;
-    diarizationError = "串流模式使用單一 ASR 模型；短視窗講者標為未知。";
+    diarizationError = "尚未載入講者分群模型；需要處理已保存音檔時再按需載入。";
   } else {
+    await ensureDiarizationModel();
+  }
+  post("ready", {
+    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, language: ACTIVE_ASR_LANGUAGE, diarizationModel: DIARIZATION_MODEL,
+    diarizationRevision: DIARIZATION_REVISION, diarizationStatus: streaming ? "skipped" : (diarizationError ? "unknown" : "ready"), diarizationError
+  });
+}
+
+async function ensureDiarizationModel() {
+  if (diarizationProcessor && diarizationModel) return true;
+  if (diarizationLoadPromise) return diarizationLoadPromise;
+  const { AutoProcessor, AutoModelForAudioFrameClassification } = runtimeModules || {};
+  if (!AutoProcessor || !AutoModelForAudioFrameClassification) {
+    diarizationError = "本機推論 runtime 不支援講者分群模型。";
+    return false;
+  }
+  diarizationLoadPromise = (async () => {
     post("status", { status: "downloading_diarization", model: DIARIZATION_MODEL, revision: DIARIZATION_REVISION });
     const progress_callback = event => post("progress", { event });
     try {
@@ -78,16 +106,17 @@ async function initialize({ streaming = false } = {}) {
         })
       ]);
       diarizationError = null;
+      return true;
     } catch (error) {
       diarizationProcessor = null;
       diarizationModel = null;
       diarizationError = error?.message || String(error);
+      return false;
+    } finally {
+      diarizationLoadPromise = null;
     }
-  }
-  post("ready", {
-    adapter: ACTIVE_ASR_ADAPTER_ID, device, dtype, model, revision: ACTIVE_ASR_ADAPTER.revision, diarizationModel: DIARIZATION_MODEL,
-    diarizationRevision: DIARIZATION_REVISION, diarizationStatus: streaming ? "skipped" : (diarizationError ? "unknown" : "ready"), diarizationError
-  });
+  })();
+  return diarizationLoadPromise;
 }
 
 async function diarize(audio) {
@@ -110,10 +139,60 @@ function prepareGlossary(message) {
   }
 }
 
+async function recognizeWithTokenTrace(audio, options) {
+  if (!DIAGNOSTIC_TOKEN_TRACE) return { output: await recognizer(audio, options), tokenTrace: undefined };
+  const tokenizer = recognizer?.tokenizer;
+  const original = tokenizer?._decode_asr;
+  if (typeof original !== "function") {
+    return {
+      output: await recognizer(audio, options),
+      tokenTrace: { status: "unavailable", reason: "tokenizer._decode_asr hook is unavailable" }
+    };
+  }
+
+  const ownDescriptor = Object.getOwnPropertyDescriptor(tokenizer, "_decode_asr");
+  const trace = { status: "captured", calls: [] };
+  const tracedDecode = function (...args) {
+    const inputChunks = Array.isArray(args[0]) ? args[0] : [];
+    const tokenChunks = inputChunks.map(chunk => ({
+      tokens: chunk?.tokens && typeof chunk.tokens[Symbol.iterator] === "function"
+        ? Array.from(chunk.tokens, token => typeof token === "bigint" ? token.toString() : token)
+        : [],
+      stride: chunk?.stride && typeof chunk.stride[Symbol.iterator] === "function"
+        ? Array.from(chunk.stride, value => typeof value === "bigint" ? value.toString() : value)
+        : null
+    }));
+    const result = Reflect.apply(original, this, args);
+    trace.calls.push({
+      tokenChunks,
+      decodedText: Array.isArray(result) && typeof result[0] === "string" ? result[0] : null
+    });
+    return result;
+  };
+
+  try {
+    tokenizer._decode_asr = tracedDecode;
+    if (tokenizer._decode_asr !== tracedDecode) throw new Error("tokenizer._decode_asr hook could not be installed");
+  } catch (error) {
+    return {
+      output: await recognizer(audio, options),
+      tokenTrace: { status: "unavailable", reason: error?.message || String(error) }
+    };
+  }
+
+  try {
+    const output = await recognizer(audio, options);
+    return { output, tokenTrace: trace };
+  } finally {
+    if (ownDescriptor) Object.defineProperty(tokenizer, "_decode_asr", ownDescriptor);
+    else delete tokenizer._decode_asr;
+  }
+}
+
 async function fallbackToWasm(error) {
   const { pipeline } = self.__TRANSFORMERS_RUNTIME || {};
   if (!pipeline) throw new Error("本機推論 runtime 未載入，無法切換 WASM/CPU。");
-  const fallback = { adapter: ACTIVE_ASR_ADAPTER_ID, device: "wasm", model: ACTIVE_ASR_ADAPTER.model, revision: ACTIVE_ASR_ADAPTER.revision, dtype: ACTIVE_ASR_ADAPTER.wasmDtype };
+  const fallback = { adapter: ACTIVE_ASR_ADAPTER_ID, device: "wasm", model: ACTIVE_ASR_ADAPTER.model, revision: ACTIVE_ASR_ADAPTER.revision, dtype: ACTIVE_ASR_ADAPTER.wasmDtype, language: ACTIVE_ASR_LANGUAGE };
   post("status", {
     status: "fallback", ...fallback,
     reason: `WebGPU 推論失敗，改用 WASM/CPU 重試：${error?.message || String(error)}`
@@ -150,12 +229,26 @@ self.onmessage = async event => {
   try {
     if (message.type === "init") return await initialize({ streaming: message.streaming === true });
     if (message.type !== "transcribe" && message.type !== "transcribe_window") return;
+    const inputSampleRate = Number(message.sampleRate);
+    if (inputSampleRate !== ASR_SAMPLE_RATE) {
+      const error = new Error(`音訊取樣率 ${Number.isFinite(inputSampleRate) ? inputSampleRate : "未提供"} Hz 與模型要求的 ${ASR_SAMPLE_RATE} Hz 不符；請先重採樣後再辨識。`);
+      error.retryable = false;
+      throw error;
+    }
+    const audio = new Float32Array(message.audio);
+    const reportedDurationMs = Number(message.audioDurationMs);
+    const measuredDurationMs = audio.length * 1000 / ASR_SAMPLE_RATE;
+    if (!Number.isFinite(reportedDurationMs) || reportedDurationMs <= 0 || Math.abs(measuredDurationMs - reportedDurationMs) > 5) {
+      const error = new Error(`音訊樣本推算時長 ${measuredDurationMs.toFixed(2)} ms 與來源時長 ${Number.isFinite(reportedDurationMs) ? reportedDurationMs : "未提供"} ms 不符；請確認已用正確取樣率重採樣。已停止辨識以避免錯誤文字與時間戳。`);
+      error.retryable = false;
+      throw error;
+    }
     if (!recognizer) await initialize({ streaming: message.type === "transcribe_window" });
     const started = performance.now();
-    const audio = new Float32Array(message.audio);
     const isStreamWindow = message.type === "transcribe_window";
     const segmentId = message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`;
     currentSegmentId = segmentId;
+    if (!isStreamWindow && !(diarizationProcessor && diarizationModel)) await ensureDiarizationModel();
     let glossary = prepareGlossary(message);
     const diarizationPromise = isStreamWindow
       ? Promise.resolve({ segments: [], error: "串流短視窗的講者標籤不跨窗推斷。" })
@@ -167,17 +260,18 @@ self.onmessage = async event => {
       return_timestamps: "word",
       chunk_length_s: 30,
       stride_length_s: 5,
-      language: ASR_LANGUAGE,
+      language: ACTIVE_ASR_LANGUAGE,
       task: "transcribe"
     };
     let output;
+    let tokenTrace;
     try {
-      output = await recognizer(audio, recognitionOptions);
+      ({ output, tokenTrace } = await recognizeWithTokenTrace(audio, recognitionOptions));
     } catch (error) {
       if (activeConfig?.device !== "webgpu") throw error;
       await fallbackToWasm(error);
       glossary = prepareGlossary(message);
-      output = await recognizer(audio, recognitionOptions);
+      ({ output, tokenTrace } = await recognizeWithTokenTrace(audio, recognitionOptions));
     }
     const diarizationResult = await diarizationPromise;
     const diarization = diarizationResult.segments;
@@ -196,13 +290,15 @@ self.onmessage = async event => {
       : [{ transcript_id: `${segmentId}-t0001`, start_ms: 0, end_ms: Number(message.audioDurationMs) || 1, speaker_id: "unknown", speaker_status: "unknown", text: String(output.text || "").trim() }];
     post("complete", {
       segmentId, ...(isStreamWindow ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), segments,
-      durationMs: Math.round(performance.now() - started), recognitionLanguage: ASR_LANGUAGE,
+      rawText: typeof output.text === "string" ? output.text : "",
+      ...(DIAGNOSTIC_TOKEN_TRACE ? { diagnosticTokenTrace: tokenTrace || { status: "captured", calls: [] } } : {}),
+      durationMs: Math.round(performance.now() - started), recognitionLanguage: ACTIVE_ASR_LANGUAGE,
       glossaryPromptStatus: glossary.enabled ? "applied" : (glossary.reason ? "unavailable" : "no_active_terms"),
       glossaryTerms: glossary.terms || [], glossaryTermIds: glossary.termIds || [], glossaryPromptTokenCount: glossary.promptTokenCount || 0,
       glossaryPromptError: glossary.reason || null, ...activeConfig, diarizationModel: DIARIZATION_MODEL,
       diarizationRevision: DIARIZATION_REVISION, diarizationStatus: diarization.length ? "complete" : "unknown", diarizationError: currentDiarizationError || null
     });
   } catch (error) {
-    post("error", { segmentId: message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`, ...(message.type === "transcribe_window" ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), message: error?.message || String(error) });
+    post("error", { segmentId: message.segmentId || `${message.recordingId || "recording"}-w${String(message.windowSeq || 0).padStart(6, "0")}`, ...(message.type === "transcribe_window" ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), ...(error?.retryable === false ? { retryable: false } : {}), message: error?.message || String(error) });
   }
 };

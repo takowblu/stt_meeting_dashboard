@@ -16,14 +16,17 @@
 
 | 路徑 | 模型 | revision | 用途／授權檢查 |
 |---|---|---|---|
-| 初始稿優選（WebGPU） | `onnx-community/whisper-large-v3-turbo_timestamped` | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | WebGPU 使用 `q4f16`；多語時間戳辨識；來源模型 OpenAI Whisper 採 MIT。 |
+| 初始稿優選（WebGPU） | `onnx-community/whisper-large-v3-turbo_timestamped` | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | WebGPU 使用 `q4`；多語時間戳辨識；來源模型 OpenAI Whisper 採 MIT。 |
 | 同一 ASR adapter（WASM／CPU fallback） | `onnx-community/whisper-large-v3-turbo_timestamped` | `b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a` | WASM 使用 `q8`；不載入第二個 ASR 模型。 |
-| 備案（需另行核准評估） | `markno5/Breeze-ASR-25-ONNX` | `0b36e70f4eeb88a5c0c14124cdf530511bb222e3` | 不與優選模型並行；不自動切換；初始化、品質與效能仍未通過驗收。 |
-| 舊分段路徑講者分群 | `onnx-community/pyannote-segmentation-3.0` | `733a93b6473d019a773298e08cefa686894b1854` | Hub metadata 標示 MIT；僅非串流舊分段流程使用；新串流刻意略過第二模型，講者標為未知。 |
+| 已保存音檔的講者分群 | `onnx-community/pyannote-segmentation-3.0` | `733a93b6473d019a773298e08cefa686894b1854` | Hub metadata 標示 MIT；ASR 啟動時不載入，只有佇列處理已保存的音檔分段時才按需載入；即時麥克風短視窗不跨窗分群，講者標為未知。 |
 
 Runtime 套件授權檔位於 `Antigravity_Meetings/vendor/`。模型首次下載總量尚未實測，Dashboard 須在模型 metadata／實際下載進度驗證前避免顯示猜測容量。模型 revision 固定；MVP 不提供更新。
 
-初始稿優選為固定 revision 的 large-v3-turbo。WebGPU 載入或推論不可用時，只可用同一模型及 revision 的 WASM／CPU adapter；逐字稿 metadata 記錄實際 device、model 與 revision。優選路徑不可用時不自動載入 Breeze；備案須另有產品決定。fallback 仍受佇列最多三次政策約束，實際瀏覽器相容性與品質依 #11／#23／#28 各自驗收。
+**WebGPU dtype 決策（2026-12-13，Issue #36）**：#39 產品預設改用 `q4`，保留同一模型 revision 的 WASM `q8` 路徑。依據是同一份產品重採樣後的 16 kHz 合成輸入曾在 `q4f16`/WebGPU 輸出不可讀文字，而 `q8`/WASM 接近已知句；另一固定 fixture 的 `q4`/WebGPU 可讀，且 ORT 1.22.0-dev 與 1.30.0 的 q4 結果相同。原始 q4f16 失敗音訊已刪除，沒有同音訊 q4 對照；因此此設定是風險降低選擇，不宣稱已定位或修復根因。q4 的重複穩定性、時間戳、即時吞吐及其他硬體仍待產品路徑驗證。
+
+Worker 在下載或初始化模型前，拒絕非 16 kHz 輸入，以及樣本數推算時長與呼叫端標示時長相差超過 5 ms 的音訊。此契約可攔截常見的「48 kHz 樣本被標為 16 kHz」及不一致緩衝區，避免產生錯誤文字與時間戳；確定性輸入錯誤會標記為不可重試並送 PM 處理。這只能驗證輸入契約，不能判斷一般辨識品質或 Unicode 解碼問題。
+
+初始稿優選為固定 revision 的 large-v3-turbo。WebGPU 載入或推論不可用時，只可用同一模型及 revision 的 WASM／CPU adapter；逐字稿 metadata 記錄實際 device、model 與 revision。優選路徑不可用時不自動載入 Breeze；備案須另有產品決定。啟用本機 STT 先載入 ASR；Live streaming worker 處理閒置的已保存音檔佇列時才按需載入 pyannote，若載入或分群失敗仍保留 ASR 逐字稿並將講者標記未知。佇列與即時串流共用單一 worker，麥克風或 OPFS file-stream 使用中時暫停佇列，避免併發推論。fallback 仍受佇列最多三次政策約束，實際瀏覽器相容性與品質依 #11／#23／#28 各自驗收。
 
 ## 持久佇列
 
@@ -54,7 +57,9 @@ SHA-256 mismatch fails closed. On dashboard reload, `processing` reverts to `que
 
 ## Canonical transcript
 
-Each immutable `stt/transcripts/<segment>.r<n>.json` has `schema_version`, `transcript_id`, `segment_id`, `audio_sha256`, exact `source_audio` sidecar or null, runtime/model IDs and revisions for both ASR and diarization, selected ASR device, `transcript_revision`, timestamps, `recognition_duration_ms`, `recognition_language`, `language_hint`, `glossary_prompt_status`, `glossary_prompt_token_count`, `glossary_prompt_error`, `case_term_ids_used`, `case_terms_used`, `diarization_status`, optional `diarization_error`, `segments[]`, `raw_stt_text`, and append-only `corrections[]`. Diarization model load or per-segment inference failure does not discard a successful ASR transcript; affected speakers are marked `unknown`, and `diarization_error` records the failure. `recognition_language` records the Whisper decoder language passed to Transformers.js (`chinese` in the current build); it is not a detected-language result and does not establish Taiwanese Hokkien or mixed-language accuracy. `language_hint` records the intended content mix (`zh-TW+Taiwanese+en`) for QA and product context. Glossary fields list only terms actually encoded/applied; unsupported prompt hooks leave the used-term lists empty and record the unavailable state/error.
+Live streaming snapshots stored by `local-stt-stream-v1` also include `raw_model_outputs[]`, one record per successfully transcribed window with its sequence, analysis/core time bounds, and exact recognizer text before timestamp stitching or display conversion. Overlapping context windows are retained separately because they are model hypotheses, not the deduplicated final transcript. Older snapshots may omit this optional field; text-only Agent handoff continues to use the stitched transcript rows.
+
+Each immutable `stt/transcripts/<segment>.r<n>.json` has `schema_version`, `transcript_id`, `segment_id`, `audio_sha256`, exact `source_audio` sidecar or null, runtime/model IDs and revisions for both ASR and diarization, selected ASR device, `transcript_revision`, timestamps, `recognition_duration_ms`, `recognition_language`, `language_hint`, `glossary_prompt_status`, `glossary_prompt_token_count`, `glossary_prompt_error`, `case_term_ids_used`, `case_terms_used`, `diarization_status`, optional `diarization_error`, `segments[]`, `raw_stt_text`, and append-only `corrections[]`. New records preserve the recognizer's exact `output.text` before timestamp chunking or Simplified-to-Traditional display conversion; `segments[]` is the timestamped, post-processed representation. This distinction keeps the model's text independently inspectable when chunk alignment or display conversion needs debugging. Legacy records keep their existing `raw_stt_text` value, which may be reconstructed from timestamped rows. Diarization model load or per-segment inference failure does not discard a successful ASR transcript; affected speakers are marked `unknown`, and `diarization_error` records the failure. `recognition_language` records the Whisper decoder language passed to Transformers.js (`chinese` in the current build); it is not a detected-language result and does not establish Taiwanese Hokkien or mixed-language accuracy. `language_hint` records the intended content mix (`zh-TW+Taiwanese+en`) for QA and product context. Glossary fields list only terms actually encoded/applied; unsupported prompt hooks leave the used-term lists empty and record the unavailable state/error.
 
 Each segment has a stable transcript ID, segment-local `start_ms`/`end_ms`, generic `speaker_id`, `speaker_status`, and text. No personal name is inferred. SRT is a derived export, never the canonical record. The Dashboard PM correction form writes a new transcript revision and text handoff; it preserves `raw_stt_text`, original segment files, prior corrections, PM identifier and correction time. Before committing, it reloads the current transcript revision and rejects a stale form without writing if a newer revision already exists.
 

@@ -3,7 +3,10 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 
 const html = fs.readFileSync(path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html"), "utf8");
-const script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)][0]?.[1];
+const inlineScripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+  .filter(match => !/\bsrc\s*=/.test(match[1]) && match[2].trim());
+assert.equal(inlineScripts.length, 1, "dashboard has one inline application script");
+const script = inlineScripts[0][2];
 assert.ok(script, "dashboard inline script exists");
 new Function(script);
 

@@ -43,7 +43,7 @@
       --badge-confirmed-text: #3B5E46;
 
       /* 字型與圓角規格 */
-      --font-sans: 'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-sans: 'Noto Sans TC', 'Inter', 'PingFang TC', 'Heiti TC', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans CJK TC', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       --font-mono: 'JetBrains Mono', monospace;
       --radius-card: 14px;
       --radius-control: 8px;
@@ -188,9 +188,9 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 11.5px;
+      font-size: 12.5px;
       color: var(--text-secondary);
-      font-family: var(--font-mono);
+      font-family: var(--font-sans);
     }
     .sync-status .dot {
       width: 7px;
@@ -199,12 +199,57 @@
       background: var(--badge-confirmed-text);
       display: inline-block;
     }
+    .pm-conflict-panel {
+      position: sticky;
+      top: 0;
+      z-index: 95;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 18px;
+      border-bottom: 1px solid #d9aa58;
+      background: #fff4d9;
+      color: #60471d;
+      box-shadow: var(--shadow-subtle);
+    }
+    .pm-conflict-panel[hidden] { display: none; }
+    .pm-conflict-copy { min-width: 0; }
+    .pm-conflict-copy strong { display: block; margin-bottom: 3px; }
+    .pm-conflict-copy p { font-size: 12px; overflow-wrap: anywhere; }
+    .pm-conflict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .pm-conflict-actions .btn { white-space: normal; }
 
     .nav-actions {
       display: flex;
       align-items: center;
       gap: 7px;
+      flex-wrap: wrap;
     }
+    .agent-result-import-status {
+      max-width: 340px;
+      flex: 0 1 340px;
+      min-width: 0;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+    .agent-result-import-status[data-state="working"] { color: var(--accent); }
+    .agent-result-import-status[data-state="success"] { color: var(--badge-confirmed-text); }
+    .agent-result-import-status[data-state="error"] { color: var(--badge-due-text); }
+    .agent-result-import-status[hidden] { display: none; }
+    .agent-recovery-notice {
+      flex: 1 1 100%;
+      min-width: 0;
+      padding: 7px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--badge-due-bg);
+      color: var(--badge-due-text);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .agent-recovery-notice[hidden] { display: none; }
 
     /* 按鈕系統 */
     .btn {
@@ -1007,6 +1052,137 @@
       align-items: center;
       gap: 6px;
     }
+
+    /* Keep the two work areas readable when zoom or a narrow window reduces the CSS viewport. */
+    @media (max-width: 760px) {
+      html,
+      body {
+        height: auto;
+        min-height: 100%;
+      }
+      header.topbar {
+        position: static;
+        align-items: stretch;
+        padding: 10px 12px;
+      }
+      .pm-conflict-panel {
+        position: static;
+        flex-direction: column;
+        padding: 12px;
+      }
+      .pm-conflict-actions { justify-content: flex-start; }
+      .brand-title,
+      .nav-selectors,
+      .nav-actions {
+        flex-wrap: wrap;
+      }
+      .nav-selectors {
+        justify-content: flex-start;
+      }
+      .nav-actions {
+        justify-content: flex-start;
+      }
+      main.dashboard-container {
+        height: auto;
+        min-height: calc(100vh - 58px);
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 10px 12px 18px;
+        overflow: visible;
+      }
+      .left-column,
+      .right-column {
+        width: 100% !important;
+        max-width: none;
+        height: auto;
+        min-width: 0;
+        overflow: visible;
+      }
+      .left-column {
+        flex: none;
+      }
+      #pendingSection,
+      #confirmedSection {
+        flex: none !important;
+        height: 320px !important;
+        min-height: 220px;
+      }
+      #mainVerticalGutter,
+      #leftGutter,
+      #rightGutter {
+        display: none;
+      }
+      #controlZone {
+        height: auto !important;
+        max-height: none;
+        min-height: 0;
+        overflow: visible;
+      }
+      #contentZone {
+        height: min(72vh, 720px);
+        min-height: 420px;
+        flex: none;
+      }
+      .card-header,
+      .control-header,
+      .speaker-drawer-title,
+      .filter-bar,
+      .tab-nav {
+        flex-wrap: wrap;
+      }
+      .tab-btn {
+        flex: 1 1 auto;
+        white-space: normal;
+      }
+      .filter-bar .search-input {
+        width: 100% !important;
+        max-width: 100%;
+      }
+      .toast-container {
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+      }
+      .toast {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      #authPromptModal.active {
+        align-items: flex-start;
+        overflow-y: auto;
+        padding: 12px;
+      }
+      #authPromptModal .modal-card {
+        width: 100%;
+        max-width: 500px;
+        max-height: none;
+        margin: 0;
+        overflow: visible;
+      }
+      #authPromptModal .modal-card > div:last-child {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      #authPromptModal .modal-card > div:last-child .btn {
+        width: 100%;
+        white-space: normal;
+      }
+    }
+
+    @media (max-height: 560px) {
+      #authPromptModal.active {
+        align-items: flex-start;
+        overflow-y: auto;
+        padding: 12px;
+      }
+      #authPromptModal .modal-card {
+        max-height: none;
+        margin: 0;
+        overflow: visible;
+      }
+    }
+
     @keyframes fadeIn {
       from { opacity: 0; transform: translateY(8px); }
       to { opacity: 1; transform: translateY(0); }
@@ -1049,13 +1225,13 @@
       <button class="btn btn-manage" onclick="openManagementModal('session')" title="建立新會議場次、建立新專案主題或管理歷史場次">
         ⚙️ 專案與會議管理
       </button>
-      <button id="btnAuthDir" class="btn btn-pulse" onclick="requestWorkspaceDirectory()" title="授權工作區目錄，啟用自動音訊切檔存入 inbox 與 PM 狀態直接回寫">
-        📂 目錄授權
+      <button id="btnAuthDir" class="btn btn-pulse" onclick="requestWorkspaceDirectory()" title="選擇本機資料夾作為工作區；不選擇時仍可使用瀏覽器暫存工作區">
+        📂 選擇本機工作區
       </button>
       <button class="btn" onclick="resetSplitterLayout()" title="一鍵重設所有區塊至官方預設比例">
         📐 重設版面
       </button>
-      <button class="btn" onclick="refreshDashboardData(true)" title="動態載入最新 dashboard_data.js">
+      <button class="btn" onclick="refreshDashboardData(true)" title="從已授權工作區重新載入場次資料">
         🔄 局部刷新
       </button>
       <button id="btnStopRecordingDuringRefresh" class="btn btn-primary" onclick="stopAllRecording()" title="停止目前錄音" hidden>
@@ -1064,11 +1240,31 @@
       <button id="btnExportSummary" class="btn" onclick="exportSummaryMarkdown()" title="匯出 Markdown 會議紀要">
         📄 匯出紀要
       </button>
+      <input id="agentResultFileInput" type="file" accept="application/json,.json" hidden onchange="handleAgentResultFileSelected(event)" />
+      <button id="btnImportAgentResult" class="btn" onclick="chooseAgentResultFile()" title="匯入並驗證目前場次的 Agent 結構化 JSON">
+        🧠 匯入 Agent 結果
+      </button>
+      <span id="agentResultImportStatus" class="agent-result-import-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
+      <div id="agentRecoveryNotice" class="agent-recovery-notice" role="status" aria-live="polite" aria-atomic="true" hidden></div>
       <button id="btnToggleArchive" class="btn btn-archive" onclick="toggleArchiveSession()">
         🔒 封存場次
       </button>
     </div>
   </header>
+
+  <section id="pmConflictPanel" class="pm-conflict-panel" role="alert" aria-live="assertive" hidden>
+    <div class="pm-conflict-copy">
+      <strong>PM 草稿與工作區版本衝突</strong>
+      <p id="pmConflictSummary"></p>
+      <p id="pmConflictResolutionNote">本機草稿已保留在此瀏覽器；一般保存不會覆寫工作區。</p>
+    </div>
+    <div class="pm-conflict-actions">
+      <button class="btn" onclick="useWorkspacePmVersion()">使用工作區版本</button>
+      <button class="btn" onclick="downloadPmConflictDraft()">下載本機草稿</button>
+      <button class="btn" onclick="continueWithPmConflictDraft()">以本機草稿為基礎繼續</button>
+      <button class="btn btn-primary" onclick="overwriteWorkspaceWithPmDraft()">確認以草稿覆寫工作區</button>
+    </div>
+  </section>
 
   <div id="archiveConfirmModal" class="modal-overlay" aria-hidden="true">
     <form class="modal-card" style="max-width:480px;max-height:none;" role="dialog" aria-modal="true" aria-labelledby="archiveConfirmTitle" aria-describedby="archiveConfirmDescription" onsubmit="submitArchiveChange(event)">
@@ -1099,25 +1295,23 @@
       </div>
       <div>
         <h2 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">
-          尚未連結工作區目錄
+          工作區資料位置
         </h2>
         <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6;">
-          目前尚未連結 <b>Antigravity_Meetings</b> 工作區資料夾。<br />
-          麥克風錄音仍可使用本機 STT 暫存至瀏覽器；若要直接寫入場次、保存 PM 狀態或管理工作區，請授權目錄：
+          不選資料夾也能在此 Chrome 的瀏覽器暫存工作區建立與管理場次、錄音和本機 STT、匯入 Agent JSON、保存資料並在重新載入後繼續工作。瀏覽器暫存資料可能因清除網站資料或儲存空間回收而遺失；選擇本機資料夾是可選的保存位置。切換工作區不會自動搬移資料。
         </p>
         <div style="background: var(--bg-canvas); border: 1px solid var(--border-hairline); border-radius: 8px; padding: 10px 14px; margin-top: 12px; text-align: left; font-size: 12px; color: var(--text-primary); line-height: 1.8;">
-          <div>✅ <b>音訊切檔直接落盤</b>：工作區錄音或上傳音檔寫入 <code>audio/inbox/</code></div>
-          <div>✅ <b>PM 狀態更新寫入獨立檔案</b>：拍板確認與講者改名寫入 <code>pm_state.json</code>；Worker 處理狀態保存在 <code>session_state.json</code></div>
-          <div>✅ <b>專案與會議即時同步</b>：建立新主題或場次自動建立完整目錄階層</div>
+          <div>✅ <b>瀏覽器暫存工作區</b>：資料保存在此 Chrome 的網站儲存空間；同一網站來源重載後可繼續使用</div>
+          <div>📂 <b>本機資料夾（選用）</b>：授權後直接保存到指定資料夾；切換前後的資料各自獨立</div>
         </div>
 
       </div>
       <div style="display: flex; gap: 10px; justify-content: center; margin-top: 4px;">
         <button class="btn btn-primary" style="padding: 9px 20px; font-size: 13px; font-weight: 600;" onclick="handleAuthModalConfirm()">
-          📂 立即選取工作區資料夾授權
+          📂 選擇本機資料夾（選用）
         </button>
-        <button class="btn" style="padding: 9px 16px;" onclick="closeAuthPromptModal()">
-          稍後提醒
+        <button class="btn" style="padding: 9px 16px;" onclick="handleContinueInBrowserWorkspace()">
+          繼續使用瀏覽器暫存工作區
         </button>
       </div>
     </div>
@@ -1689,6 +1883,10 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="./case_state_store.js"></script>
+  <script src="./agent_result_validation.js"></script>
+  <script src="./browser_workspace_store.js"></script>
+  <script src="./browser_session_projection.js"></script>
+  <script src="./browser_agent_result_pipeline.js"></script>
   <script src="./local_stt_session_state.js"></script>
   <script src="./local_stt_queue_policy.js"></script>
   <script src="./local_stt_transcript_recovery.js"></script>
@@ -1716,15 +1914,15 @@
     let sessionLoadGeneration = 0;
     let backgroundRefreshGeneration = 0;
     let backgroundRefreshInFlight = false;
-    let sessionDataLoadSequence = 0;
-    let sessionDataPayload = null;
-    let currentTopicSlug = "product-strategy";
-    let currentSessionId = "2026-11-24_kickoff";
+    let currentTopicSlug = "";
+    let currentSessionId = "";
     let isUserScrolledUp = false;
     let lastKnownVersion = 0;
     let pmStateWriteQueue = Promise.resolve();
     let chunkSaveQueue = Promise.resolve();
     const pmStateWriteRevisions = new Map();
+    const pmWorkspaceBases = new Map();
+    let currentPmConflict = null;
     const caseStateStore = typeof window.CaseStateStore === "function"
       ? new window.CaseStateStore({ onStatus: renderCaseSyncStatus })
       : null;
@@ -1738,20 +1936,6 @@
     let pendingCaseStatusTarget = null;
     let pendingCaseTaskLink = null;
 
-    try {
-      Object.defineProperty(window, "__SESSION_DATA", {
-        configurable: true,
-        get: () => sessionDataPayload,
-        set: value => {
-          const requestId = Number(document.currentScript?.dataset?.sessionDataRequestId) || 0;
-          if (requestId && requestId !== sessionDataLoadSequence) return;
-          sessionDataPayload = value;
-        }
-      });
-    } catch (error) {
-      console.warn("無法安全追蹤 dashboard_data.js 載入來源:", error);
-    }
-    
     let rootDirHandle = null;
     let currentInboxHandle = null;
 
@@ -1975,6 +2159,7 @@
     // =========================================================================
     const DB_NAME = "AntigravityMeetingsDB";
     const STORE_NAME = "handles";
+    const RECOVERY_MARKER_PREFIX = "agentRecovery:";
 
     function openIDB() {
       return new Promise((resolve, reject) => {
@@ -1994,10 +2179,50 @@
       try {
         const db = await openIDB();
         const tx = db.transaction(STORE_NAME, "readwrite");
-        tx.objectStore(STORE_NAME).put(handle, "workspaceDir");
-        return new Promise(r => { tx.oncomplete = r; });
+        const store = tx.objectStore(STORE_NAME);
+        store.put(handle, "workspaceDir");
+        store.put("directory", "workspaceMode");
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("工作區偏好保存已取消。"));
+        });
+        return true;
       } catch(e) {
         console.warn("無法儲存 handle 至 IndexedDB:", e);
+        return false;
+      }
+    }
+
+    async function saveWorkspaceModeToIDB(mode) {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(mode, "workspaceMode");
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("工作區偏好保存已取消。"));
+        });
+        return true;
+      } catch(error) {
+        console.warn("無法儲存工作區偏好:", error);
+        return false;
+      }
+    }
+
+    async function loadWorkspaceModeFromIDB() {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const request = tx.objectStore(STORE_NAME).get("workspaceMode");
+        return await new Promise(resolve => {
+          request.onsuccess = () => resolve(request.result === "temporary" ? "temporary" : "directory");
+          request.onerror = () => resolve("directory");
+        });
+      } catch(error) {
+        console.warn("讀取工作區偏好失敗:", error);
+        return "directory";
       }
     }
 
@@ -2015,30 +2240,169 @@
       }
     }
 
-    // 主動偵測與恢復目錄授權
-    async function detectAndPromptDirectoryAuthorization() {
-      if (!('showDirectoryPicker' in window)) {
-        document.getElementById("syncText").textContent = "此瀏覽器不支援工作區直寫；麥克風可使用瀏覽器暫存";
+    async function loadAgentRecoveryMarkersFromIDB() {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const store = tx.objectStore(STORE_NAME);
+        const keysRequest = store.getAllKeys();
+        const valuesRequest = store.getAll();
+        return await new Promise((resolve, reject) => {
+          let keys = null, values = null;
+          const finish = () => {
+            if (!keys || !values) return;
+            resolve(keys.map((key, index) => ({ key, value: values[index] }))
+              .filter(entry => String(entry.key).startsWith(RECOVERY_MARKER_PREFIX) &&
+                entry.value?.kind === "agent-result-recovery-v1"));
+          };
+          keysRequest.onsuccess = () => { keys = keysRequest.result || []; finish(); };
+          valuesRequest.onsuccess = () => { values = valuesRequest.result || []; finish(); };
+          keysRequest.onerror = () => reject(keysRequest.error);
+          valuesRequest.onerror = () => reject(valuesRequest.error);
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch(error) {
+        console.warn("讀取 Agent 發布恢復標記失敗:", error);
+        return null;
+      }
+    }
+
+    async function saveAgentRecoveryMarkerToIDB(rootHandle, topicSlug, sessionId, journalId) {
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const key = `${RECOVERY_MARKER_PREFIX}${crypto.randomUUID()}`;
+        tx.objectStore(STORE_NAME).put({
+          kind: "agent-result-recovery-v1", rootHandle, topicSlug, sessionId, journalId,
+          createdAt: new Date().toISOString()
+        }, key);
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("恢復工作區偏好保存已取消。"));
+        });
+        return key;
+      } catch(error) {
+        console.warn("無法保存 Agent 發布恢復標記:", error);
+        return null;
+      }
+    }
+
+    async function clearAgentRecoveryMarkersFromIDB(keys) {
+      if (!Array.isArray(keys) || !keys.length) return true;
+      try {
+        const db = await openIDB();
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        for (const key of keys) {
+          if (String(key).startsWith(RECOVERY_MARKER_PREFIX)) store.delete(key);
+        }
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("恢復工作區偏好清除已取消。"));
+        });
+        return true;
+      } catch(error) {
+        console.warn("無法清除 Agent 發布恢復標記:", error);
+        return false;
+      }
+    }
+
+    async function getAgentRecoveryMarkers(rootHandle, topicSlug = null, sessionId = null) {
+      const markers = await loadAgentRecoveryMarkersFromIDB();
+      if (!Array.isArray(markers)) return null;
+      const matching = [];
+      for (const entry of markers) {
+        if ((topicSlug && entry.value.topicSlug !== topicSlug) ||
+            (sessionId && entry.value.sessionId !== sessionId)) continue;
+        if (await areSameDirectoryHandles(entry.value.rootHandle, rootHandle)) matching.push(entry);
+      }
+      return matching;
+    }
+
+    async function refreshAgentRecoveryNotice() {
+      const markers = await loadAgentRecoveryMarkersFromIDB();
+      if (!Array.isArray(markers)) {
+        setAgentRecoveryNotice("無法讀取 Agent 發布恢復記錄；請重新連結原本工作區並檢查待處理發布。瀏覽器暫存工作區仍可使用。");
         return;
       }
+      if (!markers.length) {
+        setAgentRecoveryNotice("");
+        return;
+      }
+      const targets = [...new Set(markers.map(entry =>
+        `${entry.value.rootHandle?.name || "本機資料夾"}/${entry.value.topicSlug}/${entry.value.sessionId}`))];
+      setAgentRecoveryNotice(`Agent 發布尚待恢復或確認：${targets.join("、")}。請重新選取原資料夾並切換至列出的場次；目前仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。`);
+    }
 
-      const savedHandle = await loadDirectoryHandleFromIDB();
+    async function clearAgentRecoveryMarkersAndRefresh(keys, cleanupFailureMessage) {
+      const cleared = await clearAgentRecoveryMarkersFromIDB(keys);
+      await refreshAgentRecoveryNotice();
+      if (!cleared) {
+        const notice = document.getElementById("agentRecoveryNotice");
+        setAgentRecoveryNotice([notice?.textContent, cleanupFailureMessage].filter(Boolean).join(" "));
+      }
+      return cleared;
+    }
+
+    async function areSameDirectoryHandles(left, right) {
+      if (!left || !right) return false;
+      if (left === right) return true;
+      if (typeof left.isSameEntry !== "function") return false;
+      try { return await left.isSameEntry(right); } catch (_) { return false; }
+    }
+
+    function browserTemporaryWorkspaceStatus(rootHandle) {
+      if (rootHandle?.persistenceStatus === "granted") {
+        return "瀏覽器已授予暫存工作區持久儲存；清除網站資料仍會移除。";
+      }
+      return "瀏覽器管理暫存工作區，空間不足時可能清除；清除網站資料也會移除。";
+    }
+
+    // 主動偵測與恢復目錄授權
+    async function detectAndPromptDirectoryAuthorization() {
+      const canSelectDirectory = "showDirectoryPicker" in window;
+      const preferredMode = await loadWorkspaceModeFromIDB();
+      const savedHandle = canSelectDirectory && preferredMode !== "temporary" ? await loadDirectoryHandleFromIDB() : null;
+      let savedHandleNeedsReauthorization = false;
       if (savedHandle) {
         try {
           const perm = await savedHandle.queryPermission({ mode: "readwrite" });
           if (perm === "granted") {
             rootDirHandle = savedHandle;
+            await refreshAgentRecoveryNotice();
             await onDirectoryGranted();
             showToast("📂 已自動偵測並恢復工作區目錄連結！");
             return;
           }
+          savedHandleNeedsReauthorization = true;
         } catch(e) {
           console.warn("檢測既有目錄權限失敗:", e);
+          savedHandleNeedsReauthorization = true;
         }
       }
-      document.getElementById("syncText").textContent = savedHandle
-        ? "工作區目錄需要重新授權；麥克風可先使用瀏覽器暫存"
-        : "未設定工作區目錄；麥克風可使用瀏覽器暫存";
+      try {
+        rootDirHandle = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
+        await onDirectoryGranted();
+        await refreshAgentRecoveryNotice();
+        if (savedHandleNeedsReauthorization && !document.getElementById("agentRecoveryNotice")?.textContent) {
+          setAgentRecoveryNotice("上次連結的本機資料夾需要重新授權；若有未完成的 Agent 發布，請重新選取原資料夾與對應場次檢查。此期間仍可使用瀏覽器暫存工作區，兩邊資料不會自動合併。");
+        }
+        const status = document.getElementById("syncText");
+        if (status) {
+          const persistenceNotice = browserTemporaryWorkspaceStatus(rootDirHandle);
+          status.textContent = savedHandle
+            ? `本機工作區需要重新授權；目前改用瀏覽器暫存工作區。${persistenceNotice}`
+            : `目前使用瀏覽器暫存工作區；可隨時連結本機資料夾。${persistenceNotice}`;
+          if (!canSelectDirectory) {
+            status.textContent = `此瀏覽器不支援資料夾選取；目前使用瀏覽器暫存工作區。${persistenceNotice}`;
+          }
+        }
+      } catch (error) {
+        console.warn("初始化瀏覽器暫存工作區失敗:", error);
+        setSessionLoadState("error", error.message || "無法建立瀏覽器暫存工作區。", sessionLoadGeneration);
+      }
     }
 
     function openAuthPromptModal() {
@@ -2060,35 +2424,71 @@
       await requestWorkspaceDirectory();
     }
 
+    async function handleContinueInBrowserWorkspace() {
+      if (isRecordingActive || recordingStopEventPending || recordingTarget || failedRecordingSave || activeStreamingMicrophone || streamingMicrophoneStarting || recordingStartPending || isAudioImportActive || localSttPumpActive) {
+        showToast("目前有錄音、匯入或辨識工作進行中；完成後再切換工作區。", "warning");
+        return;
+      }
+      if (rootDirHandle?.isTemporaryWorkspace) {
+        const preferenceSaved = await saveWorkspaceModeToIDB("temporary");
+        closeAuthPromptModal();
+        if (!preferenceSaved) showToast("本頁會繼續使用瀏覽器暫存區，但無法記住此偏好。", "warning");
+        return;
+      }
+      const previousRoot = rootDirHandle;
+      try {
+        const temporaryRoot = await window.BrowserWorkspaceStore.createTemporaryRootHandle();
+        const preferenceSaved = await saveWorkspaceModeToIDB("temporary");
+        rootDirHandle = temporaryRoot;
+        await onDirectoryGranted();
+        showToast(preferenceSaved
+          ? "已切換至瀏覽器暫存工作區；本機資料夾中的資料不會自動複製。"
+          : "本頁已切換至瀏覽器暫存區，但無法記住偏好；重新載入時可能恢復先前的本機資料夾。", preferenceSaved ? "success" : "warning");
+      } catch (error) {
+        rootDirHandle = previousRoot;
+        await saveWorkspaceModeToIDB(previousRoot?.isTemporaryWorkspace ? "temporary" : "directory");
+        showToast(`無法使用瀏覽器暫存工作區：${error.message || error}`, "error");
+      }
+    }
+
     async function onDirectoryGranted() {
-      await resolveCurrentSessionInboxHandle();
+      const grantedRoot = rootDirHandle;
+      const workspaceStore = window.BrowserWorkspaceStore;
+      if (!workspaceStore || typeof workspaceStore.loadWorkspaceIndex !== "function") {
+        throw new Error("瀏覽器工作區模組未載入。");
+      }
+      const loadedWorkspace = await workspaceStore.loadWorkspaceIndex(grantedRoot);
+      if (rootDirHandle !== grantedRoot) return;
+      if (!loadedWorkspace.exists) await workspaceStore.saveWorkspaceIndex(grantedRoot, loadedWorkspace.index);
+      if (rootDirHandle !== grantedRoot) return;
+      currentWorkspaceIndex = loadedWorkspace.index;
+      renderTopicAndSessionSelectors();
       closeAuthPromptModal();
 
       const btnAuth = document.getElementById("btnAuthDir");
       btnAuth.className = "btn btn-granted";
-      btnAuth.innerHTML = "✅ 已連結工作區";
-      document.getElementById("syncText").textContent = `目錄直寫已啟用 (${rootDirHandle.name})`;
+      const usingTemporaryWorkspace = !!grantedRoot.isTemporaryWorkspace;
+      btnAuth.innerHTML = usingTemporaryWorkspace ? "📂 選擇本機工作區" : "✅ 已連結本機工作區";
+      document.getElementById("syncText").textContent = usingTemporaryWorkspace
+        ? browserTemporaryWorkspaceStatus(grantedRoot)
+        : `本機工作區已連結 (${rootDirHandle.name})`;
       document.getElementById("syncDot").style.background = "var(--badge-confirmed-text)";
       const routeStatus = document.getElementById("recordingRouteStatus");
       if (routeStatus && !activeStreamingMicrophone && !isRecordingActive) routeStatus.textContent = `錄音將保存至 ${rootDirHandle.name} · ${currentTopicSlug}/${currentSessionId}`;
-      await loadPmStateFromWorkspace();
+      if (currentTopicSlug && currentSessionId) {
+        await resolveCurrentSessionInboxHandle();
+        loadCurrentSession();
+      } else {
+        setSessionLoadState("empty", usingTemporaryWorkspace
+          ? "瀏覽器暫存工作區已就緒；請建立第一個主題與場次。"
+          : "本機工作區已連結；請建立第一個主題與場次。", sessionLoadGeneration);
+      }
     }
 
     async function initDashboard() {
-      setSessionLoadState("loading", "正在載入工作區與場次資料…");
+      setSessionLoadState("loading", "正在準備瀏覽器暫存工作區…", sessionLoadGeneration);
       initSplitterSystem();
       enumerateAudioInputs();
-      loadScriptDynamically("workspace_index.js", () => {
-        if (window.__WORKSPACE_INDEX) {
-          currentWorkspaceIndex = window.__WORKSPACE_INDEX;
-          renderTopicAndSessionSelectors();
-          loadCurrentSession();
-        } else {
-          setSessionLoadState("error", "無法載入 workspace_index.js；請重新整理或確認工作區目錄結構。");
-          showToast("⚠️ 未能載入 workspace_index.js，請確認本機目錄結構。");
-        }
-      }, () => setSessionLoadState("error", "無法載入 workspace_index.js；請重新整理或確認工作區目錄結構。"));
-
       detectAndPromptDirectoryAuthorization();
 
       setInterval(() => {
@@ -2128,7 +2528,7 @@
 
     async function requestWorkspaceDirectory() {
       if (!('showDirectoryPicker' in window)) {
-        alert("目前瀏覽器不支援 File System Access API。音訊切檔將以自動下載方式儲存。建議使用 Google Chrome 或 Microsoft Edge！");
+        alert("目前瀏覽器不支援選取本機資料夾。會議資料仍會保存在此網站的瀏覽器暫存區；不會自動下載音訊。可繼續使用暫存工作區，或改用 Chrome／Edge 連結本機資料夾。");
         return false;
       }
       cancelPendingRecordingStart("工作區目錄正在變更；待啟動錄音已取消。選擇完成後，請重新按錄音。");
@@ -2138,9 +2538,12 @@
           mode: "readwrite"
         });
         
-        await saveDirectoryHandleToIDB(rootDirHandle);
+        const preferenceSaved = await saveDirectoryHandleToIDB(rootDirHandle);
         await onDirectoryGranted();
-        showToast("📂 已成功獲得工作區目錄授權！音檔與會議資料將自動落盤。");
+        await refreshAgentRecoveryNotice();
+        showToast(preferenceSaved
+          ? "📂 已連結本機工作區；資料會保存至指定資料夾。"
+          : "📂 本頁已連結本機工作區，但無法記住此偏好；重新載入後可能改用瀏覽器暫存區。", preferenceSaved ? "success" : "warning");
         return true;
       } catch (err) {
         if (err.name !== 'AbortError') {
@@ -3149,20 +3552,27 @@
         return;
       }
       if (!target.rootHandle) {
+        showToast("⚠️ 瀏覽器暫存工作區尚未就緒；未選本機資料夾也可工作，請重新整理後再匯入。");
+        document.getElementById("audioFileInput").value = "";
+        return;
+      }
+      if (target.topicSlug !== currentTopicSlug || target.sessionId !== currentSessionId || target.rootHandle !== rootDirHandle) {
+        showToast("⚠️ 匯入期間工作區或場次已切換；請重新選取附件，未寫入任何分段。");
+        document.getElementById("audioFileInput").value = "";
+        return;
+      }
+      if (!target.rootHandle.isTemporaryWorkspace) {
+        let authorized = false;
         try {
-          await ensureDirectoryAuthorized();
+          authorized = await ensureDirectoryAuthorized();
         } catch (error) {
           console.warn("附件匯入未取得工作區授權:", error);
-          showToast("⚠️ 未取得工作區目錄授權；未匯入附件。");
+        }
+        if (!authorized || target.topicSlug !== currentTopicSlug || target.sessionId !== currentSessionId || target.rootHandle !== rootDirHandle) {
+          showToast("⚠️ 本機工作區權限未完成或工作區已切換；請重新授權後再匯入。");
           document.getElementById("audioFileInput").value = "";
           return;
         }
-        if (target.topicSlug !== currentTopicSlug || target.sessionId !== currentSessionId || !rootDirHandle) {
-          showToast("⚠️ 授權期間場次已切換；請重新選取附件，未寫入任何分段。");
-          document.getElementById("audioFileInput").value = "";
-          return;
-        }
-        target.rootHandle = rootDirHandle;
       }
       const status = document.getElementById("audioUploadStatus");
       isAudioImportActive = true;
@@ -3439,7 +3849,8 @@
         glossary_prompt_error: inference.glossaryPromptError || null,
         case_term_ids_used: Array.isArray(inference.glossaryTermIds) ? [...inference.glossaryTermIds] : [],
         case_terms_used: Array.isArray(inference.glossaryTerms) ? [...inference.glossaryTerms] : [],
-        diarization_status: inference.diarizationStatus || "unknown", diarization_error: inference.diarizationError || null, segments, raw_stt_text: segments.map(item => item.text).join(" "),
+        diarization_status: inference.diarizationStatus || "unknown", diarization_error: inference.diarizationError || null, segments,
+        raw_stt_text: typeof inference.rawText === "string" ? inference.rawText : segments.map(item => item.text).join(" "),
         corrections: prior?.corrections || []
       };
       const handoff = window.LocalSttTranscriptRecovery.buildHandoff(transcript, captured.topicSlug, caseState);
@@ -3685,8 +4096,8 @@
           localSttStreamingPending.set(key, { resolve, reject });
           localSttWorker.postMessage({
             type: "transcribe_window", recordingId, windowSeq: request.windowSeq,
-            analysisStartMs: request.analysisStartMs, sampleRate: request.sampleRate,
-            audioDurationMs: Math.max(1, Math.round(request.samples.length * 1000 / request.sampleRate)),
+            analysisStartMs: request.analysisStartMs, analysisEndMs: request.analysisEndMs, sampleRate: request.sampleRate,
+            audioDurationMs: Math.max(1, Math.round(request.analysisEndMs - request.analysisStartMs)),
             audio: request.samples.buffer
           }, [request.samples.buffer]);
         })
@@ -4087,7 +4498,8 @@
     let localSttPumpActive = false;
     const localSttPending = new Map();
     async function pumpLocalSttQueue() {
-      if (!localSttEnabled || !localSttWorker || localSttPumpActive || localSttStreamingMode) return;
+      if (!localSttEnabled || !localSttWorkerReady || !localSttWorker || localSttPumpActive ||
+          streamingMicrophoneStarting || activeStreamingMicrophone || activeStreamRun) return;
       localSttPumpActive = true;
       const target = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId };
       let queueState = null;
@@ -4133,7 +4545,7 @@
         } finally { await context.close(); }
       } catch (error) {
         if (activeJob && queueState) {
-          window.LocalSttQueuePolicy.failAttempt(activeJob, error.message || error);
+          window.LocalSttQueuePolicy.failAttempt(activeJob, error);
           await persistLocalSttQueue(target).catch(() => {});
         }
         setLocalSttStatus(`本機 STT 錯誤：${error.message || error}`);
@@ -4150,7 +4562,11 @@
         const streamPending = localSttStreamingPending.get(streamKey);
         if (!streamPending) return;
         localSttStreamingPending.delete(streamKey);
-        streamPending.resolve(window.LocalSttTraditional.toTraditionalSegments(message.segments || []));
+        streamPending.resolve({
+          segments: window.LocalSttTraditional.toTraditionalSegments(message.segments || []),
+          rawText: typeof message.rawText === "string" ? message.rawText : "",
+          durationMs: Number.isFinite(Number(message.durationMs)) ? Number(message.durationMs) : null
+        });
       } else if (message.type === "complete") {
         const pending = localSttPending.get(message.segmentId);
         if (!pending) return;
@@ -4178,12 +4594,19 @@
         const streamPending = localSttStreamingPending.get(streamKey);
         if (!streamPending) return;
         localSttStreamingPending.delete(streamKey);
-        streamPending.reject(new Error(message.message || "串流視窗辨識失敗。"));
+        const error = new Error(message.message || "串流視窗辨識失敗。");
+        if (message.retryable === false) error.retryable = false;
+        streamPending.reject(error);
       } else if (message.type === "error") {
-        localSttWorkerReady = false;
         const pending = localSttPending.get(message.segmentId);
-        if (pending) { localSttPending.delete(message.segmentId); pending.reject(new Error(message.message)); }
+        if (pending) {
+          localSttPending.delete(message.segmentId);
+          const error = new Error(message.message || "本機 STT 辨識失敗。");
+          if (message.retryable === false) error.retryable = false;
+          pending.reject(error);
+        }
         else {
+          localSttWorkerReady = false;
           disableLocalStt();
           setLocalSttStatus(`本機 STT 初始化失敗：${message.message}`);
         }
@@ -4385,44 +4808,219 @@
       }
     }
 
-    function loadScriptDynamically(src, callback, onError) {
-      const id = "dynamic-loader-" + src.replace(/[^a-zA-Z0-9]/g, "_");
-      const oldScript = document.getElementById(id);
-      if (oldScript) oldScript.remove();
-
-      const script = document.createElement("script");
-      script.id = id;
-      script.src = src + "?t=" + Date.now();
-      if (src.endsWith("dashboard_data.js")) {
-        sessionDataLoadSequence += 1;
-        script.dataset.sessionDataRequestId = String(sessionDataLoadSequence);
-        window.__SESSION_DATA = null;
-      }
-      script.onload = () => { if (callback) callback(); };
-      script.onerror = () => {
-        console.warn("載入腳本失敗: " + src);
-        if (onError) onError();
-      };
-      document.body.appendChild(script);
-    }
-
     function pmStateStorageKey(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
       return `pm_state_v2_${encodeURIComponent(topicSlug)}::${encodeURIComponent(sessionId)}`;
     }
 
-    function readLocalPmState(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
+    function readLocalPmDraft(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
       try {
-        const parseMatchingState = value => {
+        const parseMatchingDraft = value => {
           if (!value) return null;
-          const state = JSON.parse(value);
-          return state.session_id === sessionId && state.topic_slug === topicSlug ? state : null;
+          const parsed = JSON.parse(value);
+          const envelope = parsed && parsed.__pm_local_draft === 1 ? parsed : null;
+          const state = envelope ? envelope.state : parsed;
+          if (!hasMatchingPmStateIdentity(state, sessionId, topicSlug)) return null;
+          return {
+            state,
+            meta: envelope ? {
+              baseRevision: Number(envelope.baseRevision) || 0,
+              baseExists: envelope.baseExists !== false,
+              conflict: envelope.conflict === true,
+              workspaceRevision: Number(envelope.workspaceRevision) || 0,
+              workspaceExists: envelope.workspaceExists !== false
+            } : {
+              baseRevision: Math.max(0, (Number(state.revision) || 0) - 1),
+              baseExists: (Number(state.revision) || 0) > 1,
+              conflict: false,
+              workspaceRevision: 0,
+              workspaceExists: true
+            }
+          };
         };
-        const scopedState = parseMatchingState(localStorage.getItem(pmStateStorageKey(sessionId, topicSlug)));
+        const scopedState = parseMatchingDraft(localStorage.getItem(pmStateStorageKey(sessionId, topicSlug)));
         if (scopedState) return scopedState;
-        return parseMatchingState(localStorage.getItem(`pm_state_${sessionId}`));
+        return parseMatchingDraft(localStorage.getItem(`pm_state_${sessionId}`));
       } catch (e) {
         console.warn("讀取本機 PM 狀態失敗:", e);
         return null;
+      }
+    }
+
+    function readLocalPmState(sessionId = currentSessionId, topicSlug = currentTopicSlug) {
+      return readLocalPmDraft(sessionId, topicSlug)?.state || null;
+    }
+
+    function saveLocalPmDraft(storageKey, state, meta) {
+      localStorage.setItem(storageKey, JSON.stringify({
+        __pm_local_draft: 1,
+        baseRevision: Number(meta.baseRevision) || 0,
+        baseExists: meta.baseExists !== false,
+        conflict: meta.conflict === true,
+        workspaceRevision: Number(meta.workspaceRevision) || 0,
+        workspaceExists: meta.workspaceExists !== false,
+        state
+      }));
+    }
+
+    function removeLocalPmDraft(sessionId, topicSlug) {
+      localStorage.removeItem(pmStateStorageKey(sessionId, topicSlug));
+      const legacyKey = `pm_state_${sessionId}`;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(legacyKey) || "null");
+        const state = parsed?.__pm_local_draft === 1 ? parsed.state : parsed;
+        if (hasMatchingPmStateIdentity(state, sessionId, topicSlug)) localStorage.removeItem(legacyKey);
+      } catch (error) {
+        console.warn("清理舊版本機 PM 草稿失敗:", error);
+      }
+    }
+
+    function setPmWorkspaceBase(topicSlug, sessionId, revision, exists = true) {
+      pmWorkspaceBases.set(`${topicSlug}/${sessionId}`, { revision: Number(revision) || 0, exists: !!exists });
+    }
+
+    function showPmConflictPanel(draft, workspaceRevision, note = "本機草稿已保留在此瀏覽器；一般保存不會覆寫工作區。") {
+      if (!draft) return;
+      currentPmConflict = draft;
+      const panel = document.getElementById("pmConflictPanel");
+      const summary = document.getElementById("pmConflictSummary");
+      const resolutionNote = document.getElementById("pmConflictResolutionNote");
+      if (!panel || !summary || !resolutionNote) return;
+      summary.textContent = `${draft.state.topic_slug} / ${draft.state.session_id}：草稿以工作區 r${draft.meta.baseRevision} 為基礎（草稿 r${draft.state.revision}），目前工作區為 r${Number(workspaceRevision) || 0}${draft.meta.workspaceExists ? "" : "（尚無側檔）"}。`;
+      resolutionNote.textContent = note;
+      panel.hidden = false;
+    }
+
+    function hidePmConflictPanel() {
+      currentPmConflict = null;
+      const panel = document.getElementById("pmConflictPanel");
+      if (panel) panel.hidden = true;
+    }
+
+    function previewPmDraftInSession(sessionData, pmState) {
+      if (!sessionData || !pmState) return;
+      ["pending_items", "confirmed_items", "speakers", "formal_risks", "escalations", "pm_audit_history"].forEach(key => {
+        sessionData[key] = JSON.parse(JSON.stringify(Array.isArray(pmState[key]) ? pmState[key] : []));
+      });
+      if (pmState.status) sessionData.status = pmState.status;
+      if (pmState.archived_at !== undefined) sessionData.archived_at = pmState.archived_at;
+      sessionData.pm_state_revision = Number(pmState.revision) || 0;
+      if (pmState.locked_speakers && Array.isArray(sessionData.speakers)) {
+        for (const speaker of sessionData.speakers) {
+          const lockedName = pmState.locked_speakers[speaker.id];
+          if (lockedName) {
+            speaker.name = lockedName;
+            speaker.locked = true;
+          }
+        }
+      }
+      if (typeof reconcileConditionalConfirmationGates === "function") reconcileConditionalConfirmationGates(sessionData);
+    }
+
+    async function useWorkspacePmVersion() {
+      const conflict = currentPmConflict;
+      if (!conflict || !confirm("確定捨棄此瀏覽器保留的 PM 草稿，並重新載入工作區版本？")) return;
+      try {
+        const locks = window.navigator?.locks;
+        if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；草稿未捨棄。");
+        const discarded = await locks.request(`meeting-session:${conflict.state.topic_slug}/${conflict.state.session_id}`, { mode: "exclusive" }, async () => {
+          const latestDraft = readLocalPmDraft(conflict.state.session_id, conflict.state.topic_slug);
+          if (latestDraft && JSON.stringify(latestDraft.state) !== JSON.stringify(conflict.state)) return { changed: true, draft: latestDraft };
+          removeLocalPmDraft(conflict.state.session_id, conflict.state.topic_slug);
+          return { changed: false };
+        });
+        if (discarded.changed) {
+          showPmConflictPanel(discarded.draft, discarded.draft.meta.workspaceRevision, "另一個分頁更新了本機草稿。草稿仍保留；請先檢視最新版本。");
+          showToast("⚠️ 草稿在操作期間更新，尚未捨棄。", "warning");
+          return;
+        }
+      } catch (error) {
+        showToast(`⚠️ 草稿未捨棄：${error.message || error}`, "warning");
+        return;
+      }
+      hidePmConflictPanel();
+      if (conflict.state.session_id === currentSessionId && conflict.state.topic_slug === currentTopicSlug) loadCurrentSession(false);
+    }
+
+    function downloadPmConflictDraft() {
+      if (!currentPmConflict) return;
+      const blob = new Blob([JSON.stringify(currentPmConflict.state, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `pm-draft-${currentPmConflict.state.topic_slug}-${currentPmConflict.state.session_id}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast("已下載本機 PM 草稿；瀏覽器中的草稿仍會保留。");
+    }
+
+    function continueWithPmConflictDraft() {
+      const conflict = currentPmConflict;
+      if (!conflict || !hasMatchingSessionModelIdentity() || !confirm("將本機草稿載入目前看板供你檢視與修改。草稿仍未解決；一般保存只會更新本機草稿，不會覆寫工作區。")) return;
+      previewPmDraftInSession(currentSessionData, conflict.state);
+      renderAllViews();
+      showPmConflictPanel(conflict, conflict.meta.workspaceRevision, "目前看板正顯示本機草稿的 PM 資料供檢視與修改；工作區版本仍保留，不會自動合併或覆寫。一般保存只更新草稿。 ");
+    }
+
+    async function overwriteWorkspaceWithPmDraft() {
+      const conflict = currentPmConflict;
+      if (!conflict || !rootDirHandle) return;
+      if (!confirm(`確定以本機草稿取代工作區 PM 側檔？\n草稿 r${conflict.state.revision}；你檢視的工作區版本 r${conflict.meta.workspaceRevision}。`)) return;
+      const { topic_slug: topicSlug, session_id: sessionId } = conflict.state;
+      const storageKey = pmStateStorageKey(sessionId, topicSlug);
+      const rootHandle = rootDirHandle;
+      try {
+        const locks = window.navigator?.locks;
+        if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；草稿仍保留在瀏覽器。");
+        const result = await locks.request(`meeting-session:${topicSlug}/${sessionId}`, { mode: "exclusive" }, async () => {
+          const sessionHandle = await getSessionDirectoryHandle(rootHandle, topicSlug, sessionId, true);
+          let diskState = null;
+          try {
+            const fileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: false });
+            diskState = JSON.parse(await (await fileHandle.getFile()).text());
+            if (!hasMatchingPmStateIdentity(diskState, sessionId, topicSlug)) throw new Error("工作區 PM 側檔身分無法確認；原檔未覆寫。");
+          } catch (error) {
+            if (error.name !== "NotFoundError") throw error;
+          }
+          const workspaceRevision = Number(diskState?.revision) || 0;
+          const workspaceExists = !!diskState;
+          if (workspaceRevision !== conflict.meta.workspaceRevision || workspaceExists !== conflict.meta.workspaceExists) {
+            const latestMeta = { ...conflict.meta, workspaceRevision, workspaceExists, conflict: true };
+            const latestDraft = readLocalPmDraft(sessionId, topicSlug) || conflict;
+            latestDraft.meta = latestMeta;
+            saveLocalPmDraft(storageKey, latestDraft.state, latestMeta);
+            return { changed: true, draft: latestDraft };
+          }
+          const latestDraft = readLocalPmDraft(sessionId, topicSlug) || conflict;
+          if (JSON.stringify(latestDraft.state) !== JSON.stringify(conflict.state)) {
+            return { draftChanged: true, draft: latestDraft };
+          }
+          const writeRevision = workspaceRevision + 1;
+          const stateToWrite = buildPmStateSnapshot(latestDraft.state, sessionId, topicSlug, writeRevision);
+          const fileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(JSON.stringify(stateToWrite, null, 2));
+          await writable.close();
+          removeLocalPmDraft(sessionId, topicSlug);
+          setPmWorkspaceBase(topicSlug, sessionId, writeRevision, true);
+          return { changed: false, state: stateToWrite };
+        });
+        if (result.changed) {
+          showPmConflictPanel(result.draft, result.draft.meta.workspaceRevision, "工作區在你確認期間再次變更。兩份資料都已保留；請重新檢視版本後再決定。");
+          showToast("⚠️ 工作區版本再次變更，未覆寫；本機草稿仍已保留。", "warning");
+          return;
+        }
+        if (result.draftChanged) {
+          showPmConflictPanel(result.draft, result.draft.meta.workspaceRevision, "另一個分頁更新了本機草稿。請先檢視最新草稿，再決定是否覆寫工作區。");
+          showToast("⚠️ 本機草稿在確認期間更新；未覆寫工作區。", "warning");
+          return;
+        }
+        if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData) currentSessionData.pm_state_revision = result.state.revision;
+        hidePmConflictPanel();
+        showToast("本機草稿已依確認寫入工作區。");
+        if (currentTopicSlug === topicSlug && currentSessionId === sessionId) loadCurrentSession(false);
+      } catch (error) {
+        console.warn("明確解決 PM 衝突失敗:", error);
+        showToast(`⚠️ 尚未解決衝突，草稿仍保存在瀏覽器：${error.message || error}`, "warning");
       }
     }
 
@@ -4504,7 +5102,8 @@
         sessionData === currentSessionData && sessionId === currentSessionId &&
         topicSlug === currentTopicSlug && rootHandle === rootDirHandle &&
         hasMatchingSessionModelIdentity();
-      const localState = readLocalPmState(sessionId, topicSlug);
+      const localDraft = readLocalPmDraft(sessionId, topicSlug);
+      const localState = localDraft?.state || null;
       let diskState = null;
       let diskStateIdentityUnverified = false;
 
@@ -4530,6 +5129,26 @@
       }
 
       if (!stillCurrent()) return;
+      setPmWorkspaceBase(topicSlug, sessionId, diskState?.revision || 0, !!diskState);
+      const localDraftBaseChanged = !!localDraft && !localDraft.meta.conflict && !diskStateIdentityUnverified && (
+        localDraft.meta.baseRevision !== (Number(diskState?.revision) || 0) ||
+        localDraft.meta.baseExists !== !!diskState
+      );
+      if (localDraft && (localDraft.meta.conflict || localDraftBaseChanged)) {
+        localDraft.meta.conflict = true;
+        localDraft.meta.workspaceRevision = Number(diskState?.revision) || 0;
+        localDraft.meta.workspaceExists = !!diskState;
+        try { saveLocalPmDraft(pmStateStorageKey(sessionId, topicSlug), localDraft.state, localDraft.meta); }
+        catch (error) { console.warn("更新本機 PM 衝突標記失敗:", error); }
+        if (diskState) applyPmStateToSessionData(sessionData, diskState);
+        if (!stillCurrent()) return;
+        renderAllViews();
+        showPmConflictPanel(localDraft, diskState?.revision || 0);
+        const syncText = document.getElementById("syncText");
+        if (syncText) syncText.textContent = "PM 草稿與工作區版本衝突；草稿仍保存在此瀏覽器";
+        return;
+      }
+      hidePmConflictPanel();
       const selectedState = localState && (!diskState || Number(localState.revision) > Number(diskState.revision))
         ? localState
         : diskState;
@@ -4557,26 +5176,21 @@
     }
 
     function refreshSessionInBackground() {
-      if (!isCurrentSessionModelReady() || !currentWorkspaceIndex || backgroundRefreshInFlight) return;
+      if (!isCurrentSessionModelReady() || !currentWorkspaceIndex || !rootDirHandle || backgroundRefreshInFlight) return;
       const topicSlug = currentTopicSlug;
       const sessionId = currentSessionId;
       const model = currentSessionData;
+      const rootHandle = rootDirHandle;
       const loadGeneration = sessionLoadGeneration;
       const refreshGeneration = ++backgroundRefreshGeneration;
       backgroundRefreshInFlight = true;
       const releaseProbe = () => {
         if (refreshGeneration === backgroundRefreshGeneration) backgroundRefreshInFlight = false;
       };
-      const dataPath = `topics/${topicSlug}/sessions/${sessionId}/dashboard_data.js`;
-      loadScriptDynamically(dataPath, () => {
+      window.BrowserWorkspaceStore.loadSessionData(rootHandle, topicSlug, sessionId).then(({ data: latestData }) => {
         if (refreshGeneration !== backgroundRefreshGeneration || loadGeneration !== sessionLoadGeneration ||
             model !== currentSessionData || topicSlug !== currentTopicSlug || sessionId !== currentSessionId ||
-            !isCurrentSessionModelReady()) {
-          releaseProbe();
-          return;
-        }
-        const latestData = window.__SESSION_DATA;
-        if (!latestData || latestData.topic_slug !== topicSlug || latestData.session_id !== sessionId) {
+            rootHandle !== rootDirHandle || !isCurrentSessionModelReady()) {
           releaseProbe();
           return;
         }
@@ -4594,7 +5208,10 @@
         }
         refreshPmStateInBackground(topicSlug, sessionId, model, loadGeneration, refreshGeneration)
           .finally(releaseProbe);
-      }, releaseProbe);
+      }).catch(error => {
+        if (error.name !== "NotFoundError") console.warn("背景讀取工作區場次資料失敗:", error);
+        releaseProbe();
+      });
     }
 
     async function refreshPmStateInBackground(topicSlug, sessionId, model, loadGeneration, refreshGeneration) {
@@ -4654,9 +5271,11 @@
         exportButton.disabled = !isCurrentSessionModelReady();
         const syncText = document.getElementById("syncText");
         if (syncText && syncText.textContent.startsWith("正在載入")) {
-          syncText.textContent = rootDirHandle
-            ? `目錄直寫已啟用 (${rootDirHandle.name})`
-            : "本地模式 (未授權)";
+          syncText.textContent = rootDirHandle?.isTemporaryWorkspace
+            ? "瀏覽器暫存工作區；資料保存在此 Chrome 的網站儲存空間"
+            : rootDirHandle
+              ? `目錄直寫已啟用 (${rootDirHandle.name})`
+              : "本地模式 (未授權)";
         }
         return;
       }
@@ -4668,11 +5287,13 @@
       dashboard.inert = true;
       dashboard.setAttribute("aria-busy", "true");
       dashboard.classList.toggle("session-loading", state === "loading");
-      dashboard.classList.toggle("session-load-error", state === "error");
+      dashboard.classList.toggle("session-load-error", state === "error" || state === "empty");
       dashboard.dataset.sessionMessage = message;
       archiveButton.disabled = true;
       exportButton.disabled = true;
-      document.getElementById("sessionStatusBadge").textContent = state === "loading" ? "載入中…" : "⚠ 載入失敗";
+      document.getElementById("sessionStatusBadge").textContent = state === "loading"
+        ? "載入中…"
+        : state === "empty" ? "尚無場次" : "⚠ 載入失敗";
       document.getElementById("carryOverBadge").textContent = "承接提醒: —";
       document.getElementById("syncText").textContent = message;
     }
@@ -4683,6 +5304,11 @@
       const generation = ++sessionLoadGeneration;
       backgroundRefreshGeneration += 1;
       backgroundRefreshInFlight = false;
+      if (!rootDirHandle) {
+        setSessionLoadState("error", "目前沒有可用的工作區。請重新載入以初始化瀏覽器暫存區，或選用本機工作區資料夾。", generation);
+        return;
+      }
+      const capturedRoot = rootDirHandle;
       setSessionLoadState("loading", `正在載入 ${topicSlug || "（無主題）"} / ${sessionId || "（無場次）"}…`, generation);
       const topic = currentWorkspaceIndex?.topics?.find(item => item.topic_slug === topicSlug);
       const sessionExists = topic && Array.isArray(topic.sessions) && topic.sessions.some(item => item?.session_id === sessionId);
@@ -4691,11 +5317,12 @@
         return;
       }
 
-      const dataPath = `topics/${topicSlug}/sessions/${sessionId}/dashboard_data.js`;
-      const failLoad = () => setSessionLoadState("error", "場次資料載入失敗或識別不符；請重新選擇場次或局部刷新。", generation);
-      loadScriptDynamically(dataPath, async () => {
-        if (generation !== sessionLoadGeneration || topicSlug !== currentTopicSlug || sessionId !== currentSessionId) return;
-        const loadedData = window.__SESSION_DATA;
+      const failLoad = error => {
+        if (error && error.name !== "NotFoundError") console.warn("載入工作區場次資料失敗:", error);
+        setSessionLoadState("error", "場次資料載入失敗或識別不符；請重新選擇場次或局部刷新。", generation);
+      };
+      window.BrowserWorkspaceStore.loadSessionData(capturedRoot, topicSlug, sessionId).then(async ({ data: loadedData }) => {
+        if (generation !== sessionLoadGeneration || topicSlug !== currentTopicSlug || sessionId !== currentSessionId || capturedRoot !== rootDirHandle) return;
         if (!loadedData || loadedData.topic_slug !== topicSlug || loadedData.session_id !== sessionId) {
           failLoad();
           showToast("⚠️ 載入資料與目前選定場次不符，已保持唯讀。", "warning");
@@ -4716,9 +5343,10 @@
         await loadCurrentCaseState(topicSlug);
         if (generation !== sessionLoadGeneration || topicSlug !== currentTopicSlug) return;
         setSessionLoadState("ready", "", generation);
+        recoverBrowserAgentCommitOnLoad({ rootHandle: rootDirHandle, topicSlug, sessionId, sessionData: currentSessionData });
         refreshStreamRunHistory().catch(error => console.warn("OPFS run 清單載入失敗:", error));
         if (isManualRefresh) showToast("✅ 已成功局部刷新最新資料 (v" + currentSessionData.version + ")");
-      }, failLoad);
+      }).catch(failLoad);
     }
 
     function refreshDashboardData(isManual = false) {
@@ -7020,64 +7648,115 @@
       const topicSlug = currentTopicSlug;
       const revisionKey = `${topicSlug}/${sessionId}`;
       const storageKey = pmStateStorageKey(sessionId, topicSlug);
-      const revision = Math.max(
+      const rootHandle = rootDirHandle;
+      const existingDraft = readLocalPmDraft(sessionId, topicSlug);
+      const existingConflict = existingDraft?.meta.conflict ? existingDraft : null;
+      let workspaceBase = pmWorkspaceBases.get(revisionKey) || {
+        revision: existingDraft?.meta.baseRevision ?? (Number(sessionData.pm_state_revision) || 0),
+        exists: existingDraft?.meta.baseExists ?? ((Number(sessionData.pm_state_revision) || 0) > 0)
+      };
+      const nextLocalRevision = Math.max(
         Number(sessionData.pm_state_revision) || 0,
+        Number(existingDraft?.state.revision) || 0,
         pmStateWriteRevisions.get(revisionKey) || 0
       ) + 1;
-      pmStateWriteRevisions.set(revisionKey, revision);
-      const pmState = buildPmStateSnapshot(sessionData, sessionId, topicSlug, revision);
-      const rootHandle = rootDirHandle;
+      pmStateWriteRevisions.set(revisionKey, nextLocalRevision);
+      const pmState = buildPmStateSnapshot(sessionData, sessionId, topicSlug, nextLocalRevision);
       let workspacePmStateIdentityUnverified = false;
 
       const writeTask = pmStateWriteQueue.catch(() => {}).then(async () => {
+        workspaceBase = pmWorkspaceBases.get(revisionKey) || workspaceBase;
+        if (existingConflict) {
+          const conflictMeta = { ...existingConflict.meta, conflict: true };
+          saveLocalPmDraft(storageKey, pmState, conflictMeta);
+          if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
+            sessionData.pm_state_revision = pmState.revision;
+            showPmConflictPanel({ state: pmState, meta: conflictMeta }, conflictMeta.workspaceRevision);
+            document.getElementById("syncText").textContent = "PM 衝突草稿已保存在此瀏覽器；尚未覆寫工作區";
+          }
+          showToast("PM 修改已加入本機衝突草稿；工作區未覆寫。", "warning");
+          return false;
+        }
         if (rootHandle) {
           try {
-            const sessionHandle = await getSessionDirectoryHandle(rootHandle, topicSlug, sessionId, true);
-            const existingStateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: false }).catch(error => {
-              if (error.name === "NotFoundError") return null;
-              workspacePmStateIdentityUnverified = true;
-              throw error;
-            });
-            if (existingStateFileHandle) {
-              let existingState;
-              try {
-                const existingFile = await existingStateFileHandle.getFile();
-                existingState = JSON.parse(await existingFile.text());
-              } catch (error) {
+            const locks = window.navigator?.locks;
+            if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；PM 狀態只保存在瀏覽器，未寫入工作區。");
+            return await locks.request(`meeting-session:${topicSlug}/${sessionId}`, { mode: "exclusive" }, async () => {
+              const sessionHandle = await getSessionDirectoryHandle(rootHandle, topicSlug, sessionId, true);
+              const existingStateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: false }).catch(error => {
+                if (error.name === "NotFoundError") return null;
                 workspacePmStateIdentityUnverified = true;
                 throw error;
+              });
+              let existingState = null;
+              if (existingStateFileHandle) {
+                try {
+                  const existingFile = await existingStateFileHandle.getFile();
+                  existingState = JSON.parse(await existingFile.text());
+                } catch (error) {
+                  workspacePmStateIdentityUnverified = true;
+                  throw error;
+                }
+                if (!hasMatchingPmStateIdentity(existingState, sessionId, topicSlug)) {
+                  workspacePmStateIdentityUnverified = true;
+                  throw new Error("工作區 pm_state.json 的 topic_slug／session_id 與目前場次不符或缺少識別");
+                }
               }
-              if (!hasMatchingPmStateIdentity(existingState, sessionId, topicSlug)) {
-                workspacePmStateIdentityUnverified = true;
-                throw new Error("工作區 pm_state.json 的 topic_slug／session_id 與目前場次不符或缺少識別");
+              const actualRevision = Number(existingState?.revision) || 0;
+              const actualExists = !!existingState;
+              if (actualRevision !== workspaceBase.revision || actualExists !== workspaceBase.exists) {
+                const conflictMeta = {
+                  baseRevision: workspaceBase.revision,
+                  baseExists: workspaceBase.exists,
+                  conflict: true,
+                  workspaceRevision: actualRevision,
+                  workspaceExists: actualExists
+                };
+                saveLocalPmDraft(storageKey, pmState, conflictMeta);
+                if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
+                  sessionData.pm_state_revision = pmState.revision;
+                  showPmConflictPanel({ state: pmState, meta: conflictMeta }, actualRevision);
+                  document.getElementById("syncText").textContent = "PM 草稿與工作區版本衝突；草稿仍保存在此瀏覽器";
+                }
+                showToast("⚠️ 工作區 PM 狀態已被其他分頁更新；本機草稿已保留，未覆寫。", "warning");
+                return false;
               }
-            }
-            const stateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
-            const writable = await stateFileHandle.createWritable();
-            await writable.write(JSON.stringify(pmState, null, 2));
-            await writable.close();
-            if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
-              currentSessionData.pm_state_revision = revision;
-            }
-            localStorage.removeItem(storageKey);
-            showToast("💾 PM 狀態已寫入工作區 pm_state.json。");
-            return true;
+              const revision = Math.max(actualRevision, pmState.revision - 1) + 1;
+              const stateToWrite = buildPmStateSnapshot(sessionData, sessionId, topicSlug, revision);
+              const stateFileHandle = await sessionHandle.getFileHandle("pm_state.json", { create: true });
+              const writable = await stateFileHandle.createWritable();
+              await writable.write(JSON.stringify(stateToWrite, null, 2));
+              await writable.close();
+              if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
+                currentSessionData.pm_state_revision = stateToWrite.revision;
+              }
+              setPmWorkspaceBase(topicSlug, sessionId, revision, true);
+              removeLocalPmDraft(sessionId, topicSlug);
+              showToast("💾 PM 狀態已寫入工作區 pm_state.json。");
+              return true;
+            });
           } catch (e) {
             console.warn("寫入工作區 pm_state.json 失敗:", e);
           }
         }
 
         try {
-          localStorage.setItem(storageKey, JSON.stringify(pmState));
+          saveLocalPmDraft(storageKey, pmState, {
+            baseRevision: workspaceBase.revision,
+            baseExists: workspaceBase.exists,
+            conflict: false,
+            workspaceRevision: workspaceBase.revision,
+            workspaceExists: workspaceBase.exists
+          });
           if (currentTopicSlug === topicSlug && currentSessionId === sessionId && currentSessionData === sessionData) {
-            currentSessionData.pm_state_revision = revision;
+            currentSessionData.pm_state_revision = pmState.revision;
               document.getElementById("syncText").textContent = workspacePmStateIdentityUnverified
                 ? "工作區 pm_state.json 身分無法確認；修正僅保存在此瀏覽器，原檔未覆寫"
-                : "PM 修正僅保存在此瀏覽器，尚未同步給 Worker";
+                : "PM 修正僅保存在此瀏覽器，尚未同步至工作區";
           }
             showToast(workspacePmStateIdentityUnverified
               ? "⚠️ 工作區 PM 側檔身分無法確認，未覆寫原檔；修正只保存在此瀏覽器。"
-              : "⚠️ 修正只保存在此瀏覽器，Worker 尚未收到。");
+              : "⚠️ 修正只保存在此瀏覽器，尚未同步至工作區。");
           return false;
         } catch (e) {
           showToast("❌ PM 修正無法保存：請先授權工作區目錄。");
@@ -7093,54 +7772,66 @@
       const rootHandle = rootDirHandle;
       const topicSlug = currentTopicSlug;
       try {
-        let base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
-        const topicsH = await base.getDirectoryHandle("topics", { create: true });
-        const topicH = await topicsH.getDirectoryHandle(topicSlug, { create: true });
-        const speakerFileH = await topicH.getFileHandle("speakers_directory.json", { create: true });
-        
-        let spkData = { topic_slug: topicSlug, speakers: [] };
-        try {
-          const file = await speakerFileH.getFile();
-          const text = await file.text();
-          if (text) spkData = JSON.parse(text);
-        } catch(e) {}
-        if (!spkData.speakers) spkData.speakers = [];
+        const locks = window.navigator?.locks;
+        if (!locks || typeof locks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；講者資料只保留於目前看板。");
+        await locks.request(`meeting-topic:${topicSlug}`, { mode: "exclusive" }, async () => {
+          const base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
+          const topicsH = await base.getDirectoryHandle("topics", { create: true });
+          const topicH = await topicsH.getDirectoryHandle(topicSlug, { create: true });
+          const speakerFileH = await topicH.getFileHandle("speakers_directory.json", { create: true });
 
-        const target = spkData.speakers.find(s => s.id === updatedSpk.id);
-        if (target) {
-          target.name = updatedSpk.name;
-          target.role = updatedSpk.role || target.role || "成員";
-          target.locked = true;
-        } else {
-          spkData.speakers.push(updatedSpk);
-        }
+          let spkData = { topic_slug: topicSlug, speakers: [] };
+          try {
+            const file = await speakerFileH.getFile();
+            const text = await file.text();
+            if (text) spkData = JSON.parse(text);
+          } catch (error) {
+            if (error.name !== "NotFoundError") throw error;
+          }
+          if (!spkData || spkData.topic_slug !== topicSlug || !Array.isArray(spkData.speakers)) {
+            throw new Error("speakers_directory.json 識別或格式無效；原檔未覆寫。");
+          }
 
-        const writable = await speakerFileH.createWritable();
-        await writable.write(JSON.stringify(spkData, null, 2));
-        await writable.close();
-        showToast(`👥 主題角色庫 (${updatedSpk.name}) 已同步更新！`);
+          const target = spkData.speakers.find(s => s.id === updatedSpk.id);
+          if (target) {
+            target.name = updatedSpk.name;
+            target.role = updatedSpk.role || target.role || "成員";
+            target.locked = true;
+          } else {
+            spkData.speakers.push(updatedSpk);
+          }
+
+          const writable = await speakerFileH.createWritable();
+          await writable.write(JSON.stringify(spkData, null, 2));
+          await writable.close();
+          showToast(`👥 主題角色庫 (${updatedSpk.name}) 已同步更新！`);
+        });
       } catch (e) {
         console.warn("回寫角色庫失敗:", e);
       }
     }
 
-    async function writeBackWorkspaceIndex(workspaceIndex = currentWorkspaceIndex, rootHandle = rootDirHandle) {
-      if (!workspaceIndex) return;
+    async function writeBackWorkspaceIndex(workspaceIndex = currentWorkspaceIndex, rootHandle = rootDirHandle, options = {}) {
+      const throwOnFailure = options?.throwOnFailure === true;
+      if (!workspaceIndex) {
+        if (throwOnFailure) throw new Error("工作區索引尚未載入；無法完成場次建立。");
+        return false;
+      }
       workspaceIndex.last_updated = new Date().toISOString();
 
       if (rootHandle) {
         try {
-          let base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
-          const indexFileH = await base.getFileHandle("workspace_index.js", { create: true });
-          const writable = await indexFileH.createWritable();
-          const jsContent = "/** 全域導航索引 (自動儲存) */\nwindow.__WORKSPACE_INDEX = " + JSON.stringify(workspaceIndex, null, 2) + ";\n";
-          await writable.write(jsContent);
-          await writable.close();
-          showToast("📑 全域 workspace_index.js 已同步儲存！");
+          const saved = await window.BrowserWorkspaceStore.saveWorkspaceIndex(rootHandle, workspaceIndex);
+          showToast(`📑 全域工作區索引已保存 (${saved.fileName})。`);
+          return true;
         } catch (e) {
           console.warn("回寫 workspace_index 失敗:", e);
+          if (throwOnFailure) throw e;
+          return false;
         }
       }
+      if (throwOnFailure) throw new Error("沒有可寫入的工作區；無法完成場次建立。");
+      return false;
     }
 
     function renderTranscripts() {
@@ -7936,6 +8627,239 @@
       showToast("📄 會議紀要 Markdown 匯出成功！");
     }
 
+    function chooseAgentResultFile() {
+      if (!isCurrentSessionModelReady() || isArchivedSession()) {
+        showToast("⚠️ 請先載入可編輯的進行中場次。", "warning");
+        return;
+      }
+      if (!rootDirHandle) {
+        showToast("⚠️ 匯入 Agent 結果前，請先授權工作區目錄。", "warning");
+        openAuthPromptModal();
+        return;
+      }
+      const input = document.getElementById("agentResultFileInput");
+      input.value = "";
+      input.click();
+    }
+
+    async function readSessionJsonFile(sessionHandle, name, required = true) {
+      let handle;
+      try {
+        handle = await sessionHandle.getFileHandle(name, { create: false });
+      } catch (error) {
+        if (error.name === "NotFoundError" && !required) return null;
+        throw error;
+      }
+      const file = await handle.getFile();
+      return JSON.parse(await file.text());
+    }
+
+    async function readSessionDashboardProjection(rootHandle, topicSlug, sessionId) {
+      const dataFile = await window.BrowserWorkspaceStore.loadSessionData(rootHandle, topicSlug, sessionId);
+      const data = dataFile.data;
+      if (!data || data.topic_slug !== topicSlug || data.session_id !== sessionId) {
+        throw new Error("工作區場次資料識別不符；拒絕發布 Agent 結果。");
+      }
+      return data;
+    }
+
+    async function writeSessionProjection(rootHandle, data) {
+      return window.BrowserWorkspaceStore.saveSessionData(rootHandle, data.topic_slug, data.session_id, data);
+    }
+
+    async function publishBrowserAgentResultProjection(imported, captured) {
+      if (rootDirHandle !== captured.rootHandle || currentTopicSlug !== captured.topicSlug ||
+          currentSessionId !== captured.sessionId || currentSessionData !== captured.sessionData) {
+        throw new Error("發布期間場次已切換；提交 journal 已保留，切回原場次後可自動恢復。");
+      }
+      const pipeline = window.BrowserAgentResultPipeline;
+      if (!pipeline || typeof pipeline.publishPendingCommit !== "function") throw new Error("瀏覽器 Agent 發布模組尚未載入。");
+      await pmStateWriteQueue.catch(() => {});
+      const completed = await pipeline.publishPendingCommit({
+        rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
+        journalId: imported.journalId,
+        publish: async commit => {
+          if (rootDirHandle !== captured.rootHandle || currentTopicSlug !== captured.topicSlug ||
+              currentSessionId !== captured.sessionId || currentSessionData !== captured.sessionData) {
+            throw new Error("發布期間場次已切換；journal 已保留，切回原場次後可自動恢復。");
+          }
+          const sessionHandle = await getSessionDirectoryHandle(captured.rootHandle, captured.topicSlug, captured.sessionId, false);
+          const pmStateOnDisk = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
+          let pmState = pmStateOnDisk;
+          if (pmState && !hasMatchingPmStateIdentity(pmState, captured.sessionId, captured.topicSlug)) {
+            throw new Error("pm_state.json 缺少有效的場次識別；journal 保留，尚未發布看板。");
+          }
+          if (!pmState && commit.workerState.schema_version < 2) {
+            pmState = {
+              schema_version: 1, revision: 0, topic_slug: captured.topicSlug, session_id: captured.sessionId,
+              status: commit.workerState.status || "active", archived_at: commit.workerState.archived_at || null,
+              pending_items: commit.workerState.pending_items || [], confirmed_items: commit.workerState.confirmed_items || [],
+              speakers: [], locked_speakers: commit.workerState.pm_locked_speakers || {},
+              formal_risks: [], escalations: [], pm_audit_history: []
+            };
+          }
+          if (!pmState || !Array.isArray(pmState.pending_items) || !Array.isArray(pmState.confirmed_items) ||
+              !Array.isArray(pmState.speakers) ||
+              ["formal_risks", "escalations", "pm_audit_history"].some(field =>
+                pmState[field] !== undefined && !Array.isArray(pmState[field])) ||
+              (pmState.locked_speakers !== undefined &&
+                (!pmState.locked_speakers || typeof pmState.locked_speakers !== "object" || Array.isArray(pmState.locked_speakers)))) {
+            throw new Error("pm_state.json 的 PM 擁有集合格式無效；journal 保留，尚未發布看板。");
+          }
+          if (pmState.status === "archived" && !imported.recovered) {
+            throw new Error("場次已封存；拒絕發布新的 Agent 結果。");
+          }
+          const topicLocks = window.navigator?.locks;
+          if (!topicLocks || typeof topicLocks.request !== "function") throw new Error("此 Chrome 不支援 Web Locks；拒絕發布可能不一致的講者資料。");
+          await topicLocks.request(`meeting-topic:${captured.topicSlug}`, { mode: "exclusive" }, async () => {
+            const workspaceBase = captured.rootHandle.name === "Antigravity_Meetings"
+              ? captured.rootHandle
+              : await captured.rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: false });
+            const topicsHandle = await workspaceBase.getDirectoryHandle("topics", { create: false });
+            const topicHandle = await topicsHandle.getDirectoryHandle(captured.topicSlug, { create: false });
+            const speakersState = await readSessionJsonFile(topicHandle, "speakers_directory.json", false);
+            if (speakersState && (speakersState.topic_slug !== captured.topicSlug || !Array.isArray(speakersState.speakers))) {
+              throw new Error("speakers_directory.json 主題識別或 speakers 格式無效；journal 保留。");
+            }
+
+            const projectionModule = window.BrowserSessionProjection;
+            if (!projectionModule || typeof projectionModule.buildDashboardProjection !== "function") {
+              throw new Error("瀏覽器狀態合併模組尚未載入；journal 保留。");
+            }
+          const baseData = await readSessionDashboardProjection(captured.rootHandle, captured.topicSlug, captured.sessionId);
+            const projection = projectionModule.buildDashboardProjection({
+            baseData, workerState: commit.workerState, pmState, speakersState,
+              snapshot: commit.snapshot, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
+              segmentId: commit.segmentId, transcriptRevision: commit.transcriptRevision
+            });
+            const latestPmState = await readSessionJsonFile(sessionHandle, "pm_state.json", false);
+            projectionModule.assertSidecarSnapshotUnchanged(pmStateOnDisk, latestPmState, "PM 狀態");
+            const latestSpeakersState = await readSessionJsonFile(topicHandle, "speakers_directory.json", false);
+            projectionModule.assertSidecarSnapshotUnchanged(speakersState, latestSpeakersState, "主題講者");
+            await writeSessionProjection(captured.rootHandle, projection);
+          });
+          return true;
+        }
+      });
+      if (!completed) throw new Error("Agent commit journal 已由其他分頁完成；請重新載入場次。");
+    }
+
+    async function handleAgentResultFileSelected(event) {
+      const input = event?.currentTarget || document.getElementById("agentResultFileInput");
+      const file = input?.files?.[0];
+      if (!file) return;
+      if (!isCurrentSessionModelReady() || isArchivedSession()) {
+        showToast("⚠️ 目前場次已變更或不可編輯；Agent 結果尚未匯入。", "warning");
+        input.value = "";
+        return;
+      }
+
+      const captured = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId, sessionData: currentSessionData };
+      const button = document.getElementById("btnImportAgentResult");
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      setAgentResultImportStatus("正在匯入並驗證 Agent JSON；請保持此頁開啟直到發布完成。", "working");
+      try {
+        if (!await ensureDirectoryAuthorized()) throw new Error("尚未取得工作區讀寫授權。");
+        const priorRecoveryMarkers = captured.rootHandle?.isTemporaryWorkspace
+          ? []
+          : await getAgentRecoveryMarkers(captured.rootHandle, captured.topicSlug, captured.sessionId);
+        if (!Array.isArray(priorRecoveryMarkers)) throw new Error("無法讀取既有 Agent 發布恢復記錄；結果尚未提交，請檢查瀏覽器儲存空間後重試。");
+        let pendingMarkerKey = null;
+        const selectedResult = JSON.parse(await file.text());
+        const imported = await window.BrowserAgentResultPipeline.importAgentResult({
+          rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId,
+          resultFile: file, sessionData: captured.sessionData,
+          onPendingCommit: async ({ journalId, topicSlug, sessionId }) => {
+            if (captured.rootHandle?.isTemporaryWorkspace) return;
+            pendingMarkerKey = await saveAgentRecoveryMarkerToIDB(captured.rootHandle, topicSlug, sessionId, journalId);
+            if (!pendingMarkerKey) throw new Error("無法保存 Agent 發布恢復記錄；結果尚未提交，請檢查瀏覽器儲存空間後重試。");
+          }
+        });
+        await publishBrowserAgentResultProjection(imported, captured);
+        await refreshDashboardData(true);
+        const completedMarkerKeys = [...priorRecoveryMarkers.map(entry => entry.key), pendingMarkerKey].filter(Boolean);
+        const recoveryMarkersCleared = completedMarkerKeys.length
+          ? await clearAgentRecoveryMarkersAndRefresh(completedMarkerKeys,
+            "Agent 結果已發布，但恢復提示清理未完成；資料已保存，重新載入或再次連結工作區時會重試清理。")
+          : true;
+        const selectedRevisionId = `${selectedResult.segment_id}:r${selectedResult.transcript_revision}`;
+        const successMessage = (imported.recovered && imported.journalId !== selectedRevisionId
+          ? `✅ 已恢復先前未完成的發布：${imported.segmentId} r${imported.transcriptRevision}。請再次匯入目前選取的 Agent JSON。`
+          : `✅ Agent 結果已驗證並發布：${imported.segmentId} r${imported.transcriptRevision}。`)
+          + (recoveryMarkersCleared ? "" : " 另有恢復提示待清理；發布資料已保存，請稍後重新載入或連結工作區。");
+        setAgentResultImportStatus(successMessage, "success");
+        showToast(successMessage);
+      } catch (error) {
+        console.error("Agent 結果匯入失敗：", error);
+        const errorMessage = `❌ Agent 結果尚未完成發布：${error.message || error}`;
+        setAgentResultImportStatus(errorMessage, "error");
+        showToast(errorMessage, "warning");
+      } finally {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        input.value = "";
+      }
+    }
+
+    function setAgentResultImportStatus(message, state = "info") {
+      const status = document.getElementById("agentResultImportStatus");
+      if (!status) return;
+      status.textContent = message;
+      status.dataset.state = state;
+      status.setAttribute("aria-live", state === "error" ? "assertive" : "polite");
+      status.hidden = !message;
+    }
+
+    function setAgentRecoveryNotice(message) {
+      const notice = document.getElementById("agentRecoveryNotice");
+      if (!notice) return;
+      notice.textContent = message;
+      notice.hidden = !message;
+    }
+
+    async function recoverBrowserAgentCommitOnLoad(captured) {
+      if (!captured.rootHandle || !window.BrowserAgentResultPipeline?.recoverPendingCommit) return false;
+      const targetMarkers = captured.rootHandle?.isTemporaryWorkspace
+        ? []
+        : await getAgentRecoveryMarkers(captured.rootHandle, captured.topicSlug, captured.sessionId);
+      if (!Array.isArray(targetMarkers)) {
+        setAgentRecoveryNotice("無法讀取 Agent 發布恢復記錄；此場次的恢復尚未執行，請重試或重新連結工作區。");
+        return false;
+      }
+      const targetMarkerKeys = targetMarkers.map(entry => entry.key);
+      try {
+        const permission = await captured.rootHandle.queryPermission({ mode: "readwrite" });
+        if (permission !== "granted") {
+          if (targetMarkers.length) await refreshAgentRecoveryNotice();
+          return false;
+        }
+        const imported = await window.BrowserAgentResultPipeline.recoverPendingCommit({
+          rootHandle: captured.rootHandle, topicSlug: captured.topicSlug, sessionId: captured.sessionId
+        });
+        if (!imported) {
+          if (targetMarkerKeys.length) {
+            await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys,
+              "目前沒有待恢復的 Agent 發布，但恢復提示清理未完成；資料會保留，之後仍可重試清理。");
+          }
+          return false;
+        }
+        await publishBrowserAgentResultProjection(imported, captured);
+        await refreshDashboardData(false);
+        if (targetMarkerKeys.length) {
+          await clearAgentRecoveryMarkersAndRefresh(targetMarkerKeys,
+            "Agent 發布已恢復並保存，但恢復提示清理未完成；重新載入或再次連結工作區時會重試清理。");
+        }
+        showToast(`✅ 已恢復前次中斷的 Agent 發布：${imported.segmentId} r${imported.transcriptRevision}。`);
+        return true;
+      } catch (error) {
+        console.warn("瀏覽器 Agent 發布恢復待處理：", error);
+        if (targetMarkers.length) setAgentRecoveryNotice(`本機工作區已重新連結，但 Agent 發布仍待恢復：${error.message || error}`);
+        showToast(`⚠️ Agent 發布尚待恢復：${error.message || error}`, "warning");
+        return false;
+      }
+    }
+
     function openManagementModal(defaultTab = 'session') {
       const modal = document.getElementById("managementModal");
       modal.classList.add("active");
@@ -8006,6 +8930,7 @@
         await ensureDirectoryAuthorized();
         rootHandle = rootDirHandle;
       }
+      if (!rootHandle) return;
 
       const topic = workspaceIndex && workspaceIndex.topics.find(t => t.topic_slug === topicSlug);
       if (!topic) {
@@ -8033,12 +8958,13 @@
         unresolved_count: carriedItems.length,
         confirmed_count: 0,
         carried_over_count: carriedItems.length,
-        data_path: `topics/${topicSlug}/sessions/${sessionId}/dashboard_data.js`
+        data_path: `topics/${topicSlug}/sessions/${sessionId}/dashboard_data.json`
       };
 
       topic.sessions.unshift(newSessionMeta);
 
       if (rootHandle) {
+        let initializedWorkerState = null;
         try {
           let base = rootHandle.name === "Antigravity_Meetings" ? rootHandle : await rootHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
           const topicsH = await base.getDirectoryHandle("topics", { create: true });
@@ -8052,19 +8978,11 @@
           await sessionH.getDirectoryHandle("segments", { create: true });
           await sessionH.getDirectoryHandle("_conflicts", { create: true });
 
-          const stateData = {
-            schema_version: 2,
-            session_id: sessionId,
-            topic_slug: topicSlug,
-            title: title,
-            created_at: new Date().toISOString(),
-            version: 1,
-            processed_files: []
-          };
-          const stateFileH = await sessionH.getFileHandle("session_state.json", { create: true });
-          const stW = await stateFileH.createWritable();
-          await stW.write(JSON.stringify(stateData, null, 2));
-          await stW.close();
+          const workerState = await window.BrowserAgentResultPipeline.initializeSessionState({
+            rootHandle, topicSlug, sessionId, title
+          });
+          if (!workerState.created) throw new Error("已存在相同場次的 Worker 狀態；為避免覆寫，取消建立。");
+          initializedWorkerState = workerState.state;
 
           const pmStateHandle = await sessionH.getFileHandle("pm_state.json", { create: true });
           const pmWriter = await pmStateHandle.createWritable();
@@ -8111,16 +9029,27 @@
               memo: "從前次場次自動承接之工作台待確認事項。"
             }] : []
           };
-          const dashH = await sessionH.getFileHandle("dashboard_data.js", { create: true });
-          const dW = await dashH.createWritable();
-          await dW.write("window.__SESSION_DATA = " + JSON.stringify(initialDashData, null, 2) + ";\n");
-          await dW.close();
+          await window.BrowserWorkspaceStore.saveSessionData(rootHandle, topicSlug, sessionId, initialDashData);
+          await writeBackWorkspaceIndex(workspaceIndex, rootHandle, { throwOnFailure: true });
         } catch (e) {
           console.warn("寫入新場次資料夾失敗:", e);
+          let rollbackNotice = "";
+          if (initializedWorkerState) {
+            try {
+              const rollback = await window.BrowserAgentResultPipeline.rollbackSessionInitialization({
+                rootHandle, topicSlug, sessionId, expectedState: initializedWorkerState
+              });
+              if (!rollback.removed && rollback.reason !== "missing") rollbackNotice = " Worker 狀態已變更，已保留供檢查。";
+            } catch (rollbackError) {
+              rollbackNotice = ` Worker 狀態回復失敗，已保留供檢查：${rollbackError.message || rollbackError}`;
+            }
+          }
+          const insertedIndex = topic.sessions.indexOf(newSessionMeta);
+          if (insertedIndex >= 0) topic.sessions.splice(insertedIndex, 1);
+          showToast(`⛔ 新場次初始化失敗，尚未切換或更新索引：${e.message || e}${rollbackNotice}`, "warning");
+          return false;
         }
       }
-
-      await writeBackWorkspaceIndex(workspaceIndex, rootHandle);
 
       if (topicSlug !== currentTopicSlug || sessionId !== currentSessionId) cancelPendingRecordingStart("主題或場次已切換；待啟動錄音已取消。");
       currentTopicSlug = topicSlug;
@@ -8135,7 +9064,9 @@
     async function submitCreateTopic() {
       if (!rootDirHandle) {
         await ensureDirectoryAuthorized();
+        if (!rootDirHandle) return false;
       }
+      if (!currentWorkspaceIndex || !Array.isArray(currentWorkspaceIndex.topics)) return false;
 
       const slug = document.getElementById("newTopicSlug").value.trim().toLowerCase();
       const name = document.getElementById("newTopicName").value.trim();
@@ -8167,7 +9098,7 @@
             unresolved_count: 0,
             confirmed_count: 0,
             carried_over_count: 0,
-            data_path: `topics/${slug}/sessions/${initialSessionId}/dashboard_data.js`
+            data_path: `topics/${slug}/sessions/${initialSessionId}/dashboard_data.json`
           }
         ]
       };
@@ -8175,6 +9106,7 @@
       currentWorkspaceIndex.topics.push(newTopic);
 
       if (rootDirHandle) {
+        let initializedWorkerState = null;
         try {
           let base = rootDirHandle.name === "Antigravity_Meetings" ? rootDirHandle : await rootDirHandle.getDirectoryHandle("Antigravity_Meetings", { create: true });
           const topicsH = await base.getDirectoryHandle("topics", { create: true });
@@ -8198,18 +9130,14 @@
           await sessionH.getDirectoryHandle("segments", { create: true });
           await sessionH.getDirectoryHandle("_conflicts", { create: true });
 
-          const stateH = await sessionH.getFileHandle("session_state.json", { create: true });
-          const sW = await stateH.createWritable();
-          await sW.write(JSON.stringify({
-            schema_version: 2,
-            session_id: initialSessionId,
-            topic_slug: slug,
-            title: `${name} 啟動會議`,
-            created_at: new Date().toISOString(),
-            version: 1,
-            processed_files: []
-          }, null, 2));
-          await sW.close();
+          const workerState = await window.BrowserAgentResultPipeline.initializeSessionState({
+            rootHandle: rootDirHandle,
+            topicSlug: slug,
+            sessionId: initialSessionId,
+            title: `${name} 啟動會議`
+          });
+          if (!workerState.created) throw new Error("已存在相同場次的 Worker 狀態；為避免覆寫，取消建立。");
+          initializedWorkerState = workerState.state;
 
           const pmStateH = await sessionH.getFileHandle("pm_state.json", { create: true });
           const pmStateWriter = await pmStateH.createWritable();
@@ -8230,9 +9158,7 @@
           }, null, 2));
           await pmStateWriter.close();
 
-          const dashH = await sessionH.getFileHandle("dashboard_data.js", { create: true });
-          const dW = await dashH.createWritable();
-          await dW.write("window.__SESSION_DATA = " + JSON.stringify({
+          await window.BrowserWorkspaceStore.saveSessionData(rootDirHandle, slug, initialSessionId, {
             version: 1,
             pm_state_revision: 0,
             session_id: initialSessionId,
@@ -8248,14 +9174,28 @@
             pm_audit_history: [],
             live_transcripts: [{ time: "09:00", speaker: "系統", text: "新專案主題與場次建立完成。" }],
             key_summaries: [{ stage: "主題啟動", time: today, bullets: ["專案主題建立"] }]
-          }, null, 2) + ";\n");
-          await dW.close();
+          });
+          await writeBackWorkspaceIndex(currentWorkspaceIndex, rootDirHandle, { throwOnFailure: true });
         } catch (e) {
           console.warn("寫入新主題資料夾失敗:", e);
+          let rollbackNotice = "";
+          if (initializedWorkerState) {
+            try {
+              const rollback = await window.BrowserAgentResultPipeline.rollbackSessionInitialization({
+                rootHandle: rootDirHandle, topicSlug: slug, sessionId: initialSessionId,
+                expectedState: initializedWorkerState
+              });
+              if (!rollback.removed && rollback.reason !== "missing") rollbackNotice = " Worker 狀態已變更，已保留供檢查。";
+            } catch (rollbackError) {
+              rollbackNotice = ` Worker 狀態回復失敗，已保留供檢查：${rollbackError.message || rollbackError}`;
+            }
+          }
+          const insertedIndex = currentWorkspaceIndex.topics.indexOf(newTopic);
+          if (insertedIndex >= 0) currentWorkspaceIndex.topics.splice(insertedIndex, 1);
+          showToast(`⛔ 新主題初始化失敗，尚未更新索引或切換：${e.message || e}${rollbackNotice}`, "warning");
+          return false;
         }
       }
-
-      await writeBackWorkspaceIndex();
 
       if (slug !== currentTopicSlug || initialSessionId !== currentSessionId) cancelPendingRecordingStart("主題或場次已切換；待啟動錄音已取消。");
       currentTopicSlug = slug;

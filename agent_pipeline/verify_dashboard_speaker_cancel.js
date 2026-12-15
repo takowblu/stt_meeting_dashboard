@@ -5,107 +5,95 @@ const assert = require("node:assert/strict");
 
 const dashboardPath = path.resolve(__dirname, "../Antigravity_Meetings/dashboard.html");
 const dashboardHtml = fs.readFileSync(dashboardPath, "utf8");
-const scriptBlocks = [...dashboardHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(match => match[1]).filter(script => script.trim());
-assert.equal(scriptBlocks.length, 1, "dashboard has one inline application script");
-for (const script of scriptBlocks) new Function(script);
+const inlineScripts = [...dashboardHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+  .filter(match => !/\bsrc\s*=/.test(match[1]) && match[2].trim());
+assert.equal(inlineScripts.length, 1, "dashboard has one inline application script");
+new vm.Script(inlineScripts[0][2], { filename: "dashboard-inline.js" });
 
-const context = vm.createContext({
-  console,
-  Date,
-  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  document: { getElementById: () => null },
-  window: { addEventListener() {} },
-  setTimeout() {}
-});
-vm.runInContext(scriptBlocks[0], context);
-vm.runInContext(`
-  promptQueue = [];
-  promptCalls = 0;
-  prompt = () => { promptCalls++; return promptQueue.shift(); };
-  renderCalls = 0;
-  renderSpeakerChips = () => { renderCalls++; };
-  directoryWrites = [];
-  writeBackSpeakerDirectory = async speaker => { directoryWrites.push({ ...speaker }); };
-  pmWrites = 0;
-  writeBackPmState = async () => { pmWrites++; };
-  toastMessages = [];
-  showToast = message => { toastMessages.push(message); };
-  currentSessionData = { speakers: [{ id: "EXISTING", name: "既有講者", role: "成員" }] };
-`, context);
-
-function resetEffects() {
-  context.promptCalls = 0;
-  context.renderCalls = 0;
-  context.directoryWrites = [];
-  context.pmWrites = 0;
-  context.toastMessages = [];
+for (const id of ["speakerEditForm", "speakerEditActor", "speakerEditName", "speakerEditRole"]) {
+  assert.match(dashboardHtml, new RegExp(`id="${id}"`));
 }
 
-async function run() {
-  const initialSpeakers = JSON.stringify(vm.runInContext("currentSessionData.speakers", context));
-  context.promptQueue = [null];
-  await context.promptAddSpeaker();
-  assert.equal(context.promptCalls, 1, "canceling the name prompt does not ask for a role");
-  assert.equal(JSON.stringify(vm.runInContext("currentSessionData.speakers", context)), initialSpeakers);
-  assert.equal(context.renderCalls, 0);
-  assert.equal(context.directoryWrites.length, 0);
-  assert.equal(context.pmWrites, 0);
-  assert.equal(context.toastMessages.length, 0);
+const script = inlineScripts[0][2];
+const start = script.indexOf("    function promptAddSpeaker()");
+const end = script.indexOf("\n    async function writeBackPmState", start);
+assert.ok(start >= 0 && end > start, "speaker form function boundaries resolve");
+const editorSource = script.slice(start, end);
+assert.doesNotMatch(editorSource, /window\.prompt|\bprompt\s*\(|\bconfirm\s*\(/,
+  "speaker editing uses the in-page form rather than native dialogs");
 
-  resetEffects();
-  context.promptQueue = ["待取消講者", null];
-  await context.promptAddSpeaker();
-  assert.equal(context.promptCalls, 2);
-  assert.equal(JSON.stringify(vm.runInContext("currentSessionData.speakers", context)), initialSpeakers);
-  assert.equal(context.renderCalls, 0);
-  assert.equal(context.directoryWrites.length, 0);
-  assert.equal(context.pmWrites, 0);
-  assert.equal(context.toastMessages.length, 0);
-
-  vm.runInContext("currentSessionData.speakers = []", context);
-  resetEffects();
-  context.promptQueue = ["空白角色成員", ""];
-  await context.promptAddSpeaker();
-  let speakers = vm.runInContext("currentSessionData.speakers", context);
-  assert.equal(speakers.length, 1);
-  assert.equal(speakers[0].name, "空白角色成員");
-  assert.equal(speakers[0].role, "成員");
-  assert.equal(context.renderCalls, 1);
-  assert.equal(context.directoryWrites.length, 1);
-  assert.equal(context.directoryWrites[0].role, "成員");
-  assert.equal(context.pmWrites, 1);
-  assert.equal(context.toastMessages.length, 1);
-
-  vm.runInContext("currentSessionData.speakers = []", context);
-  resetEffects();
-  context.promptQueue = ["明確成員角色", "成員"];
-  await context.promptAddSpeaker();
-  speakers = vm.runInContext("currentSessionData.speakers", context);
-  assert.equal(speakers.length, 1);
-  assert.equal(speakers[0].name, "明確成員角色");
-  assert.equal(speakers[0].role, "成員");
-  assert.equal(context.renderCalls, 1);
-  assert.equal(context.directoryWrites.length, 1);
-  assert.equal(context.directoryWrites[0].role, "成員");
-  assert.equal(context.pmWrites, 1);
-
-  vm.runInContext("currentSessionData.speakers = []", context);
-  resetEffects();
-  context.promptQueue = ["明確角色講者", "專案經理"];
-  await context.promptAddSpeaker();
-  speakers = vm.runInContext("currentSessionData.speakers", context);
-  assert.equal(speakers.length, 1);
-  assert.equal(speakers[0].name, "明確角色講者");
-  assert.equal(speakers[0].role, "專案經理");
-  assert.equal(context.renderCalls, 1);
-  assert.equal(context.directoryWrites[0].role, "專案經理");
-  assert.equal(context.pmWrites, 1);
-
-  console.log("PASS: canceling the name or role prompt does not add, render, toast, or write either data store.");
-  console.log("PASS: blank and explicit 成員 roles plus another explicit role retain existing save behavior.");
+function harness() {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        value: "", textContent: "", disabled: false, style: {}, focused: false,
+        focus() { this.focused = true; },
+        reset() {
+          for (const key of ["speakerEditId", "speakerEditActor", "speakerEditName", "speakerEditRole"]) element(key).value = "";
+        }
+      });
+    }
+    return elements.get(id);
+  };
+  element("casePmActor").value = "PM-synthetic";
+  const sessionData = {
+    speakers: [{ id: "EXISTING", name: "既有講者", role: "成員", locked: false }],
+    pm_audit_history: []
+  };
+  const writes = { pm: 0, directory: 0 };
+  const toasts = [];
+  const context = vm.createContext({
+    currentSessionData: sessionData,
+    currentTopicSlug: "synthetic-topic",
+    currentSessionId: "synthetic-session",
+    rootDirHandle: { name: "synthetic-workspace" },
+    isCurrentSessionModelReady() { return true; },
+    isArchivedSession() { return false; },
+    document: { getElementById: element },
+    renderSpeakerChips() { writes.render = (writes.render || 0) + 1; },
+    async writeBackPmState() { writes.pm += 1; return true; },
+    async writeBackSpeakerDirectory() { writes.directory += 1; return true; },
+    showToast(...args) { toasts.push(args); },
+    Date, JSON
+  });
+  vm.runInContext(editorSource, context);
+  return { context, element, sessionData, writes, toasts };
 }
 
-run().catch(error => {
-  console.error("FAIL: speaker creation cancellation:", error);
-  process.exitCode = 1;
-});
+function run() {
+  const h = harness();
+  const original = JSON.stringify(h.sessionData.speakers);
+
+  vm.runInContext("promptAddSpeaker()", h.context);
+  assert.equal(h.element("speakerEditForm").style.display, "grid");
+  assert.equal(h.element("speakerEditName").focused, true, "the add form focuses the name field");
+  h.element("speakerEditName").value = "取消後不應新增";
+  h.element("speakerEditRole").value = "PM";
+  vm.runInContext("cancelSpeakerEdit()", h.context);
+  assert.equal(h.element("speakerEditForm").style.display, "none");
+  assert.equal(h.element("speakerEditName").value, "");
+  assert.equal(h.element("speakerEditRole").value, "");
+  assert.equal(JSON.stringify(h.sessionData.speakers), original, "canceling add leaves speakers unchanged");
+  assert.equal(h.writes.pm, 0);
+  assert.equal(h.writes.directory, 0);
+  assert.equal(h.writes.render || 0, 0);
+
+  vm.runInContext("renameSpeakerPrompt(currentSessionData.speakers[0])", h.context);
+  assert.equal(h.element("speakerEditName").value, "既有講者", "the edit form begins with the current name");
+  h.element("speakerEditName").value = "取消後仍保留原名";
+  h.element("speakerEditRole").value = "主管";
+  vm.runInContext("cancelSpeakerEdit()", h.context);
+  assert.equal(h.element("speakerEditForm").style.display, "none");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.sessionData.speakers)), JSON.parse(original),
+    "canceling edit preserves the stored speaker fields");
+  assert.equal(h.writes.pm, 0);
+  assert.equal(h.writes.directory, 0);
+  assert.equal(h.writes.render || 0, 0);
+  assert.equal(h.toasts.length, 0);
+
+  console.log("PASS: adding or editing a speaker uses the in-page form; cancel hides and resets it without changing speakers.");
+  console.log("PASS: canceling speaker edits performs no PM write, topic-directory write, render, or toast.");
+}
+
+run();

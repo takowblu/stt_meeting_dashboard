@@ -12,6 +12,7 @@ assert.match(dashboard, /workerUrl\.searchParams\.set\("adapter",\s*resolveLocal
 assert.match(dashboard, /new Worker\(workerUrl,\s*\{\s*type:\s*"module"\s*\}\)/, "worker uses module loading for the dynamic runtime imports");
 assert.match(worker, /DEFAULT_ASR_ADAPTER_ID\s*=\s*"large-v3-turbo"/, "large-v3-turbo is the initial adapter");
 assert.match(worker, new RegExp(`model:\\s*"${approvedModel}",\\s*revision:\\s*"${approvedRevision}"`), "worker pins the approved model revision");
+assert.match(worker, /language:\s*"chinese",\s*webgpuDtype:\s*"q4",\s*wasmDtype:\s*"q8"/, "large-v3-turbo uses q4 on WebGPU and q8 on WASM with the same pinned model");
 assert.match(worker, /message\.type\s*===\s*"init"\)\s*return\s*await initialize\(\{\s*streaming:\s*message\.streaming\s*===\s*true\s*\}\)/, "streaming initialization reaches the worker model loader");
 assert.match(worker, /if\s*\(streaming\)\s*\{\s*diarizationProcessor\s*=\s*null;\s*diarizationModel\s*=\s*null;/, "streaming mode does not load a second speaker model");
 assert.match(worker, /const fallback\s*=\s*\{[^}]*model:\s*ACTIVE_ASR_ADAPTER\.model[^}]*revision:\s*ACTIVE_ASR_ADAPTER\.revision/, "WASM fallback keeps the selected model and revision");

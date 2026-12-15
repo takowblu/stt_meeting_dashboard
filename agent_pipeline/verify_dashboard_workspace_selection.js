@@ -25,10 +25,10 @@ function runSelection(index, initialTopic, initialSession) {
   };
   const renderSessionSelector = () => { result.sessionRenderCalled = true; };
   const factory = new Function(
-    "currentWorkspaceIndex", "currentTopicSlug", "currentSessionId", "document", "renderSessionSelector", "topicOptions", "result",
+    "currentWorkspaceIndex", "currentTopicSlug", "currentSessionId", "document", "renderSessionSelector", "topicOptions", "result", "cancelPendingRecordingStart",
     `${html.slice(start, end)}\nrenderTopicAndSessionSelectors();\nreturn { currentTopicSlug, currentSessionId, topicOptions, sessionRenderCalled: result.sessionRenderCalled };`
   );
-  return factory(index, initialTopic, initialSession, document, renderSessionSelector, topicOptions, result);
+  return factory(index, initialTopic, initialSession, document, renderSessionSelector, topicOptions, result, () => {});
 }
 
 const workspace = {

@@ -230,7 +230,11 @@ async function run() {
   assert.ok(state.pending_items[0].issue_reasons.includes("CONDITIONAL_COMMITMENT"), "an unmet condition keeps the gate locked");
 
   const storageKey = "pm_state_v2_synthetic-topic-036::synthetic-session-036";
-  const partialSidecar = JSON.parse(localStorage.getItem(storageKey));
+  const readLocalSidecarState = () => {
+    const record = JSON.parse(localStorage.getItem(storageKey));
+    return record?.__pm_local_draft === 1 ? record.state : record;
+  };
+  const partialSidecar = readLocalSidecarState();
   assert.equal(partialSidecar.pending_items[0].conditions[1].status, "unmet");
   vm.runInContext(`currentSessionData = { topic_slug: currentTopicSlug, session_id: currentSessionId, pending_items: [], confirmed_items: [], speakers: [] };`, context);
   await context.loadPmStateFromWorkspace();
@@ -292,7 +296,7 @@ async function run() {
   assert.match(pendingList.children[0].innerHTML, /狀態：後續失效/);
   assert.match(pendingList.children[0].innerHTML, /當時證據：legal-case-36；Approval was later withdrawn/);
 
-  const invalidatedSidecar = JSON.parse(localStorage.getItem(storageKey));
+  const invalidatedSidecar = readLocalSidecarState();
   assert.equal(invalidatedSidecar.confirmed_items.length, 0);
   assert.equal(invalidatedSidecar.pending_items[0].conditions[0].status, "invalidated");
   vm.runInContext(`currentSessionData = { topic_slug: currentTopicSlug, session_id: currentSessionId, pending_items: [], confirmed_items: [], speakers: [] };`, context);
@@ -305,7 +309,7 @@ async function run() {
   assert.equal(state.pending_items[0].condition_gate_status, "satisfied", "all conditions must be explicitly PM-confirmed satisfied to unlock");
   assert.equal(state.pending_items[0].conditions[0].history.at(-1).previous.status, "invalidated");
   await context.confirmPendingItem("PEND-036", { checked: true });
-  const finalSidecar = JSON.parse(localStorage.getItem(storageKey));
+  const finalSidecar = readLocalSidecarState();
   assert.equal(finalSidecar.confirmed_items[0].conditions[0].status, "satisfied");
   assert.ok(finalSidecar.confirmed_items[0].conditions[0].history.some(event => event.status === "invalidated"));
   assert.ok(finalSidecar.confirmed_items[0].condition_gate_history.some(event => event.action === "gate_locked"));

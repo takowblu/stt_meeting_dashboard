@@ -1,4 +1,6 @@
-# 專案 Issue 清單
+# 封存：舊版本機 Issue 清單
+
+> 此檔案於 2026-12-12 封存，僅保留歷史紀錄。不要新增內容、判斷現行狀態或以此檔案作為授權依據。唯一現行追蹤來源為 [GitHub Issues](https://github.com/takowblu/stt_meeting_dashboard/issues)。
 
 本清單以 Markdown 保存於本機 Git，供離線追蹤工作、證據、跨角色交接與驗收結果。Issue ID 建立後保持不變；更新狀態或決策時，記錄日期與結果，並在 Git commit 中引用 ID。優先順序與實際負責人由專案負責人指派，未指派前標為「未排定」和「待指派」。
 
@@ -88,8 +90,62 @@ Issue 是**請求、決策與交接紀錄**，本身不授予檔案、外部服�
 | ISSUE-042 | Done | 高 | 將 PM 風險與待升級操作改為瀏覽器相容表單 | 前端開發者、PM、QA；獨立 reviewer | ISSUE-019、ISSUE-002、ISSUE-005 |
 | ISSUE-043 | In Progress | 高 | 輔導案管理與本機 STT 會議分析 MVP | PM、專案管理／知識管理、前端與管線工程、QA | ISSUE-002、ISSUE-005、ISSUE-008、ISSUE-010、ISSUE-038、ISSUE-040、ISSUE-041 |
 | ISSUE-044 | Open | 未排定 | 設計跨場次聲紋辨識庫（未來能力） | AI／管線工程、UX、隱私／資料治理、QA；專案負責人 | ISSUE-043 |
+| ISSUE-045 | In Progress | 高 | 以 Intel Mac 為基準重現功能並支援 Apple Silicon | 開發環境／前端與管線工程／QA；專案管理／知識管理 | — |
+| ISSUE-046 | In Progress | 高 | 分類 macOS JavaScript verifier 失敗 | 前端工程／QA | ISSUE-045 |
+| ISSUE-047 | Open | 高 | 修正 PowerShell Worker 的 macOS 路徑與檔案語意 | 管線工程／QA | ISSUE-046 |
+| ISSUE-048 | Open | 高 | 驗收 Intel Mac Chrome 錄音至結構化資料端到端流程 | 前端與管線工程／QA | ISSUE-046、ISSUE-047 |
+| ISSUE-049 | Open | 高 | 驗收 Apple Silicon Chrome 端到端功能與效能 | 前端與管線工程／QA | ISSUE-048、Apple Silicon 實機 |
+| ISSUE-050 | Open | 高 | 驗證 Worker 修改不破壞 Windows 檔案系統契約 | 管線工程／QA | ISSUE-047 |
 
 ## Issue 詳情
+
+### ISSUE-045 以 Intel Mac 為基準重現功能並支援 Apple Silicon
+
+- **核心產品原則**：使用者在 Chrome 中錄音並取得即時 STT；Agent 處理完成後，Chrome 看板呈現可追溯的結構化資料。跨平台調整須維持此瀏覽器端到端流程，不以只開啟頁面或合成 STT 結果代表完成。
+- **背景與目標**：使用者要在目前 Intel 架構的本機 Mac 重現現有功能，並要求後續使用 M 系列時也能支援。專案包含靜態 HTML／JavaScript 看板、本機瀏覽器 STT、PowerShell Worker／管理工具及本機資料檔；CPU 架構相容性與 macOS／Windows 作業系統差異須分開驗收。
+- **目前主機證據（2026-12-12）**：`uname -m` 回報 `x86_64`；macOS 13.7.6；Node.js v24.22.3。此環境找不到 `npm` 與 `pwsh`，也未操作 Chrome／Edge。這只確認目前開發主機是 Intel Mac，不代表功能已在 Mac 驗收。
+- **完成條件**： (1) Intel x64 Mac 上以 Chrome 和合成工作區驗收錄音、即時本機 STT、音訊／逐字稿保存、Agent 結果交接與結構化資料呈現；(2) 驗收 PowerShell Worker／管理工具的可用範圍、狀態發布與失敗復原；(3) Apple Silicon arm64 完成相同端到端流程後，才宣稱兩種 Mac 架構皆受支援；(4) Windows 的路徑、檔案鎖及 junction 語意仍保留 Windows 回歸；(5) 分別記錄 OS、架構、Node／PowerShell、瀏覽器版本及實際操作證據，區分合成驗證和真實瀏覽器操作。
+- **已完成的開發入口**：提供 `package.json` 的 `verify:js` 命令及 `scripts/run-js-verifiers.js`；新增 `docs/MACOS_DEVELOPMENT.md` 並由 README 連結。這是跨平台開發入口，不等同功能移植或驗收完成。
+- **既有驗證紀錄**：2026-12-12 在 macOS 使用 Node.js v24.22.3 執行 `node scripts/run-js-verifiers.js`，46 支 verifier 中 31 通過、15 失敗。失敗項目為 `verify_dashboard_audio_file_chunking.js`、`verify_dashboard_audio_segment_ids.js`、`verify_dashboard_confirmed_missing_values.js`、`verify_dashboard_m4a_stream.js`、`verify_dashboard_microphone_backpressure.js`、`verify_dashboard_pending_category.js`、`verify_dashboard_recording_session_binding.js`、`verify_dashboard_recording_stt_prompt.js`、`verify_dashboard_risk_escalation.js`、`verify_dashboard_session_switch_identity.js`、`verify_dashboard_speaker_cancel.js`、`verify_dashboard_workspace_selection.js`、`verify_local_stt_contract.js`、`verify_local_stt_diarization_fallback.js`、`verify_local_stt_stream.js`。需追查失敗是測試／產品缺陷或平台差異。該紀錄未執行 `npm`、PowerShell、Chrome／Edge、麥克風、FSA 或 STT 實機操作；腳本結果不可視為完整 Mac 功能驗收。
+- **架構風險**：瀏覽器錄音、FSA／OPFS、本機 STT 的 WASM／WebGPU、模型載入與效能需實機確認；PowerShell 可在 macOS 執行不代表 Windows 檔案鎖、symlink／junction 語意相同。Apple Silicon 尚無實機證據。
+- **分支**：`codex/issue-045-macos-dev-validation`。
+- **狀態**：`In Progress`；Intel x64 Mac 為第一個驗收基準，Apple Silicon arm64 是同一支援目標的後續驗收平台。目前只建立開發入口，兩種架構的功能支援均未驗收完成。
+- **優先順序／實際負責人**：高／Codex 執行中。
+- **推進模式**：本 Issue 為總目標；階段交付分別由 ISSUE-046 至 ISSUE-050 追蹤。每階段在自己的 `codex/issue-<id>-<short-description>` 分支實作，完成時記錄實際變更、驗證命令／結果、平台資訊與未解限制，再回報本 Issue。平台實機或硬體不可用時，保留明確阻礙，不以靜態檢視替代驗收。
+
+### ISSUE-046 分類 macOS JavaScript verifier 失敗
+
+- **目標**：釐清既有紀錄中 15 支失敗 verifier 各自屬於程式缺陷、verifier 假設、環境問題或平台差異；只修正有證據確認且屬於此目標範圍的問題。
+- **完成條件**：建立逐支失敗分類與原因證據；修正必要程式／測試後，在 Intel Mac 重新執行並記錄結果；不可把 Node 合成測試描述為 Chrome、STT 或錄音驗收。
+- **依賴／狀態**：ISSUE-045／`In Progress`。不預設 15 項皆為 macOS 相容性缺陷。
+- **重跑證據（2026-12-12）**：在目前 Intel Mac（macOS 13.7.6、Node.js v24.22.3）執行 `node scripts/run-js-verifiers.js`，結果仍為 31 通過、15 失敗。失敗皆在 Node verifier／模擬 harness 執行時發生，不能當作 Chrome 或 CPU 架構執行錯誤的證據。
+- **初步分類**：已確認部分 verifier 使用與目前程式不一致的舊斷言，例如 M4A 串流身份欄位預期只接受 camelCase、STT 模式預期依工作區 handle 選擇、講者取消測試仍攔截原生 prompt、串流測試預期 5500 ms（目前設定為 5200 ms）。另有測試抽取範圍／行為 harness 需比對現行函式，不可逕自改產品程式以迎合舊斷言。錄音 session binding、STT 啟動失敗回滾等案例仍須判定是 harness 漂移或真實邏輯缺陷。
+- **下一步**：逐支確認目前產品行為與 Issue／資料契約；更新過時的 verifier，僅對可重現且違反既定契約的實際缺陷修改程式。此輪未操作 Chrome、麥克風或本機 STT 模型。
+
+### ISSUE-047 修正 PowerShell Worker 的 macOS 路徑與檔案語意
+
+- **目標**：讓既有 PowerShell 7 Worker、場次管理與發布工具可在 macOS Intel 上使用合成工作區，維持原有狀態契約與 fail-closed 安全邊界。
+- **檢查範圍**：Join-Path 中嵌入反斜線的路徑、大小寫敏感路徑比較、symlink containment、FileShare.None 鎖、同目錄暫存檔原子替換及失敗復原；不可假設 macOS APFS、同步資料夾與 Windows NTFS 語意相同。
+- **完成條件**：修正必要路徑組合；新增或調整合成驗證，覆蓋初始化、處理／發布、鎖競態、路徑逸出拒絕與中斷復原；記錄 Intel Mac macOS／PowerShell 版本及檔案系統。
+- **依賴／狀態**：ISSUE-046／`Open`。
+
+### ISSUE-048 驗收 Intel Mac Chrome 錄音至結構化資料端到端流程
+
+- **目標**：在合成工作區與 Intel Mac Chrome 實際完成 Chrome 錄音、即時本機 STT、音訊／逐字稿保存、Agent 結果交接、Worker 驗證發布及看板結構化呈現。
+- **完成條件**：記錄瀏覽器／OS／架構及模型實際推論後端；對成功、權限拒絕、保存失敗及 Agent 結果不合約等流程留下可查證結果；不使用真實會議資料，不以 mock STT 代表真實辨識。
+- **依賴／狀態**：ISSUE-046、ISSUE-047／`Open`；需可控制目標 Chrome 並實際使用合成工作區。
+
+### ISSUE-049 驗收 Apple Silicon Chrome 端到端功能與效能
+
+- **目標**：在原生 Apple Silicon arm64 Mac 重跑 ISSUE-048 的同一端到端驗收，評估與 Intel Mac 同等功能支援。
+- **完成條件**：記錄 macOS／CPU／Chrome／PowerShell／Node 版本、STT 使用 WebGPU 或 WASM、模型載入、記憶體與實際推論耗時；未有 Apple Silicon 實機證據前維持未驗收。
+- **依賴／狀態**：ISSUE-048、Apple Silicon 實機／`Open`。
+
+### ISSUE-050 驗證 Worker 修改不破壞 Windows 檔案系統契約
+
+- **目標**：對 ISSUE-047 的 PowerShell 共用程式修改執行 Windows 回歸，確認既有 NTFS 鎖、junction containment、原子發布及復原行為仍成立。
+- **完成條件**：在 Windows 使用合成工作區執行相關 Worker／管理驗證，記錄 OS／PowerShell 版本與結果；不得用 macOS 結果代替。
+- **依賴／狀態**：ISSUE-047／`Open`。
 
 ### ISSUE-001 建立可重置的測試工作區
 

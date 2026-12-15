@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>本機 STT 固定輸入診斷</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+    body { max-width: 920px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.5rem; }
+    .note { padding: .8rem 1rem; border-left: 4px solid #b98224; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+    button { margin: .4rem .5rem .4rem 0; padding: .65rem .9rem; cursor: pointer; }
+    #progress { min-height: 1.5em; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; background: color-mix(in srgb, CanvasText 6%, Canvas); border-radius: .5rem; }
+  </style>
+</head>
+<body>
+  <h1>本機 STT 固定輸入診斷</h1>
+  <p class="note">此頁固定使用產品選定的 Whisper large-v3-turbo；所有固定音訊與串流診斷都使用同一模型，不提供 small/tiny 候選切換。音訊不會上傳，第一次跑模型會下載對應模型資產。單句品質輸入可用 <code>?fixture=zh-numbers</code>、<code>?fixture=zh-transcript</code> 或 <code>?fixture=zh-browser</code> 切換；預設為基準句。品質分數是合成音訊回歸訊號，不等同真實會議品質。串流基準可設定輸入 30 或 60 秒及 left context；預設為 60 秒與 2 秒。</p>
+  <p id="expected-text"></p>
+  <p><button id="run-webgpu">單視窗 q4 / WebGPU</button><button id="run-wasm">單視窗 q8 / WASM</button><button id="run-stream">滑動視窗 q4 / WebGPU</button></p>
+  <p id="stream-config" role="status"></p>
+  <div id="progress" role="status" aria-live="polite">準備固定輸入中…</div>
+  <pre id="output" aria-label="診斷結果"></pre>
+  <script src="../../../Antigravity_Meetings/local_stt_stream.js"></script>
+  <script src="../../../Antigravity_Meetings/vendor/opencc-js-1.4.2.js"></script>
+  <script>
+    (() => {
+      "use strict";
+      const model = "onnx-community/whisper-large-v3-turbo_timestamped";
+      const revision = "b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a";
+      const fixtureOptions = {
+        baseline: {
+          path: "./meijia-known-utterance.wav",
+          sha256: "66301d7abd281e14b4dc68ef0676e7529c42d6a0c20840ce1aeed1086c1ca7a9",
+          language: "chinese",
+          reference: "我現在要測試本機語音辨識。會議開始前，先確認錄音、逐字稿和待辦事項都已準備完成。"
+        },
+        "zh-numbers": {
+          path: "./fixtures/zh-numbers.wav",
+          sha256: "498c0d3d9816f35c96991ee950a7c376e2178d7a5713cd6d5bf26f9227740f14",
+          language: "chinese",
+          reference: "版本四十二號要在三月二十日，由林怡君和陳柏翰一起確認，預算是新台幣十二萬五千元。"
+        },
+        "zh-transcript": {
+          path: "./fixtures/zh-transcript.wav",
+          sha256: "7b458b185da26d23b2cae349adfaaa4b74d8075f87845699aab614bdd6180626",
+          language: "chinese",
+          reference: "每一段逐字稿都要保留開始和結束時間；如果修改辨識文字，原始音訊仍需留在本機。"
+        },
+        "zh-browser": {
+          path: "./fixtures/zh-browser.wav",
+          sha256: "62b1085c55b54c99680bee3b6e68d46f1c44e700fa03983b1e4afa7f702ab19a",
+          language: "chinese",
+          reference: "瀏覽器暫存區不用先選工作區，Agent 結構化資料匯入後，仍要依資料契約驗證欄位。"
+        },
+        "en-browser": {
+          path: "./fixtures/en-browser.wav",
+          sha256: "e006a1b1c8a46905063344857104bcb9b9bdad5eb79bf3b0dfed37e2f5cc09f5",
+          language: "english",
+          reference: "Before a meeting, check the microphone permission, confirm the transcript is saved in the browser workspace, and verify the agent's structured JSON."
+        }
+      };
+      const fixtureId = new URLSearchParams(location.search).get("fixture") || "baseline";
+      const selectedFixture = fixtureOptions[fixtureId] || fixtureOptions.baseline;
+      const toTaiwanTraditional = OpenCC.Converter({ from: "cn", to: "twp" });
+      const sourcePath = selectedFixture.path;
+      const sourceSha256 = selectedFixture.sha256;
+      document.getElementById("expected-text").textContent = `預期句（${fixtureOptions[fixtureId] ? fixtureId : "baseline"}）：${selectedFixture.reference}`;
+      const progress = document.getElementById("progress");
+      const output = document.getElementById("output");
+      let inputPromise;
+      let sequence = 0;
+      const streamButton = document.getElementById("run-stream");
+      const streamConfigLabel = document.getElementById("stream-config");
+      const actionButtons = [document.getElementById("run-webgpu"), document.getElementById("run-wasm"), streamButton];
+      const benchmarkParams = new URLSearchParams(location.search);
+      const durationParam = benchmarkParams.get("durationMs");
+      const leftContextParam = benchmarkParams.get("leftContextMs");
+      const benchmarkConfig = {
+        sourceDurationMs: durationParam === null ? 60000 : Number(durationParam),
+        hopMs: 5000,
+        leftContextMs: leftContextParam === null ? 2000 : Number(leftContextParam),
+        lookaheadMs: 200
+      };
+      const benchmarkConfigErrors = [];
+      if (![30000, 60000].includes(benchmarkConfig.sourceDurationMs)) {
+        benchmarkConfigErrors.push("durationMs 僅接受 30000 或 60000");
+      }
+      if (leftContextParam !== null && !leftContextParam.trim() ||
+          !Number.isInteger(benchmarkConfig.leftContextMs) || benchmarkConfig.leftContextMs < 0 || benchmarkConfig.leftContextMs > 2000) {
+        benchmarkConfigErrors.push("leftContextMs 必須是 0 到 2000 之間的整數");
+      }
+      streamConfigLabel.textContent = benchmarkConfigErrors.length
+        ? `串流參數無效：${benchmarkConfigErrors.join("；")}`
+        : `串流設定：輸入 ${benchmarkConfig.sourceDurationMs / 1000} 秒；hop ${benchmarkConfig.hopMs} ms；left context ${benchmarkConfig.leftContextMs} ms；lookahead ${benchmarkConfig.lookaheadMs} ms。`;
+
+      async function sha256(buffer) {
+        const digest = await crypto.subtle.digest("SHA-256", buffer);
+        return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+      }
+
+      function normalizeCerText(value) {
+        const text = toTaiwanTraditional(String(value || "").normalize("NFC").toLocaleLowerCase())
+          .replace(/[0-9零〇一二兩三四五六七八九]+(?:[十百千萬][0-9零〇一二兩三四五六七八九]+|[十百千萬])*/gu,
+            number => String(chineseNumberToInteger(number)));
+        return Array.from(text)
+          .filter(character => !/[\p{P}\p{Z}\s]/u.test(character));
+      }
+
+      function chineseNumberToInteger(value) {
+        const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+        const smallUnits = { 十: 10, 百: 100, 千: 1000 };
+        let total = 0;
+        let section = 0;
+        let current = 0;
+        for (const character of value) {
+          if (Object.hasOwn(digits, character) || /[0-9]/u.test(character)) {
+            const digit = Object.hasOwn(digits, character) ? digits[character] : Number(character);
+            current = current * 10 + digit;
+          } else if (Object.hasOwn(smallUnits, character)) {
+            const unit = smallUnits[character];
+            section += (current || (unit === 10 ? 1 : 0)) * unit;
+            current = 0;
+          } else if (character === "萬") {
+            total += (section + current) * 10000;
+            section = 0;
+            current = 0;
+          }
+        }
+        return total + section + current;
+      }
+
+      function scoreCer(hypothesis) {
+        const reference = normalizeCerText(selectedFixture.reference);
+        const recognized = normalizeCerText(hypothesis);
+        let previous = Array.from({ length: recognized.length + 1 }, (_, index) => index);
+        for (let row = 1; row <= reference.length; row++) {
+          const current = [row];
+          for (let column = 1; column <= recognized.length; column++) {
+            current[column] = Math.min(
+              current[column - 1] + 1,
+              previous[column] + 1,
+              previous[column - 1] + (reference[row - 1] === recognized[column - 1] ? 0 : 1)
+            );
+          }
+          previous = current;
+        }
+        const errors = previous[recognized.length];
+        return {
+          metric: "CER",
+          normalization: "NFC; convert to Traditional Chinese (Taiwan); normalize Chinese number words to Arabic digits; remove punctuation and whitespace",
+          errors,
+          referenceCharacters: reference.length,
+          rate: reference.length ? errors / reference.length : null,
+          reference: selectedFixture.reference
+        };
+      }
+
+      function scoreWer(hypothesis) {
+        const normalizeWords = value => String(value || "").normalize("NFC").toLocaleLowerCase()
+          .replace(/[\p{P}\p{Z}\s]+/gu, " ").trim().split(/\s+/u).filter(Boolean);
+        const reference = normalizeWords(selectedFixture.reference);
+        const recognized = normalizeWords(hypothesis);
+        let previous = Array.from({ length: recognized.length + 1 }, (_, index) => index);
+        for (let row = 1; row <= reference.length; row++) {
+          const current = [row];
+          for (let column = 1; column <= recognized.length; column++) {
+            current[column] = Math.min(
+              current[column - 1] + 1,
+              previous[column] + 1,
+              previous[column - 1] + (reference[row - 1] === recognized[column - 1] ? 0 : 1)
+            );
+          }
+          previous = current;
+        }
+        const errors = previous[recognized.length];
+        return {
+          metric: "WER",
+          normalization: "NFC; lowercase; remove punctuation; normalize whitespace",
+          errors,
+          referenceWords: reference.length,
+          rate: reference.length ? errors / reference.length : null,
+          reference: selectedFixture.reference
+        };
+      }
+
+      function scoreQuality(hypothesis) {
+        return selectedFixture.language === "english" ? scoreWer(hypothesis) : scoreCer(hypothesis);
+      }
+
+      async function getInput() {
+        if (inputPromise) return inputPromise;
+        inputPromise = (async () => {
+          const response = await fetch(sourcePath);
+          if (!response.ok) throw new Error(`無法載入固定 WAV（HTTP ${response.status}）。`);
+          const wav = await response.arrayBuffer();
+          const actualSourceHash = await sha256(wav);
+          if (actualSourceHash !== sourceSha256) throw new Error(`WAV SHA-256 不符：${actualSourceHash}`);
+          const audioContext = new AudioContext();
+          let decoded;
+          try { decoded = await audioContext.decodeAudioData(wav.slice(0)); }
+          finally { await audioContext.close(); }
+          const mono = new Float32Array(decoded.getChannelData(0));
+          const samples = LocalSttStream.resampleMonoLinear(mono, decoded.sampleRate, 16000);
+          const sampleBytes = samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.byteLength);
+          return {
+            sourceSha256: actualSourceHash,
+            sourceRate: decoded.sampleRate,
+            sourceFrames: mono.length,
+            sourceDurationMs: decoded.duration * 1000,
+            sampleRate: 16000,
+            samples,
+            sampleSha256: await sha256(sampleBytes)
+          };
+        })();
+        return inputPromise;
+      }
+
+      async function run(device) {
+        const runId = ++sequence;
+        setButtonsDisabled(true);
+        try {
+          const input = await getInput();
+          const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
+          workerUrl.searchParams.set("adapter", `${model}@${revision}`);
+          workerUrl.searchParams.set("diagnostic-language", selectedFixture.language);
+          workerUrl.searchParams.set("diagnostic-token-trace", "1");
+          if (device === "wasm") workerUrl.searchParams.set("diagnostic-device", "wasm");
+          const worker = new Worker(workerUrl, { type: "module" });
+          let ready = false;
+          let sent = false;
+          const timeout = setTimeout(() => {
+            worker.terminate();
+            progress.textContent = `Run ${runId}: Worker 等待逾時；請確認模型載入狀態。`;
+            setButtonsDisabled(false);
+          }, 1800000);
+          worker.onerror = event => {
+            clearTimeout(timeout);
+            worker.terminate();
+            progress.textContent = `Run ${runId}: Worker 錯誤：${event.message || "未知錯誤"}`;
+            setButtonsDisabled(false);
+          };
+          worker.onmessage = event => {
+            const message = event.data || {};
+            if (message.type === "progress") {
+              const name = message.event?.file || "模型檔";
+              const percent = Number(message.event?.progress);
+              progress.textContent = `Run ${runId}: 載入 ${name}${Number.isFinite(percent) ? ` ${Math.round(percent)}%` : ""}`;
+              return;
+            }
+            if (message.type === "ready" && !sent) {
+              ready = true;
+              sent = true;
+              progress.textContent = `Run ${runId}: ${message.device}/${message.dtype} 已就緒，開始辨識…`;
+              const samples = input.samples.slice();
+              worker.postMessage({
+                type: "transcribe_window", recordingId: `diagnostic-${runId}`, windowSeq: 1,
+                analysisStartMs: 0, analysisEndMs: input.sourceDurationMs,
+                sampleRate: input.sampleRate, audioDurationMs: Math.round(input.sourceDurationMs),
+                audio: samples.buffer
+              }, [samples.buffer]);
+              return;
+            }
+            if (message.type === "status") {
+              progress.textContent = `Run ${runId}: ${message.status} — ${message.device || ""}/${message.dtype || ""}`;
+              return;
+            }
+            if (message.type === "complete") {
+              clearTimeout(timeout);
+              worker.terminate();
+              progress.textContent = `Run ${runId}: 完成（${message.device}/${message.dtype}，${message.durationMs} ms）`;
+              const result = {
+                runId, requestedPath: device, sourceSha256: input.sourceSha256, sourceRate: input.sourceRate,
+                sourceFrames: input.sourceFrames, sourceDurationMs: input.sourceDurationMs,
+                resampledRate: input.sampleRate, resampledFrames: input.samples.length,
+                resampledDurationMs: input.samples.length * 1000 / input.sampleRate,
+                resampledFloat32Sha256: input.sampleSha256, fixtureId, language: selectedFixture.language, model, revision,
+                device: message.device, dtype: message.dtype, durationMs: message.durationMs,
+                rawText: message.rawText,
+                rawTextCodePoints: Array.from(message.rawText || "", character => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`),
+                diagnosticTokenTrace: message.diagnosticTokenTrace || { status: "missing" },
+                quality: scoreQuality(message.rawText), segments: message.segments
+              };
+              output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
+              setButtonsDisabled(false);
+              return;
+            }
+            if (message.type === "error") {
+              clearTimeout(timeout);
+              worker.terminate();
+              progress.textContent = `Run ${runId}: 辨識錯誤：${message.message}${message.retryable === false ? "（輸入不可重試）" : ""}`;
+              const result = { runId, requestedPath: device, sourceSha256: input.sourceSha256, resampledFloat32Sha256: input.sampleSha256, model, revision, error: message.message, retryable: message.retryable };
+              output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(result, null, 2)}`;
+              setButtonsDisabled(false);
+            }
+          };
+          worker.postMessage({ type: "init", streaming: true });
+        } catch (error) {
+          progress.textContent = `準備輸入失敗：${error.message || error}`;
+          setButtonsDisabled(false);
+        }
+      }
+
+      function setButtonsDisabled(disabled) { for (const button of actionButtons) button.disabled = disabled; }
+
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+      async function runStreamingBenchmark() {
+        if (benchmarkConfigErrors.length) {
+          progress.textContent = `串流基準未執行：${benchmarkConfigErrors.join("；")}`;
+          return;
+        }
+        const runId = ++sequence;
+        const startedAt = performance.now();
+        const { sourceDurationMs, hopMs, leftContextMs, lookaheadMs } = benchmarkConfig;
+        const sampleRate = 16000;
+        const totalFrames = sourceDurationMs * sampleRate / 1000;
+        const batchFrames = sampleRate;
+        let worker;
+        let streamRun;
+        let inferencePump;
+        let store;
+        let recordingId;
+        let opfsNamespace;
+        const pending = new Map();
+        const windows = [];
+        const windowTimings = [];
+        const backlogSamples = [];
+        let activeConfig = null;
+        let feedStart = null;
+        let initTimer = null;
+        let lastProgressAt = 0;
+        let maxQueuedFrames = 0;
+        let feedFinishedAt = null;
+        let catchupFinishedAt = null;
+        let finalCheckpoint = null;
+        let feedEndBacklog = null;
+        let inferenceDrained = false;
+        let opfsCleanup = "not_started";
+        let finalResult = null;
+        let failureResult = null;
+
+        setButtonsDisabled(true);
+        try {
+          if (!navigator.storage?.getDirectory) throw new Error("此瀏覽器未提供 OPFS；請以 localhost 或 HTTPS 開啟。");
+          const input = await getInput();
+          const response = await fetch(sourcePath);
+          if (!response.ok) throw new Error(`無法載入固定 WAV（HTTP ${response.status}）。`);
+          const waveBytes = await response.arrayBuffer();
+          const wavHash = await sha256(waveBytes);
+          if (wavHash !== sourceSha256) throw new Error(`WAV SHA-256 不符：${wavHash}`);
+          const samples = new Float32Array(totalFrames);
+          for (let offset = 0; offset < totalFrames; offset += input.samples.length) {
+            samples.set(input.samples.subarray(0, Math.min(input.samples.length, totalFrames - offset)), offset);
+          }
+          const pcmHash = await sha256(samples.buffer);
+          recordingId = `diagnostic-bench-${Date.now()}-${runId}`;
+          store = LocalSttStream.createOpfsRunStore();
+          const root = await navigator.storage.getDirectory();
+          opfsNamespace = await root.getDirectoryHandle("local-stt-stream-v1", { create: true });
+          await store.initializeMicrophone(recordingId, {
+            source_kind: "synthetic_repeated_wav", source_audio_sha256: wavHash,
+            source_pcm_sha256: pcmHash, sample_rate: sampleRate,
+            source_duration_ms: sourceDurationMs, diagnostic: true
+          });
+          const workerUrl = new URL("../../../Antigravity_Meetings/vendor/local_stt_worker.js", location.href);
+          workerUrl.searchParams.set("adapter", `${model}@${revision}`);
+          workerUrl.searchParams.set("diagnostic-language", selectedFixture.language);
+          worker = new Worker(workerUrl, { type: "module" });
+          const ready = new Promise((resolve, reject) => {
+            initTimer = setTimeout(() => reject(new Error("等待模型初始化逾時。")), 1800000);
+            worker.onmessage = event => {
+              const message = event.data || {};
+              if (message.type === "progress") {
+                const file = message.event?.file || "模型檔";
+                const percent = Number(message.event?.progress);
+                progress.textContent = `Run ${runId}: 載入 ${file}${Number.isFinite(percent) ? ` ${Math.round(percent)}%` : ""}`;
+                return;
+              }
+              if (message.type === "status") {
+                progress.textContent = `Run ${runId}: ${message.status} — ${message.device || ""}/${message.dtype || ""}`;
+                return;
+              }
+              if (message.type === "ready") {
+                clearTimeout(initTimer);
+                activeConfig = { device: message.device, dtype: message.dtype, model: message.model, revision: message.revision };
+                resolve(message);
+                return;
+              }
+              if (message.type === "error" && message.streamWindow !== true) {
+                clearTimeout(initTimer);
+                reject(new Error(message.message || "Worker initialization failed."));
+                return;
+              }
+              if (message.type === "complete" && message.streamWindow === true) {
+                const key = Number(message.windowSeq);
+                const entry = pending.get(key);
+                if (!entry) return;
+                pending.delete(key);
+                entry.wallMs = performance.now() - entry.startedAt;
+                windows.push({
+                  windowSeq: key, coreStartMs: entry.request.coreStartMs,
+                  coreEndMs: entry.request.coreEndMs, analysisMs: entry.request.analysisEndMs - entry.request.analysisStartMs,
+                  wallMs: entry.wallMs, wallToHopRatio: entry.wallMs / benchmarkConfig.hopMs, modelDurationMs: message.durationMs,
+                  device: message.device, dtype: message.dtype,
+                  rawText: message.rawText
+                });
+                entry.resolve({ segments: message.segments || [], rawText: message.rawText || "", durationMs: message.durationMs });
+                return;
+              }
+              if (message.type === "error" && message.streamWindow === true) {
+                const entry = pending.get(Number(message.windowSeq));
+                if (!entry) return;
+                pending.delete(Number(message.windowSeq));
+                const error = new Error(message.message || "Worker inference failed.");
+                if (message.retryable === false) error.retryable = false;
+                entry.reject(error);
+              }
+            };
+            worker.onerror = event => {
+              clearTimeout(initTimer);
+              const error = new Error(event.message || "Worker script failed.");
+              for (const entry of pending.values()) entry.reject(error);
+              pending.clear();
+              reject(error);
+            };
+          });
+          worker.postMessage({ type: "init", streaming: true });
+          await ready;
+          streamRun = LocalSttStream.createStreamingRun({
+            recordingId, store,
+            schedulerOptions: { hopMs, leftContextMs, lookaheadMs },
+            onSnapshot: snapshot => {
+              if (performance.now() - lastProgressAt < 1500 && snapshot.window_seq > 0) return;
+              lastProgressAt = performance.now();
+              progress.textContent = `Run ${runId}: q4 串流窗 ${snapshot.window_seq}；最終化至 ${snapshot.finalized_through_ms} ms；推論游標 ${Math.round(streamRun?.committedSourceCursorMs || 0)} ms。`;
+            },
+            onWindowTiming: timing => windowTimings.push(timing),
+            transcribeWindow: request => new Promise((resolve, reject) => {
+              const started = performance.now();
+              pending.set(request.windowSeq, { resolve, reject, startedAt: started, request });
+              const transferred = request.samples.slice();
+              worker.postMessage({
+                type: "transcribe_window", recordingId, windowSeq: request.windowSeq,
+                analysisStartMs: request.analysisStartMs, analysisEndMs: request.analysisEndMs,
+                sampleRate, audioDurationMs: Math.round(request.analysisEndMs - request.analysisStartMs),
+                audio: transferred.buffer
+              }, [transferred.buffer]);
+            })
+          });
+          inferencePump = LocalSttStream.createPersistedPcmInferencePump({
+            store, run: streamRun, recordingId, sampleRate, batchFrames,
+            onProgress: state => {
+              maxQueuedFrames = Math.max(maxQueuedFrames, state.queuedFrames);
+              const sample = { elapsedMs: performance.now() - (feedStart ?? startedAt),
+                sourceSavedMs: state.savedCursorFrames * 1000 / sampleRate,
+                inferenceReadMs: state.inferenceCursorFrames * 1000 / sampleRate,
+                committedMs: state.committedCursorMs,
+                queuedMs: state.queuedFrames * 1000 / sampleRate };
+              backlogSamples.push(sample);
+              if (feedStart && performance.now() - lastProgressAt >= 1500) {
+                lastProgressAt = performance.now();
+                progress.textContent = `Run ${runId}: 輸入 ${Math.floor(sample.sourceSavedMs)} / ${sourceDurationMs} ms；已推論 ${Math.floor(sample.inferenceReadMs)} ms；已提交 ${Math.floor(sample.committedMs)} ms；待推論 ${Math.floor(sample.queuedMs)} ms。`;
+              }
+            },
+            onError: error => { for (const entry of pending.values()) entry.reject(error); pending.clear(); }
+          });
+
+          feedStart = performance.now();
+          const sliceCount = Math.ceil(totalFrames / batchFrames);
+          for (let index = 0; index < sliceCount; index++) {
+            const deadline = feedStart + index * 1000;
+            const remaining = deadline - performance.now();
+            if (remaining > 0) await sleep(remaining);
+            const from = index * batchFrames;
+            const block = samples.slice(from, Math.min(totalFrames, from + batchFrames));
+            const savedCursor = await store.appendMicrophonePcm(recordingId, block, sampleRate);
+            inferencePump.publishSavedCursor(savedCursor);
+          }
+          const inputEndedAt = feedStart + sourceDurationMs;
+          if (inputEndedAt > performance.now()) await sleep(inputEndedAt - performance.now());
+          feedFinishedAt = performance.now();
+          feedEndBacklog = {
+            savedSourceMs: inferencePump.savedCursorFrames * 1000 / sampleRate,
+            inferenceReadMs: inferencePump.inferenceCursorFrames * 1000 / sampleRate,
+            committedMs: streamRun.committedSourceCursorMs,
+            queuedMs: inferencePump.queuedFrames * 1000 / sampleRate
+          };
+          await inferencePump.waitUntilCaughtUp();
+          inferenceDrained = true;
+          const preFinishCaughtUpAt = performance.now();
+          const snapshot = await streamRun.finish();
+          catchupFinishedAt = performance.now();
+          finalCheckpoint = await store.loadCheckpoint(recordingId);
+          if (finalCheckpoint.status !== "finalized" || !finalCheckpoint.transcript_durable ||
+              Number(finalCheckpoint.source_cursor_ms) !== sourceDurationMs || Number(finalCheckpoint.window_seq) !== windows.length) {
+            throw new Error(`OPFS 最終 checkpoint 驗證失敗：${finalCheckpoint.status || "狀態缺失"}。`);
+          }
+          const totalElapsedMs = catchupFinishedAt - feedStart;
+          finalResult = {
+            runId, mode: "live-scheduled-synthetic", source: {
+              wavSha256: wavHash, sourcePcmSha256: pcmHash, sourceUtterancePcmSha256: input.sampleSha256,
+              rateHz: sampleRate, frames: totalFrames, durationMs: sourceDurationMs,
+              repeatedUtteranceCount: totalFrames / input.samples.length
+            }, benchmarkConfig: { sourceDurationMs, hopMs, leftContextMs, lookaheadMs },
+            model, revision, backend: { initializedAs: activeConfig,
+              perWindow: [...new Set(windows.map(item => `${item.device}/${item.dtype}`))] },
+            scheduler: { hopMs, leftContextMs, lookaheadMs, windowCount: windows.length,
+              windows, averageWindowWallMs: windows.length ? windows.reduce((sum, item) => sum + item.wallMs, 0) / windows.length : null,
+              maxWindowWallMs: windows.length ? Math.max(...windows.map(item => item.wallMs)) : null,
+              windowTimings,
+              maxQueuedMs: maxQueuedFrames * 1000 / sampleRate, feedEndBacklog },
+            timing: { feedWallMs: feedFinishedAt - feedStart, inferenceCaughtUpBeforeEofFlushMs: preFinishCaughtUpAt - feedFinishedAt,
+              eofFlushAndFinalizeMs: catchupFinishedAt - preFinishCaughtUpAt,
+              catchupAfterFeedMs: catchupFinishedAt - feedFinishedAt, totalWallMs: totalElapsedMs, realTimeFactor: totalElapsedMs / sourceDurationMs,
+              liveBacklogAtFeedEndMs: feedEndBacklog.queuedMs },
+            opfs: { checkpointStatus: finalCheckpoint.status, transcriptDurable: finalCheckpoint.transcript_durable,
+              sourceCursorMs: finalCheckpoint.source_cursor_ms, windowSeq: finalCheckpoint.window_seq,
+              transcriptRows: snapshot.rows.length, failedWindows: snapshot.failed_windows },
+            backlogSamples
+          };
+          progress.textContent = `Run ${runId}: 完成；輸入 ${sourceDurationMs / 1000} 秒、排程 ${windows.length} 窗；輸入結束時 backlog ${Math.round(feedEndBacklog.queuedMs)} ms，全部保存後 backlog 0 ms；總耗時 ${Math.round(totalElapsedMs / 1000)} 秒。`;
+        } catch (error) {
+          for (const entry of pending.values()) entry.reject(error);
+          pending.clear();
+          if (inferencePump) {
+            inferencePump.close();
+            try { await Promise.race([inferencePump.waitUntilCaughtUp(), sleep(5000)]); } catch (_) {}
+          }
+          progress.textContent = `Run ${runId}: 串流基準失敗：${error.message || error}`;
+          failureResult = { runId, error: error.message || String(error),
+            windows, feedElapsedMs: feedStart ? performance.now() - feedStart : null,
+            checkpoint: finalCheckpoint, recordingId, inferenceDrained };
+        } finally {
+          if (initTimer) clearTimeout(initTimer);
+          if (inferencePump) inferencePump.close();
+          if (worker) worker.terminate();
+          if (opfsNamespace && recordingId) {
+            try { await opfsNamespace.removeEntry(recordingId, { recursive: true }); opfsCleanup = "removed"; }
+            catch (error) {
+              if (error.name === "NotFoundError") opfsCleanup = "already_absent";
+              else { opfsCleanup = `failed: ${error.message || error}`; progress.textContent += ` OPFS 合成資料清理失敗：${error.message || error}`; }
+            }
+          }
+          if (finalResult) finalResult.opfs.cleanup = opfsCleanup;
+          const record = finalResult || { ...failureResult, opfsCleanup };
+          output.textContent = `${output.textContent ? `${output.textContent}\n\n` : ""}${JSON.stringify(record, null, 2)}`;
+          setButtonsDisabled(false);
+        }
+      }
+
+      document.getElementById("run-webgpu").addEventListener("click", () => run("webgpu"));
+      document.getElementById("run-wasm").addEventListener("click", () => run("wasm"));
+      streamButton.addEventListener("click", runStreamingBenchmark);
+      getInput().then(input => {
+        progress.textContent = `固定音訊已就緒：WAV ${input.sourceSha256}；16 kHz PCM ${input.sampleSha256}；${input.samples.length} samples。`;
+      }).catch(error => { progress.textContent = `準備輸入失敗：${error.message || error}`; });
+    })();
+  </script>
+</body>
+</html>

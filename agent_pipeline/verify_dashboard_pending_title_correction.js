@@ -71,7 +71,7 @@ const context = vm.createContext({
   Date,
   localStorage: localStorageStub,
   document: documentStub,
-  window: { addEventListener() {} },
+  window: { navigator: { locks: { request: async (_name, _options, callback) => callback() } }, addEventListener() {} },
   setTimeout() {}
 });
 vm.runInContext(scriptBlocks[0], context);

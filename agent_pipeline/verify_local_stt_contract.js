@@ -40,14 +40,17 @@ assert.doesNotMatch(dashboard.slice(directoryDetectionStart, directoryDetectionE
   "an unconfigured workspace must not force a directory picker prompt on page load");
 assert.match(dashboard, /本次將暫存於瀏覽器 OPFS/);
 assert.match(dashboard, /本次將保存至 \$\{workspaceRootHandle\.name\} · \$\{requestedTopicSlug\}\/\$\{requestedSessionId\}/);
-assert.match(dashboard, /未設定工作區目錄；麥克風可使用瀏覽器暫存/);
+assert.match(dashboard, /rootDirHandle = await window\.BrowserWorkspaceStore\.createTemporaryRootHandle\(\)/,
+  "without a selected folder, the Dashboard must initialize its temporary browser workspace for STT");
+assert.match(dashboard, /目前使用瀏覽器暫存工作區/,
+  "the no-folder workspace status must remain visible to the user");
 const disableStart = dashboard.indexOf("function disableLocalStt()");
 const disableEnd = dashboard.indexOf("async function exportLocalTranscriptSrt", disableStart);
 assert.ok(disableStart >= 0 && disableEnd > disableStart);
 assert.match(dashboard.slice(disableStart, disableEnd), /const target = \{ rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId \}/, "stopping STT must persist against the current authorized workspace key");
 assert.match(transcriptRecovery, /adapter: "local-stt-transcript"/);
 assert.match(transcriptRecovery, /instruction: "Analyze transcript text only/);
-assert.match(dashboard, /raw_stt_text: segments\.map/);
+assert.match(dashboard, /raw_stt_text: typeof inference\.rawText === "string" \? inference\.rawText : segments\.map/);
 assert.match(dashboard, /corrected_by: actor/);
 assert.match(dashboard, /transcript_revision: revision/);
 assert.match(dashboard, /recognition_language: inference\.recognitionLanguage \|\| "chinese"/);
@@ -67,13 +70,20 @@ for (const [name, source] of [["Dashboard", dashboard], ["local STT worker", wor
 }
 assert.match(dashboard, /localSttWorker\.postMessage\(\{[\s\S]*?audio: audio\.buffer \}, \[audio\.buffer\]\)/, "Audio must cross only the same-origin worker boundary via transferable memory");
 assert.match(worker, /const audio = new Float32Array\(message\.audio\)/, "The local worker must consume transferred audio memory directly");
-assert.match(worker, /output = await recognizer\(audio, recognitionOptions\)/, "Recognition must run against in-memory audio in the local worker");
+assert.match(worker, /const ASR_SAMPLE_RATE = 16000/);
+assert.match(worker, /inputSampleRate !== ASR_SAMPLE_RATE/, "The Worker must reject a mislabeled sample rate before model initialization");
+assert.match(worker, /Math\.abs\(measuredDurationMs - reportedDurationMs\) > 5/, "The Worker must reject audio buffers whose duration contradicts their metadata");
+assert.match(worker, /error\?\.retryable === false \? \{ retryable: false \} : \{\}/, "Non-retryable input errors must be preserved across the Worker boundary");
+assert.match(dashboard, /analysisStartMs: request\.analysisStartMs, analysisEndMs: request\.analysisEndMs, sampleRate: request\.sampleRate/);
+assert.match(dashboard, /audioDurationMs: Math\.max\(1, Math\.round\(request\.analysisEndMs - request\.analysisStartMs\)\)/, "Streaming duration metadata must come from the scheduler's source timeline");
+assert.match(dashboard, /if \(pending\) \{[\s\S]{0,180}localSttPending\.delete\(message\.segmentId\)/, "A per-request Worker error must not mark the shared Worker unavailable");
+assert.match(worker, /output = await recognizer\(audio, options\)/, "Recognition must run against in-memory audio in the local worker");
 assert.match(transcriptRecovery, /transcript_text: transcript\.segments\.map/, "Agent handoff must serialize transcript text rather than audio");
 assert.doesNotMatch(transcriptRecovery, /arrayBuffer|Blob|audio_bytes|base64/i, "Agent handoff builder must not serialize audio bytes");
 
 assert.match(worker, /import\("\.\/transformers-3\.8\.1\.js"\)/);
 assert.match(worker, /b3f77bf9a8c4d5ea3415827033d1ffea7955fd9a/);
-assert.match(worker, /0b36e70f4eeb88a5c0c14124cdf530511bb222e3/);
+assert.match(worker, /733a93b6473d019a773298e08cefa686894b1854/);
 assert.match(worker, /733a93b6473d019a773298e08cefa686894b1854/);
 assert.match(worker, /AutoModelForAudioFrameClassification/);
 assert.match(worker, /async function fallbackToWasm\(error\)/);
@@ -82,8 +92,8 @@ assert.match(worker, /await fallbackToWasm\(error\)/);
 assert.match(worker, /post_process_speaker_diarization/);
 assert.match(worker, /confidence < 0\.55/);
 assert.match(worker, /const ASR_LANGUAGE = ACTIVE_ASR_ADAPTER\.language/);
-assert.match(worker, /language: ASR_LANGUAGE/);
-assert.match(worker, /recognitionLanguage: ASR_LANGUAGE/);
+assert.match(worker, /language: ACTIVE_ASR_LANGUAGE/);
+assert.match(worker, /recognitionLanguage: ACTIVE_ASR_LANGUAGE/);
 assert.match(worker, /import\("\.\/whisper_prompt_support\.js"\)/);
 assert.match(worker, /WhisperPromptSupport\.prepare\(/);
 assert.match(worker, /new Float32Array\(message\.audio\)/);
@@ -143,6 +153,7 @@ async function verifyActivationRollback(failureMode) {
       getElementById(id) { return buttons[id]; }
     },
     async loadLocalSttState() {},
+    isCurrentSessionModelReady() { return true; },
     resolveLocalSttAdapterQuery() { return "large-v3-turbo"; },
     setLocalSttStatus(message) { statuses.push(message); }
   };
@@ -157,8 +168,55 @@ async function verifyActivationRollback(failureMode) {
   if (failureMode === "postMessage") assert.equal(workerTerminated, true, "partially initialized worker must be terminated");
 }
 
-Promise.all([verifyActivationRollback("constructor"), verifyActivationRollback("postMessage")]).then(() => {
+async function verifyWorkerRejectsMislabeledAudioBeforeInitialization() {
+  const messages = [];
+  let initialized = false;
+  const self = {
+    location: { href: "http://localhost/Antigravity_Meetings/vendor/local_stt_worker.js" },
+    postMessage(message) { messages.push(message); }
+  };
+  const context = { self, URL, performance: { now: () => 0 } };
+  vm.runInNewContext(`${worker}\ninitialize = async () => { globalThis.didInitialize = true; };`, context);
+  context.didInitialize = false;
+  await self.onmessage({ data: {
+    type: "transcribe",
+    segmentId: "synthetic-mislabeled-rate",
+    sampleRate: 16000,
+    audioDurationMs: 1000,
+    audio: new Float32Array(48000).buffer
+  } });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "error");
+  assert.equal(messages[0].retryable, false);
+  assert.match(messages[0].message, /樣本推算時長 3000\.00 ms 與來源時長 1000 ms 不符/);
+  assert.equal(context.didInitialize, false, "Invalid audio must be rejected before model download or initialization");
+
+  messages.length = 0;
+  await self.onmessage({ data: {
+    type: "transcribe_window", recordingId: "synthetic-rate-mismatch", windowSeq: 1,
+    sampleRate: 48000, audioDurationMs: 1000, audio: new Float32Array(48000).buffer
+  } });
+  assert.equal(messages[0].type, "error");
+  assert.equal(messages[0].retryable, false);
+  assert.match(messages[0].message, /取樣率 48000 Hz 與模型要求的 16000 Hz 不符/);
+
+  messages.length = 0;
+  await self.onmessage({ data: {
+    type: "transcribe_window", recordingId: "synthetic-duration-mismatch", windowSeq: 1,
+    sampleRate: 16000, audioDurationMs: 1000, audio: new Float32Array(48000).buffer
+  } });
+  assert.equal(messages[0].type, "error");
+  assert.equal(messages[0].retryable, false);
+  assert.match(messages[0].message, /樣本推算時長 3000\.00 ms 與來源時長 1000 ms 不符/);
+}
+
+Promise.all([
+  verifyActivationRollback("constructor"),
+  verifyActivationRollback("postMessage"),
+  verifyWorkerRejectsMislabeledAudioBeforeInitialization()
+]).then(() => {
   console.log("PASS: Worker construction and init-message failures roll back Dashboard STT activation and leave retry available.");
+  console.log("PASS: Worker rejects synthetic invalid sample-rate/duration inputs before inference or model initialization.");
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
 const wasm = fs.statSync(path.join(root, "Antigravity_Meetings", "vendor", "ort-wasm-simd-threaded.jsep.wasm"));
