@@ -91,13 +91,13 @@
 - 目前黑箱測試先由 subagent 扮演 PM／會議主持人與高階經理；真人測試不作為每版前置條件。若後續要改變測試對象或資料範圍，另記錄決策與授權。
 ### MVP 前的 agent-driven 交付規則
 
-依專案負責人於 2026-11-24 的決定，MVP 完成前暫停每項低風險交付等待人工審查的流程，團隊以持續目標自主推進。Agents 仍需維護 Issue 和分支、執行合成資料 QA、記錄證據；重要變更可由非執行 agent 獨立檢視。這項暫行安排不替代產品決策，也不授權正式資料操作、憑證、外部費用、部署、權限擴張或不可逆操作。未解產品方向或狀態語意仍須記錄決策需求；瀏覽器等環境受阻時記錄證據並轉做其他可行工作。
+依專案負責人於 2026-11-24 的決定，MVP 完成前暫停每項低風險交付等待人工審查的流程，團隊以持續目標自主推進。Agents 仍需維護 Issue 和分支、執行合成資料 QA、記錄證據；重要變更可由非執行 agent 獨立檢視。這項暫行安排不自行授權正式資料操作、憑證、外部費用、部署、權限擴張或不可逆操作；若需要，須先由專案負責人明確授權，且可在目前對話中給予並限定用途和範圍。未解產品方向或狀態語意仍須記錄決策需求；瀏覽器等環境受阻時記錄證據並轉做其他可行工作。
 
-日常工作追蹤與決策使用[GitHub Issues](https://github.com/takowblu/stt_meeting_dashboard/issues)作為唯一現行來源，並僅透過 GitHub API 讀寫，避免本機 Markdown 清單、網頁操作與遠端狀態分歧；舊版 `docs/ISSUES.md` 已封存於 [`archive/ISSUES_ARCHIVE.md`](archive/ISSUES_ARCHIVE.md)，不得用於狀態判斷或更新。已確認 User Story 的逐條實作、驗證證據和未解依賴另整理於 [`MVP_ACCEPTANCE_MATRIX.md`](MVP_ACCEPTANCE_MATRIX.md)；該矩陣只做追溯，不取代故事完成門檻或宣告 MVP 完成。Issue 的建議負責角色不是實際指派；只有在專案負責人確認後才安排給特定人員或 subagent。
+日常工作狀態、依賴與驗收證據使用 [GitHub Issues](https://github.com/takowblu/stt_meeting_dashboard/issues) 追蹤，並僅透過 GitHub API 讀寫；GitHub Issue 是紀錄與追蹤工具，不是授權閘門。專案負責人在目前對話中的明確決定或授權即生效，可再記錄於 Issue；不要求重複核准。舊版 `docs/ISSUES.md` 已封存於 [`archive/ISSUES_ARCHIVE.md`](archive/ISSUES_ARCHIVE.md)，不得用於狀態追蹤。已確認 User Story 的逐條實作、驗證證據和未解依賴另整理於 [`MVP_ACCEPTANCE_MATRIX.md`](MVP_ACCEPTANCE_MATRIX.md)；該矩陣只做追溯，不取代故事完成門檻或宣告 MVP 完成。Issue 的建議負責角色不是實際指派；只有在專案負責人確認後才安排給特定人員或 subagent。
 
 2026-12-12 專案方向調整：交付目標為部署型瀏覽器優先網站。Chrome 網頁端是錄音、本機 STT、Agent 結構化結果匯入與驗證、狀態合併和呈現的主要執行來源；使用者端不安裝 PowerShell、Node.js、桌面程式或外掛，只允許下載本機 STT 模型。第一階段 Agent 結果由瀏覽器匯入 JSON；雲端 Agent API、隱私與費用另行決策。網站端狀態遷移由 GitHub #39 追蹤，Intel Mac、Apple Silicon 和 Windows 的瀏覽器驗收分別由 #36–#38 追蹤。部署驗收使用 HTTPS，並明確記錄頁面關閉後不執行背景處理。
 
-跨角色請求必須在 GitHub Issue 中交接。角色負責人可核准其職責範圍內的工作；若執行者需要擴大既有權限，須由專案負責人明確核准。Issue 記錄授權決定，但不會自行擴大權限，也不能覆蓋執行環境的限制。程式與文件變更透過對應 Issue 分支及 Git commit 傳遞。
+跨角色請求可在 GitHub Issue 中交接。角色負責人可核准其職責範圍內的工作；若執行者需要擴大既有權限，須先由專案負責人明確核准，核准可直接在目前對話中給予。Issue 可記錄授權供追蹤，但不會自行授權，也不能覆蓋執行環境的限制。程式與文件變更透過對應 Issue 分支及 Git commit 傳遞。
 
 每個需要修改程式碼或文件的 issue 使用獨立分支。非執行者完成審查後，普通低風險 issue 可由協調者自行合併；涉及正式會議資料、憑證、外部費用、難以復原的刪除或遷移、部署或權限擴張時，先取得專案負責人明確核准。專案目前確認目標為真實音訊分析；分析介面與憑證方案須先決定，並避免將憑證放入前端或測試資料。
 
