@@ -210,6 +210,11 @@ async function verify() {
   assert.equal(captureState.manifest.capture_endpoint_frames, 4);
   assert.equal(captureState.manifest.saved_cursor_frames, 4);
   await assert.rejects(() => indexFailureStore.markMicrophoneCaptureEndpoint(endpointRunId, null, sampleRate), /endpoint/, "null is not a valid confirmed endpoint even when the durable cursor is zero");
+  const endpointDirectory = await indexFailureRoot.getDirectoryHandle("local-stt-stream-v1").then(namespace => namespace.getDirectoryHandle(endpointRunId));
+  endpointDirectory.files.delete("capture-endpoint.json");
+  const legacyEndpoint = await indexFailureStore.markMicrophoneCaptureEndpointUnknown(endpointRunId, sampleRate, "late unknown callback");
+  assert.equal(legacyEndpoint.status, "capture_saved", "a legacy manifest's confirmed endpoint is not downgraded by a late unknown marker");
+  assert.equal(legacyEndpoint.captureEndpoint.endpoint_frames, 4);
   const unknownEndpointRunId = "mic-unknown-endpoint";
   await indexFailureStore.initializeMicrophone(unknownEndpointRunId, { topic_slug: "synthetic", session_id: "unknown-endpoint", sample_rate: sampleRate });
   const unknownEndpointState = await indexFailureStore.markMicrophoneCaptureEndpointUnknown(unknownEndpointRunId, sampleRate, "missing stop-confirm");

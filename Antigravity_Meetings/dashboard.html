@@ -4696,7 +4696,12 @@
               const inferredMs = Math.floor((microphone.inferencePump.inferenceCursorFrames || 0) * 1000 / context.sampleRate);
               const committedMs = Math.floor(run.committedSourceCursorMs || 0);
               const lost = state.lostRange ? `；未保存來源範圍 ${Math.floor(state.lostRange.sourceStartFrame * 1000 / context.sampleRate)}–${Math.floor((state.lostRange.sourceEndFrame ?? state.lostRange.sourceStartFrame) * 1000 / context.sampleRate)} ms` : "";
-              setLocalSttStatus(`麥克風串流${microphone.error ? "已暫停" : "已完成"}：OPFS 保存游標 ${savedMs} ms、辨識讀取游標 ${inferredMs} ms、已提交游標 ${committedMs} ms${lost}。`);
+              if (state.captureStatus === "endpoint_unknown") {
+                microphone.opfsFinalizationStatus = "pending";
+                setLocalSttStatus(`收音已停止，但來源終點未知；OPFS 最後確認保存至 ${savedMs} ms。逐字稿已暫停於讀取 ${inferredMs} ms／提交 ${committedMs} ms；無法判定錄音是否完整或有遺失，run 保留待恢復。`);
+              } else {
+                setLocalSttStatus(`麥克風串流${microphone.error ? "已暫停" : "已完成"}：OPFS 保存游標 ${savedMs} ms、辨識讀取游標 ${inferredMs} ms、已提交游標 ${committedMs} ms${lost}。`);
+              }
             } catch (error) {
               microphone.opfsFinalizationStatus = "failed";
               throw error;
@@ -4717,6 +4722,7 @@
                 capture_saved_stt_draining: "OPFS 原始音訊已保存；逐字稿仍在辨識排空",
                 capture_partial_stt_draining: "OPFS 原始音訊有未保存尾段；逐字稿處理已暫停",
                 paused: "OPFS 麥克風 run 已暫停；逐字稿保留待恢復",
+                pending: "收音終點未知；OPFS 最後確認保存游標已保留，run 待恢復",
                 failed: "OPFS 麥克風收尾失敗；請檢查已確認保存游標"
               })[microphone.opfsFinalizationStatus] || "OPFS 麥克風收尾狀態待確認";
               if (routeStatus) routeStatus.textContent = workspaceTarget

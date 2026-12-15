@@ -625,10 +625,27 @@
           try { priorEndpoint = await readJson(directory, "capture-endpoint.json"); }
           catch (error) { if (error?.name !== "NotFoundError") throw error; }
           const actualFrames = await this.getMicrophonePcmSavedCursor(id);
-          if (priorEndpoint && String(priorEndpoint.recording_id) === id &&
-              ["capture_saved", "capture_partial"].includes(priorEndpoint.status) &&
-              Number.isSafeInteger(priorEndpoint.endpoint_frames)) {
-            return { captureEndpoint: priorEndpoint, actualFrames, status: priorEndpoint.status, confirmedEndpointPreserved: true };
+          const manifestEndpoint = manifest.capture_endpoint_frames;
+          if (manifestEndpoint != null && (!Number.isSafeInteger(manifestEndpoint) || manifestEndpoint < 0)) {
+            throw new Error("Microphone manifest contains an invalid confirmed capture endpoint.");
+          }
+          const sidecarConfirmed = priorEndpoint && String(priorEndpoint.recording_id) === id &&
+            ["capture_saved", "capture_partial"].includes(priorEndpoint.status) &&
+            Number.isSafeInteger(priorEndpoint.endpoint_frames) && priorEndpoint.endpoint_frames >= 0;
+          if (sidecarConfirmed || manifestEndpoint != null) {
+            const endpoint = sidecarConfirmed ? priorEndpoint.endpoint_frames : manifestEndpoint;
+            if (sidecarConfirmed && manifestEndpoint != null && endpoint !== manifestEndpoint) {
+              throw new Error("Microphone manifest and capture endpoint sidecar disagree; refusing to replace either endpoint.");
+            }
+            if (actualFrames > endpoint) throw new Error("Durable microphone PCM extends beyond its previously confirmed endpoint.");
+            const status = actualFrames === endpoint ? "capture_saved" : "capture_partial";
+            const confirmedEndpoint = {
+              schema_version: 1, recording_id: id, status, endpoint_frames: endpoint,
+              durable_cursor_frames: actualFrames, sample_rate: rate,
+              updated_at: new Date().toISOString()
+            };
+            await writeBlob(directory, "capture-endpoint.json", new Blob([JSON.stringify(confirmedEndpoint, null, 2)], { type: "application/json" }));
+            return { captureEndpoint: confirmedEndpoint, actualFrames, status, confirmedEndpointPreserved: true };
           }
           const captureEndpoint = {
             schema_version: 1, recording_id: id, status: "endpoint_unknown", endpoint_frames: null,

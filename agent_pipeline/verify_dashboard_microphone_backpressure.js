@@ -56,6 +56,10 @@ assert.match(source, /onBackpressureWarning:\s*warning\s*=>[\s\S]*?void stopStre
   "a rising OPFS append backlog automatically stops microphone capture through the normal stop-confirm path");
 assert.match(source, /onCaptureSettled:\s*async state\s*=>\s*\{\s*if\s*\(!Number\.isSafeInteger\(state\.endpointFrames\)\s*\|\|\s*state\.endpointFrames\s*<\s*0\)[\s\S]*?markMicrophoneCaptureEndpointUnknown[\s\S]*?markMicrophoneCaptureEndpoint\(/,
   "an unknown Worklet endpoint is persisted and reported as unknown without passing null to the confirmed-endpoint writer");
+assert.match(source, /if\s*\(state\.captureStatus\s*===\s*"endpoint_unknown"\)\s*\{\s*microphone\.opfsFinalizationStatus\s*=\s*"pending";[\s\S]*?收音已停止，但來源終點未知[\s\S]*?\}\s*else\s*\{/,
+  "STT drain completion must preserve the unknown microphone endpoint status and durable cursor in the final user message");
+assert.match(source, /pending:\s*"收音終點未知；OPFS 最後確認保存游標已保留，run 待恢復"/,
+  "the recording route status must continue to identify unknown capture endpoints after STT pauses");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const end = source.indexOf("\n    let localSttPumpActive", start);
