@@ -28,6 +28,13 @@ const REUSE_PROFILE_PATH = process.env.LIVE_STT_PROFILE_PATH
 const FAKE_MIC_WAV = path.join(TEST_ROOT, "local_stt/q4-input-guard/meijia-known-utterance.wav");
 const WAIT_MS = 2700000;
 const NETWORK = new Map();
+const CURRENT_NETWORK_REQUESTS = new Map();
+const TARGET_TYPES = new Map();
+const ATTACHED_TARGET_TYPES = new Map();
+let workerTargetsInstrumented = 0;
+let workerRequestEvents = 0;
+let targetCaptureError = null;
+let targetSetupQueue = Promise.resolve();
 
 let server = null;
 let chrome = null;
@@ -83,20 +90,32 @@ function findChrome() {
   return chromePath;
 }
 
-function addNetworkEvent(method, params) {
+function addNetworkEvent(method, params, sessionId = null) {
+  const sessionKey = sessionId || "page";
+  const targetType = TARGET_TYPES.get(sessionKey) || (sessionId ? "unknown-target" : "page");
   if (method === "Network.requestWillBeSent") {
     const request = params.request || {};
     let host = "unknown";
     try { host = new URL(request.url).hostname; } catch (_) {}
     const header = (name) => Object.entries(request.headers || {}).find(([key]) => key.toLowerCase() === name)?.[1] || null;
-    const key = params.requestId;
-    const prior = NETWORK.get(key) || { host, method: request.method || "unknown", requestContentType: header("content-type"), requestBytes: Number(header("content-length")) || 0, responseContentType: null, responseBytes: 0 };
-    NETWORK.set(key, prior);
+    const baseKey = `${sessionKey}:${params.requestId}`;
+    const priorKey = CURRENT_NETWORK_REQUESTS.get(baseKey);
+    const priorRedirectIndex = priorKey?.includes(":redirect:") ? Number(priorKey.split(":redirect:").at(-1)) || 0 : 0;
+    const redirectIndex = params.redirectResponse && priorKey ? priorRedirectIndex + 1 : 0;
+    const key = redirectIndex ? `${baseKey}:redirect:${redirectIndex}` : baseKey;
+    const item = {
+      host, targetType, method: request.method || "unknown", requestContentType: header("content-type"),
+      requestBytes: Number(header("content-length")) || 0, requestHasBody: request.hasPostData === true,
+      responseContentType: null, responseBytes: 0
+    };
+    NETWORK.set(key, item);
+    CURRENT_NETWORK_REQUESTS.set(baseKey, key);
+    if (["worker", "shared_worker", "service_worker"].includes(targetType)) workerRequestEvents += 1;
   } else if (method === "Network.responseReceived") {
-    const item = NETWORK.get(params.requestId);
+    const item = NETWORK.get(CURRENT_NETWORK_REQUESTS.get(`${sessionKey}:${params.requestId}`));
     if (item) item.responseContentType = params.response?.mimeType || null;
   } else if (method === "Network.dataReceived") {
-    const item = NETWORK.get(params.requestId);
+    const item = NETWORK.get(CURRENT_NETWORK_REQUESTS.get(`${sessionKey}:${params.requestId}`));
     if (item) item.responseBytes += Number(params.dataLength) || 0;
   }
 }
@@ -104,8 +123,8 @@ function addNetworkEvent(method, params) {
 function sanitizedNetworkSummary() {
   const totals = new Map();
   for (const item of NETWORK.values()) {
-    const key = JSON.stringify([item.host, item.method, item.requestContentType, item.responseContentType]);
-    const total = totals.get(key) || { host: item.host, method: item.method, requestContentType: item.requestContentType, responseContentType: item.responseContentType, requestBytes: 0, responseBytes: 0, requests: 0 };
+    const key = JSON.stringify([item.targetType, item.host, item.method, item.requestContentType, item.responseContentType, item.requestHasBody]);
+    const total = totals.get(key) || { targetType: item.targetType, host: item.host, method: item.method, requestContentType: item.requestContentType, requestHasBody: item.requestHasBody, responseContentType: item.responseContentType, requestBytes: 0, responseBytes: 0, requests: 0 };
     total.requestBytes += item.requestBytes; total.responseBytes += item.responseBytes; total.requests += 1;
     totals.set(key, total);
   }
@@ -139,53 +158,6 @@ function createServer() {
       if (req.method === "HEAD") res.end(); else fs.createReadStream(file).pipe(res);
     });
   });
-}
-
-async function connectPage() {
-  const end = Date.now() + WAIT_MS;
-  let target;
-  while (Date.now() < end) {
-    try {
-      const response = await fetch(`http://${HOST}:${CDP_PORT}/json/list`);
-      const targets = await response.json();
-      target = targets.find(item => item.type === "page" && item.url.startsWith(`http://${HOST}:${SITE_PORT}`));
-      if (target) break;
-    } catch (_) {}
-    await delay(100);
-  }
-  if (!target) fail("Timed out waiting for the Chrome CDP page.");
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out connecting to Chrome CDP.")), 10000);
-    socket.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
-    socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error("Could not connect to Chrome CDP.")); }, { once: true });
-  });
-  let id = 0;
-  const pending = new Map();
-  socket.addEventListener("message", event => {
-    const message = JSON.parse(event.data);
-    const entry = pending.get(message.id);
-    if (!entry) return;
-    pending.delete(message.id); clearTimeout(entry.timer);
-    if (message.error) entry.reject(new Error(message.error.message)); else entry.resolve(message.result || {});
-  });
-  socket.addEventListener("close", () => {
-    for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error("Chrome page closed.")); }
-    pending.clear();
-  });
-  const send = (method, params = {}, timeout = 15000) => new Promise((resolve, reject) => {
-    const commandId = ++id;
-    const timer = setTimeout(() => { pending.delete(commandId); reject(new Error(`CDP ${method} timed out.`)); }, timeout);
-    pending.set(commandId, { resolve, reject, timer });
-    socket.send(JSON.stringify({ id: commandId, method, params }));
-  });
-  const evaluate = async (expression, timeout = 20000) => {
-    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, timeout);
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || "Browser evaluation failed.");
-    return result.result?.value;
-  };
-  connection = { send, evaluate, close: () => socket.close() };
-  return connection;
 }
 
 const seedExpression = `(${async function seedMicWorkspace(topic, session, token) {
@@ -282,6 +254,14 @@ async function waitUi(expression, label) {
     if (value) return value;
     const status = await connection.evaluate('document.getElementById("localSttStatus")?.innerText || ""').catch(() => "");
     if (/初始化失敗|WebGPU 故障/u.test(status)) fail(`q4 WebGPU initialization did not succeed while waiting for ${label}: ${status}`);
+    if (label === "active OPFS live microphone stream") {
+      const captureStatus = await connection.evaluate(`(() => {
+        const state=window.__syntheticMicState||null; const grouped={};
+        for (const event of state?.events||[]) { const entry=grouped[event.kind]||{count:0,resolved:0,rejected:0,pending:0,maxElapsedMs:0}; entry.count++; if(event.outcome==="resolved")entry.resolved++;else if(event.outcome==="rejected")entry.rejected++;else entry.pending++; entry.maxElapsedMs=Math.max(entry.maxElapsedMs,event.elapsedMs||0); grouped[event.kind]=entry; }
+        return {status:document.getElementById("recordingRouteStatus")?.innerText||"",syntheticMic:state?{installed:state.installed,getUserMediaCalls:state.getUserMediaCalls,streamCreated:state.streamCreated,getUserMediaReturned:state.getUserMediaReturned,events:grouped,failures:state.events.filter(event=>event.outcome==="rejected").map(({kind,error})=>({kind,error}))}:null,selectedDevice:document.getElementById("micSelector")?.value||null};
+      })()`).catch(error => ({ error: error.message }));
+      if (/麥克風啟動逾時|無法取得麥克風|錄音未開始/u.test(captureStatus.status || "")) fail(`Live microphone did not start while waiting for ${label}: ${JSON.stringify(captureStatus)}`);
+    }
     await delay(200);
   }
   const snapshot = await connection.evaluate(`({ href: location.href, topic: typeof currentTopicSlug === "undefined" ? null : currentTopicSlug, session: typeof currentSessionId === "undefined" ? null : currentSessionId, topics: [...(document.getElementById("topicSelector")?.options || [])].map(option => option.value), sync: document.getElementById("syncText")?.innerText, state: document.getElementById("sessionLoadState")?.innerText, text: document.body.innerText.slice(0, 800) })`).catch(error => ({ error: error.message }));
@@ -390,9 +370,32 @@ async function main() {
   let id = 0; const pending = new Map();
   socket.addEventListener("message", event => {
     const message = JSON.parse(event.data);
+    if (!message.id && message.method === "Target.attachedToTarget") {
+      const attached = message.params || {};
+      const sessionId = attached.sessionId;
+      const targetInfo = attached.targetInfo || {};
+      const targetType = targetInfo.type || "unknown-target";
+      ATTACHED_TARGET_TYPES.set(targetType, (ATTACHED_TARGET_TYPES.get(targetType) || 0) + 1);
+      if (sessionId) TARGET_TYPES.set(sessionId, targetType);
+      targetSetupQueue = targetSetupQueue.then(async () => {
+        try {
+          if (["worker", "shared_worker", "service_worker"].includes(targetType)) {
+            await send("Network.enable", {}, 15000, sessionId);
+            workerTargetsInstrumented += 1;
+          }
+        } catch (error) {
+          targetCaptureError ||= new Error(`Could not enable sanitized network capture for ${targetType}: ${error.message}`);
+        } finally {
+          if (attached.waitingForDebugger) {
+            try { await send("Runtime.runIfWaitingForDebugger", {}, 15000, sessionId); }
+            catch (error) { targetCaptureError ||= new Error(`Could not resume attached ${targetType} target: ${error.message}`); }
+          }
+        }
+      }).catch(error => { targetCaptureError ||= error; });
+    }
     if (!message.id) {
       if (message.method) {
-        addNetworkEvent(message.method, message.params || {});
+        addNetworkEvent(message.method, message.params || {}, message.sessionId || null);
         if (message.method === "Network.requestWillBeSent") {
           let pathname = "";
           try { pathname = new URL(message.params?.request?.url || "").pathname; } catch (_) {}
@@ -405,9 +408,9 @@ async function main() {
     if (message.error) item.reject(new Error(message.error.message)); else item.resolve(message.result || {});
   });
   socket.addEventListener("close", () => { for (const item of pending.values()) item.reject(new Error("Chrome tab closed.")); pending.clear(); });
-  const send = (method, params = {}, timeout = 20000) => new Promise((resolve, reject) => {
+  const send = (method, params = {}, timeout = 20000, sessionId = null) => new Promise((resolve, reject) => {
     const commandId = ++id; const timer = setTimeout(() => { pending.delete(commandId); reject(new Error(`CDP ${method} timed out.`)); }, timeout);
-    pending.set(commandId, { resolve, reject, timer }); socket.send(JSON.stringify({ id: commandId, method, params }));
+    pending.set(commandId, { resolve, reject, timer }); socket.send(JSON.stringify({ id: commandId, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
   const evaluate = async (expression, timeout = 20000) => {
     const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, timeout);
@@ -423,8 +426,30 @@ async function main() {
   const syntheticMicSource = `(() => {
     const mediaDevices = navigator.mediaDevices;
     const nativeGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
+    const state = window.__syntheticMicState = { installed: true, getUserMediaCalls: 0, streamCreated: false, getUserMediaReturned: false, events: [] };
+    const trackPromise = (kind, promise, details = {}) => {
+      const event = { kind, startedAtMs: Math.round(performance.now()), ...details };
+      state.events.push(event);
+      return Promise.resolve(promise).then(value => {
+        event.elapsedMs = Math.round(performance.now() - event.startedAtMs); event.outcome = "resolved"; return value;
+      }, error => {
+        event.elapsedMs = Math.round(performance.now() - event.startedAtMs); event.outcome = "rejected"; event.error = error?.message || String(error); throw error;
+      });
+    };
+    const wrapPromiseMethod = (prototype, method, kind) => {
+      if (!prototype || typeof prototype[method] !== "function") return;
+      const original = prototype[method];
+      prototype[method] = function(...args) { return trackPromise(kind, original.apply(this, args)); };
+    };
+    wrapPromiseMethod(window.AudioContext?.prototype, "resume", "AudioContext.resume");
+    wrapPromiseMethod(window.AudioWorklet?.prototype, "addModule", "AudioWorklet.addModule");
+    wrapPromiseMethod(window.FileSystemDirectoryHandle?.prototype, "getDirectoryHandle", "OPFS.getDirectoryHandle");
+    wrapPromiseMethod(window.FileSystemDirectoryHandle?.prototype, "getFileHandle", "OPFS.getFileHandle");
+    wrapPromiseMethod(window.FileSystemFileHandle?.prototype, "createWritable", "OPFS.createWritable");
+    wrapPromiseMethod(window.FileSystemWritableFileStream?.prototype, "close", "OPFS.close");
     mediaDevices.getUserMedia = async constraints => {
       if (!constraints || !constraints.audio) return nativeGetUserMedia(constraints);
+      window.__syntheticMicState.getUserMediaCalls += 1;
       const response = await fetch("/test_workspace/local_stt/q4-input-guard/meijia-known-utterance.wav", { cache: "no-store" });
       if (!response.ok) throw new Error("Synthetic microphone WAV could not be loaded.");
       const context = new AudioContext();
@@ -433,10 +458,12 @@ async function main() {
       const destination = context.createMediaStreamDestination(); source.connect(destination);
       await context.resume(); source.start();
       const stream = destination.stream;
+      window.__syntheticMicState.streamCreated = stream.getAudioTracks().some(track => track.readyState === "live");
       for (const track of stream.getTracks()) {
         const stop = track.stop.bind(track);
         track.stop = () => { try { stop(); } finally { try { source.stop(); } catch (_) {} void context.close().catch(() => {}); } };
       }
+      window.__syntheticMicState.getUserMediaReturned = true;
       return stream;
     };
   })();`;
@@ -468,9 +495,19 @@ async function main() {
   void loaded; void selected;
   console.log("Dashboard loaded the seeded Browser Temporary Workspace topic/session.");
   await waitUi(`currentTopicSlug === ${JSON.stringify(TOPIC)} && currentSessionId === ${JSON.stringify(SESSION)}`, "the seeded topic/session selection");
+  const syntheticMicInstall = await evaluate("window.__syntheticMicState || null");
+  if (!syntheticMicInstall?.installed) fail("Synthetic getUserMedia adapter was not installed in the Dashboard document.");
+  await send("Target.setAutoAttach", {
+    autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
+    filter: [{ type: "worker", exclude: false }, { type: "shared_worker", exclude: false }, { type: "service_worker", exclude: false }]
+  });
   const startStt = await evaluate(`document.getElementById("btnEnableLocalStt").click(); true`);
   if (!startStt) fail("Dashboard did not accept local STT start.");
   await waitUi("localSttWorkerReady", "pinned q4 worker readiness");
+  await targetSetupQueue;
+  if (targetCaptureError) fail(`Worker network observation incomplete: ${targetCaptureError.message}`);
+  if (!workerTargetsInstrumented) fail("Worker network observation incomplete: no local STT worker target was instrumented.");
+  await send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
   console.log("Pinned q4-configured worker is ready and a WebGPU adapter is available; actual worker backend selection is not captured by this diagnostic.");
   await waitUi("!localSttPumpActive && localSttPending.size === 0 && !recordingTarget", "startup queue idle before microphone capture");
   const start = await evaluate(`document.getElementById("btnRecToggle").click(); true`);
@@ -491,6 +528,9 @@ async function main() {
     return { recordingId:run.recording_id, workerReady:localSttWorkerReady, captureStatus:run.capture_endpoint?.status, endpointFrames:run.capture_endpoint?.endpoint_frames, durableCursorFrames:run.capture_endpoint?.durable_cursor_frames, pcmBytes:source.size, sampleRate:run.manifest.sample_rate, pcmPeak:Number(peak.toFixed(4)), pcmRms:Number(Math.sqrt(sumSquares/Math.max(1,samples.length)).toFixed(4)), pcmNonzeroFrames:nonzeroFrames, checkpointStatus:run.checkpoint.status, pauseReason:run.checkpoint.pause_reason || null, transcriptDurable:run.checkpoint.transcript_durable, transcriptRevision:run.checkpoint.transcript_revision, transcriptRows:transcript.rows.length, windowSeq:run.checkpoint.window_seq, failedWindows:run.checkpoint.failed_windows || [] };
   })()`, "finalized OPFS PCM endpoint and durable transcript checkpoint");
   if (!result || result.pcmBytes <= 0 || result.pcmNonzeroFrames <= 0 || result.endpointFrames !== result.durableCursorFrames || result.captureStatus !== "capture_saved" || result.checkpointStatus !== "finalized" || !result.transcriptDurable || result.transcriptRows <= 0 || result.failedWindows.length) fail(`Live PCM/checkpoint evidence incomplete: ${JSON.stringify(result)}.`);
+  await targetSetupQueue;
+  if (targetCaptureError) fail(`Worker network observation incomplete: ${targetCaptureError.message}`);
+  if (!workerTargetsInstrumented || !workerRequestEvents) fail(`Worker network observation incomplete: instrumented=${workerTargetsInstrumented}, workerRequests=${workerRequestEvents}.`);
   console.log(`PASS: live synthetic capture stopped; OPFS PCM and transcript checkpoint verified: ${JSON.stringify(result)}.`);
 }
 
@@ -510,7 +550,8 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
   finally {
     try { await cleanup(); } catch (error) { failure ||= error; }
   }
-  console.log(`Sanitized page-target network metadata (worker requests are not observed): ${JSON.stringify(sanitizedNetworkSummary())}`);
+  await targetSetupQueue;
+  console.log(`Sanitized page and worker network metadata (hostnames and request metadata only; request/response bodies are never read): ${JSON.stringify({ attachedTargetTypes: Object.fromEntries(ATTACHED_TARGET_TYPES), instrumentedWorkerTargets: workerTargetsInstrumented, workerRequestEvents, requests: sanitizedNetworkSummary(), interpretationLimit: "requestBytes may be zero when Content-Length is absent; this does not prove no upload" })}`);
   if (failure) {
     console.error(`Synthetic live MediaStream diagnostic failed: ${failure.stack || failure.message || failure}`);
     process.exitCode = 1;

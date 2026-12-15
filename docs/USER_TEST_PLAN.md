@@ -46,6 +46,13 @@
 - 為此等待情境新增明確提示後，再以 IAB localhost 實際觸發一次：頁面顯示「等待瀏覽器麥克風授權；若未出現提示，請檢查網站權限或按『取消啟動』。錄音尚未開始。」；按取消後立即回到停止並恢復開始按鈕。這驗證 IAB 權限等待提示和取消復原，不能證明麥克風收到合成聲音或錄音成功。IAB 唯讀權限狀態為 `prompt`，且沒有可操作的原生授權 UI。
 - 2026-12-15 新增並執行 `node scripts/verify_browser_microphone_capture.js` 三次：在 Chrome 159.0.8154.59 headless（此主機 macOS 13.7.6、x86_64）使用 `--use-fake-device-for-media-stream`、`--use-fake-ui-for-media-stream` 及在 `test_workspace/` 暫時生成的 440 Hz WAV。最新一次以全新 profile、未載入 STT 模型，選擇「直接錄音」；Dashboard 於隔離 OPFS 暫存工作區進入錄音中，停止後找到非零 `audio/inbox/seg_001.webm`（800 bytes）。此前兩次為 814、842 bytes。三次皆清除本次合成 topic/session、臨時 Chrome profile 及 WAV，並確認 8765／9222 埠已釋放。這證明無 STT 時可現場收音並將 WebM 分段保存到瀏覽器 OPFS；它是 headless fake-device 的 Dashboard／MediaRecorder／OPFS 整合證據，不代表實體麥克風、原生授權 UI、語音辨識、STT、FSA 或 HTTPS 驗收。本機沒有 `npm`，因此 package script `verify:browser-mic` 未能在本機以 npm 呼叫；等效的 Node 建置與驗證命令已直接通過。
 
+### 2026-12-15 合成現場收音／本機 STT／Worker 網路中繼資料診斷（隔離 headless Chrome）
+
+- `node scripts/diagnose_live_microphone_local_stt.js` 以 `test_workspace/local_stt/q4-input-guard/meijia-known-utterance.wav` 注入合成 `MediaStream`，在隔離 OPFS run 完成 25 秒收音與本機 STT。48 kHz PCM 共 1,206,016 frames（4,824,064 bytes），OPFS durable cursor 與捕捉終點一致；checkpoint `finalized`、transcript durable、revision 5、62 rows、5 windows、0 failed windows。唯一合成 OPFS topic/session 與錄音 run 已清除，固定埠 8765／9222 已釋放。
+- 診斷器透過 CDP 監看頁面與本機 STT Worker，只輸出 target type、hostname、HTTP method、MIME、`hasPostData` 及傳輸 byte 中繼資料；不讀取或保存 request／response body。首次新 profile 模型載入期間觀察到 Worker 對 `huggingface.co` 與 `us.aws.cdn.hf.co` 的 GET，回應傳輸量合計約 764 MB；沒有觀察到 POST。此後同一隔離 profile 的快取執行沒有外部請求。Content-Length 缺席時 request bytes 顯示 0 不能證明無上傳；本次只使用合成 TTS，不能代替 #27 對實際現場音訊路徑的放行證據。
+- 診斷工具必須在 STT Worker 初始化期間啟用 CDP `Target.setAutoAttach`，且在開始麥克風前關閉新 target 附加。先前整段保持附加時，雖 `getUserMedia` 返回並建立音軌，`AudioWorklet.addModule` 約 60 秒後失敗；限制附加範圍後，AudioWorklet 與合成串流正常。這是診斷器隔離設定的修正，不是實體麥克風故障證據。
+- 證據等級：Chrome 159 headless、macOS x86_64、合成音訊的端到端程式整合；不代表桌面 Chrome 原生權限 UI、實體麥克風、自然語音／STT 品質、HTTPS、FSA、Apple Silicon 或 Windows 驗收。
+
 ### 條件式：高階經理唯讀分享體驗
 
 是否將 US-002 納入首發仍由產品範圍決策確認。若納入，使用合成摘要原型評估唯讀分享是否足以區分正式決議、正式風險、AI 風險提示和待升級事項，並能回查來源及理解未提供的負責人／期限。Markdown 匯出已有正式風險、AI 風險提示與待升級項目的產生路徑；原型只評估分享閱讀體驗，不得把它當作匯出功能或資料保存的驗收證據。
