@@ -1946,6 +1946,7 @@
     let mediaRecorder = null;
     let audioChunks = [];
     let isRecordingActive = false;
+    let deferredRecordingRouteMessages = [];
     let isAudioImportActive = false;
     let localSttWorker = null;
     let localSttWorkerReady = false;
@@ -2481,8 +2482,7 @@
         ? browserTemporaryWorkspaceStatus(grantedRoot)
         : `本機工作區已連結 (${rootDirHandle.name})`;
       document.getElementById("syncDot").style.background = "var(--badge-confirmed-text)";
-      const routeStatus = document.getElementById("recordingRouteStatus");
-      if (routeStatus && !activeStreamingMicrophone && !isRecordingActive) routeStatus.textContent = `錄音將保存至 ${rootDirHandle.name} · ${currentTopicSlug}/${currentSessionId}`;
+      refreshRecordingRouteStatus();
       if (currentTopicSlug && currentSessionId) {
         await resolveCurrentSessionInboxHandle();
         loadCurrentSession();
@@ -3166,6 +3166,20 @@
       return recordingTarget ? `錄音歸屬 ${recordingTarget.topicSlug}/${recordingTarget.sessionId}` : "";
     }
 
+    function refreshRecordingRouteStatus(previousCaptureMessage = "") {
+      const routeStatus = document.getElementById("recordingRouteStatus");
+      if (previousCaptureMessage) deferredRecordingRouteMessages.push(previousCaptureMessage);
+      if (!routeStatus || activeStreamingMicrophone || isRecordingActive || recordingTarget || recordingStopEventPending || recordingFinalizing || failedRecordingSave) return;
+      const captureMessage = deferredRecordingRouteMessages.splice(0).join("；");
+      if (!rootDirHandle) {
+        const destination = "錄音目的地尚未就緒；請先初始化瀏覽器暫存工作區或選擇本機工作區";
+        routeStatus.textContent = captureMessage ? `${captureMessage}；${destination}` : destination;
+        return;
+      }
+      const destination = `錄音將保存至 ${rootDirHandle.name} · ${currentTopicSlug || "（未選主題）"}/${currentSessionId || "（未選場次）"}`;
+      routeStatus.textContent = captureMessage ? `${captureMessage}；${destination}` : destination;
+    }
+
     function refreshRecordingStatusUI() {
       const status = document.getElementById("recTimerText");
       if (!status) return;
@@ -3234,7 +3248,8 @@
       const saved = await saveRecordingChunk(failed.blob, failed.target, failed.isFinalChunk);
       if (saved) {
         showToast(`✅ 已重試保存至 ${failed.target.topicSlug}/${failed.target.sessionId}。`);
-        finishRecordingIfResolved();
+        if (recordingTarget || recordingFinalizing) finishRecordingIfResolved();
+        else refreshRecordingStatusUI();
       }
     }
 
@@ -3243,9 +3258,13 @@
         refreshRecordingStatusUI();
         return;
       }
+      const completedTarget = recordingTarget;
       recordingTarget = null;
       recordingFinalizing = false;
       refreshRecordingStatusUI();
+      refreshRecordingRouteStatus(completedTarget
+        ? `本次錄音 ${completedTarget.topicSlug}/${completedTarget.sessionId} 的分段已全部保存`
+        : "");
     }
 
     function chunkNumberFromName(name) {
@@ -4725,13 +4744,15 @@
                 pending: "收音終點未知；OPFS 最後確認保存游標已保留，run 待恢復",
                 failed: "OPFS 麥克風收尾失敗；請檢查已確認保存游標"
               })[microphone.opfsFinalizationStatus] || "OPFS 麥克風收尾狀態待確認";
-              if (routeStatus) routeStatus.textContent = workspaceTarget
-                ? `${opfsRouteLabel}；${microphone.workspaceArchiveError
-                  ? `工作區分段保存失敗：${microphone.workspaceArchiveError.message || microphone.workspaceArchiveError}`
-                  : microphone.workspaceArchiveSettled
-                    ? `工作區音訊分段已保存至 ${workspaceTarget.rootHandle.name}`
-                    : "工作區音訊分段仍在收尾"}`
-                : `${opfsRouteLabel}；來源留在瀏覽器 OPFS 暫存區`;
+              if (workspaceTarget && microphone.workspaceArchiveError) {
+                refreshRecordingRouteStatus(`本次錄音 ${topicSlug}/${sessionId} 的工作區分段保存失敗：${microphone.workspaceArchiveError.message || microphone.workspaceArchiveError}`);
+              } else if (workspaceTarget && microphone.workspaceArchiveSettled) {
+                refreshRecordingRouteStatus(`本次錄音 ${topicSlug}/${sessionId} 的工作區音訊分段已保存至 ${workspaceTarget.rootHandle.name}`);
+              } else if (workspaceTarget && routeStatus) {
+                routeStatus.textContent = `${opfsRouteLabel}；${topicSlug}/${sessionId} 的工作區音訊分段仍在收尾`;
+              } else {
+                refreshRecordingRouteStatus(`${opfsRouteLabel}；來源留在瀏覽器 OPFS 暫存區 · ${topicSlug}/${sessionId}`);
+              }
               document.getElementById("btnStartStreamingMicrophone").disabled = !localSttEnabled || !localSttWorkerReady;
               document.getElementById("btnStopStreamingMicrophone").disabled = true;
               refreshRecordingStatusUI();
@@ -4817,7 +4838,6 @@
         workspaceArchiveStop.then(archiveOutcome => {
           microphone.workspaceArchiveSettled = true;
           const archiveResult = archiveOutcome?.error ? { error: archiveOutcome.error } : archiveOutcome?.result || {};
-          const routeStatus = document.getElementById("recordingRouteStatus");
           const opfsLabel = ({
             recording: "麥克風 OPFS 正在錄音",
             stopping: "麥克風 OPFS 收尾中",
@@ -4828,14 +4848,12 @@
           })[microphone.opfsFinalizationStatus] || "麥克風 OPFS 狀態未知";
           if (archiveResult.error) {
             microphone.workspaceArchiveError = archiveResult.error;
-            if (routeStatus && (!activeStreamingMicrophone || activeStreamingMicrophone === microphone)) {
-              routeStatus.textContent = `${opfsLabel}；工作區音訊分段保存失敗：${archiveResult.error.message || archiveResult.error}`;
-            }
+            refreshRecordingRouteStatus(`本次錄音 ${microphone.topicSlug}/${microphone.sessionId} 的工作區音訊分段保存失敗：${archiveResult.error.message || archiveResult.error}`);
             if ((!activeStreamingMicrophone || activeStreamingMicrophone === microphone) && !["stopping", "pending"].includes(microphone.opfsFinalizationStatus)) {
               setLocalSttStatus(`${opfsLabel}；工作區音訊分段保存有錯誤：${archiveResult.error.message || archiveResult.error}`);
             }
-          } else if (routeStatus && (!activeStreamingMicrophone || activeStreamingMicrophone === microphone)) {
-            routeStatus.textContent = `${opfsLabel}；工作區音訊分段已保存至 ${microphone.workspaceTarget?.rootHandle?.name || "所選工作區"}`;
+          } else {
+            refreshRecordingRouteStatus(`本次錄音 ${microphone.topicSlug}/${microphone.sessionId} 的工作區音訊分段已保存至 ${microphone.workspaceTarget?.rootHandle?.name || "所選工作區"}`);
           }
         });
       }
@@ -5799,6 +5817,7 @@
         : "";
       currentInboxHandle = null;
       refreshRecordingStatusUI();
+      refreshRecordingRouteStatus();
       resolveCurrentSessionInboxHandle();
       renderSessionSelector();
       refreshStreamRunHistory().catch(error => console.warn("OPFS run 清單載入失敗:", error));
@@ -5811,6 +5830,7 @@
       currentSessionId = newSessionId;
       currentInboxHandle = null;
       refreshRecordingStatusUI();
+      refreshRecordingRouteStatus();
       resolveCurrentSessionInboxHandle();
       refreshStreamRunHistory().catch(error => console.warn("OPFS run 清單載入失敗:", error));
       refreshDashboardData(true);

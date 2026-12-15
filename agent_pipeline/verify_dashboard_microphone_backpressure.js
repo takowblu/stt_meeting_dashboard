@@ -60,6 +60,10 @@ assert.match(source, /if\s*\(state\.captureStatus\s*===\s*"endpoint_unknown"\)\s
   "STT drain completion must preserve the unknown microphone endpoint status and durable cursor in the final user message");
 assert.match(source, /pending:\s*"收音終點未知；OPFS 最後確認保存游標已保留，run 待恢復"/,
   "the recording route status must continue to identify unknown capture endpoints after STT pauses");
+assert.match(html, /if\s*\(activeStreamingMicrophone\s*===\s*microphone\)\s*activeStreamingMicrophone\s*=\s*null;[\s\S]*?refreshRecordingRouteStatus\(\)/,
+  "after streaming capture finalization, the route returns to the currently selected next recording destination");
+assert.match(html, /refreshRecordingRouteStatus\(`本次錄音\s*\$\{microphone\.topicSlug\}\/\$\{microphone\.sessionId\}[^`]*工作區音訊分段已保存/,
+  "workspace archive completion preserves the completed recording outcome and next destination");
 assert.match(html, /src="\.\/local_stt_microphone_capture\.js"/, "the Dashboard loads the ordered capture coordinator");
 const start = source.indexOf("    function assertStreamingMicrophoneStartupCurrent(");
 const end = source.indexOf("\n    let localSttPumpActive", start);
