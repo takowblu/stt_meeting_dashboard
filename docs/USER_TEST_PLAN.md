@@ -53,6 +53,14 @@
 - 診斷工具必須在 STT Worker 初始化期間啟用 CDP `Target.setAutoAttach`，且在開始麥克風前關閉新 target 附加。先前整段保持附加時，雖 `getUserMedia` 返回並建立音軌，`AudioWorklet.addModule` 約 60 秒後失敗；限制附加範圍後，AudioWorklet 與合成串流正常。這是診斷器隔離設定的修正，不是實體麥克風故障證據。
 - 證據等級：Chrome 159 headless、macOS x86_64、合成音訊的端到端程式整合；不代表桌面 Chrome 原生權限 UI、實體麥克風、自然語音／STT 品質、HTTPS、FSA、Apple Silicon 或 Windows 驗收。
 
+### 2026-12-16 桌面 Chrome 麥克風／OPFS 重載（localhost）
+
+- 環境：使用者安裝的桌面 Chrome 159.0.8154.59；macOS 13.7.6、x86_64；測試網站為 `http://127.0.0.1:8765/dist/index.html`。使用 Chrome 內建麥克風，資料只寫入此 Chrome 的 Browser Temporary Workspace，未選擇 FSA 目錄。
+- 合成主題／場次：`codex-live-mic-qa-20261216`／`2026-12-15_kickoff`。從 `test_workspace/mic-loopback-audio.html` 播放 8 秒 440 Hz 合成音；測試頁回報播放完成。Dashboard 停止錄音後顯示 OPFS 原始音訊保存至 21,840 ms、已切出 1 段，run `run-d7d8bffa-0241-4d45-a98c-83a7b306a9f2` 顯示 `finalized`。這是桌面 Chrome 實際麥克風與 OPFS UI 路徑證據；沒有直接比對保存音訊位元或證明內建麥克風收到特定播放波形。
+- 重載後，合成主題、場次及 OPFS run 仍列出；載入該 live-stream run 顯示 revision 5、0 列。重新啟用本機 STT 後，Queue 顯示 1 完成，逐字稿區恢復 8 筆本機 STT 草稿，顯示時間均為 `00:00:29`；模型工作完成後已停用 STT。這證明 run 清單與辨識草稿能在本機重載後找回，但未量測 VRAM。
+- 音訊是純音而非自然語音。辨識草稿出現「字／幕／志／願／者／楊／茜／茜」，且顯示時間超過 21,840 ms 錄音長度；記為需調查的合成測試觀察，不作為 ASR 品質結論，也不能替代 #23 的授權自然語音盲測。live-stream revision 的 0 列亦不能單獨證明逐字稿遺失，因本次輸入不是語音。
+- 尚未驗收：自然語音與逐字稿來源時間對齊、HTTPS 部署、FSA 目錄、#27 音訊外傳網路證據、#23 品質 pilot、VRAM 釋放數值、Apple Silicon 及 Windows。此 localhost 合成回授結果不能宣稱完整產品或跨平台驗收通過。
+
 ### 條件式：高階經理唯讀分享體驗
 
 是否將 US-002 納入首發仍由產品範圍決策確認。若納入，使用合成摘要原型評估唯讀分享是否足以區分正式決議、正式風險、AI 風險提示和待升級事項，並能回查來源及理解未提供的負責人／期限。Markdown 匯出已有正式風險、AI 風險提示與待升級項目的產生路徑；原型只評估分享閱讀體驗，不得把它當作匯出功能或資料保存的驗收證據。
