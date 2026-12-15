@@ -3170,7 +3170,9 @@
       const status = document.getElementById("recTimerText");
       if (!status) return;
       const owner = recordingOwnerText();
-      if (activeStreamingMicrophone?.stopRequested) status.textContent = `收音已停止；OPFS 正在保存並完成辨識排空 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
+      if (activeStreamingMicrophone?.stopRequested && activeStreamingMicrophone.capture?.state?.finalizationPending) status.textContent = `收音已停止；OPFS 收尾待確認，保存狀態未知 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
+      else if (activeStreamingMicrophone?.stopRequested && ["capture_saved_stt_draining", "capture_partial_stt_draining"].includes(activeStreamingMicrophone.opfsFinalizationStatus)) status.textContent = `收音已停止；${activeStreamingMicrophone.opfsFinalizationStatus === "capture_saved_stt_draining" ? "OPFS 音訊已保存" : "OPFS 音訊有未保存尾段"}；逐字稿仍在辨識排空 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
+      else if (activeStreamingMicrophone?.stopRequested) status.textContent = `收音已停止；OPFS 正在保存並完成辨識排空 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
       else if (activeStreamingMicrophone) status.textContent = `OPFS 暫存錄音中 · ${activeStreamingMicrophone.topicSlug}/${activeStreamingMicrophone.sessionId}`;
       else if (activeMicrophoneStartAttempt?.getUserMediaPending) status.textContent = "等待瀏覽器麥克風授權；若未出現提示，請檢查網站權限或按「取消啟動」。錄音尚未開始。";
       else if (microphoneStartCleanupPending) status.textContent = "已取消錄音；正在釋放麥克風與保存資源…";
@@ -4165,7 +4167,14 @@
       for (const run of streamRunHistory) {
         const option = document.createElement("option");
         option.value = run.recording_id;
-        option.textContent = `${run.manifest?.source_name || "M4A"} · ${run.recording_id} · ${run.checkpoint?.status || "未完成"}`;
+        const finalizationLabel = run.finalization_pending
+          ? `OPFS 收尾待確認 · 已保存 ${Math.floor(Number(run.finalization?.durable_cursor_frames || 0) * 1000 / Number(run.manifest?.sample_rate || run.finalization?.sample_rate || 1))} ms`
+          : run.capture_saved_stt_draining
+            ? `原始音訊已保存 · 待完成逐字稿 (${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames ?? run.manifest?.saved_cursor_frames ?? 0) * 1000 / Number(run.manifest?.sample_rate || run.capture_endpoint?.sample_rate || 1))} ms)`
+            : run.capture_partial_stt_draining
+              ? `原始音訊僅保存至 ${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames ?? run.manifest?.saved_cursor_frames ?? 0) * 1000 / Number(run.manifest?.sample_rate || run.capture_endpoint?.sample_rate || 1))} ms · 待處理已保存部分`
+              : run.checkpoint?.status || "未完成";
+        option.textContent = `${run.manifest?.source_name || (run.manifest?.source_kind === "microphone_pcm" ? "麥克風錄音" : "M4A")} · ${run.recording_id} · ${finalizationLabel}`;
         select.appendChild(option);
       }
       if (streamRunHistory.some(run => run.recording_id === selectedRecordingId)) select.value = selectedRecordingId;
@@ -4179,7 +4188,11 @@
         if (run.manifest?.topic_slug !== currentTopicSlug || run.manifest?.session_id !== currentSessionId) throw new Error("此 OPFS run 不屬於目前選取的主題／場次，拒絕載入。");
         const snapshot = await window.LocalSttStream.createOpfsRunStore().loadTranscript(recordingId, run.transcript_revision);
         renderStreamTranscript(snapshot, `已載入 revision ${snapshot.transcript_revision}`, run.manifest);
-        setLocalSttStatus(`已從 OPFS 載入 ${recordingId}；尚未啟動模型或重跑音訊。`);
+        setLocalSttStatus(run.finalization_pending
+          ? `已載入 ${recordingId} 的逐字稿 revision ${snapshot.transcript_revision}；該麥克風 run 的 OPFS 收尾仍待核對，保存狀態未知。`
+          : run.capture_saved_stt_draining
+            ? `已載入 ${recordingId}；原始音訊已保存至 ${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames ?? run.manifest?.saved_cursor_frames ?? 0) * 1000 / Number(run.manifest?.sample_rate || run.capture_endpoint?.sample_rate || 1))} ms，逐字稿待完成。`
+            : `已從 OPFS 載入 ${recordingId}；尚未啟動模型或重跑音訊。`);
       } catch (error) { setLocalSttStatus(`無法載入 OPFS 逐字稿：${error.message || error}`); }
     }
 
@@ -4342,7 +4355,6 @@
       try {
         const manifest = runInfo.manifest || {};
         runIdentity = manifest;
-        if (manifest.source_kind !== "file") throw new Error(`此切片僅支援恢復檔案來源 run；來源類型為 ${manifest.source_kind || "unknown"}。`);
         if (manifest.topic_slug !== currentTopicSlug || manifest.session_id !== currentSessionId) throw new Error("請切換至原始主題／場次後再恢復此 run。");
         const checkpoint = await store.loadCheckpoint(recordingId);
         if (String(checkpoint.recording_id) !== String(recordingId)) throw new Error("檢查點 recording_id 與來源 run 不符。");
@@ -4351,6 +4363,37 @@
         if (Number(initialSnapshot.window_seq) !== Number(checkpoint.window_seq)) throw new Error("OPFS transcript revision and checkpoint window_seq do not match; refusing to skip or duplicate audio.");
         const cursorMs = Math.max(0, Number(checkpoint.source_cursor_ms) || 0);
         const startAtMs = Math.max(0, cursorMs - windowLeftContextMs());
+        if (manifest.source_kind === "microphone_pcm") {
+          activeStreamAbortController = new AbortController();
+          renderStreamTranscript(initialSnapshot, "從 OPFS 麥克風 PCM 檢查點恢復中", manifest);
+          const recovered = await window.LocalSttStream.recoverMicrophonePcmRun({
+            store, recordingId, manifest, checkpoint, initialSnapshot,
+            finalizationMarker: runInfo.finalization_pending ? runInfo.finalization : null,
+            captureEndpoint: runInfo.capture_endpoint || null,
+            leftContextMs: windowLeftContextMs(), signal: activeStreamAbortController.signal,
+            isCurrentScope: () => currentTopicSlug === manifest.topic_slug && currentSessionId === manifest.session_id,
+            createRun: resume => {
+              run = createStreamingRun(recordingId, resume, manifest);
+              activeStreamRun = run;
+              localSttStreamingActive = true;
+              return run;
+            },
+            onProgress: progress => setLocalSttStatus(`麥克風 OPFS 恢復：已讀取 ${progress.readCursorFrames} / ${progress.durableFrames} frame；每次最多載入 1 秒 PCM。`)
+          });
+          renderStreamTranscript(recovered.snapshot, recovered.status === "finalized" ? "已從確認終點恢復完成" : "已恢復可驗證音訊；錄音來源終點待確認", manifest);
+          if (recovered.status === "finalized") {
+            setLocalSttStatus(`麥克風 OPFS run ${recordingId} 已處理至已確認來源終點；逐字稿保留於瀏覽器暫存區。`);
+          } else if (recovered.status === "paused_with_unsaved_tail") {
+            const startMs = Math.floor(recovered.durableFrames * 1000 / recovered.sampleRate);
+            const endMs = Math.floor(recovered.endpointFrames * 1000 / recovered.sampleRate);
+            setLocalSttStatus(`麥克風 OPFS 已恢復至 ${startMs} ms；已確認終點為 ${endMs} ms，未保存範圍 ${startMs}–${endMs} ms。`);
+          } else {
+            setLocalSttStatus(`麥克風 OPFS 已恢復 ${Math.floor(recovered.durableFrames * 1000 / recovered.sampleRate)} ms 可驗證音訊；分頁中斷前的完整終點未知，未將其標示為完整錄音。`);
+          }
+          await refreshStreamRunHistory();
+          return;
+        }
+        if (manifest.source_kind !== "file") throw new Error(`不支援恢復此來源類型：${manifest.source_kind || "unknown"}。`);
         const source = await store.readSource(recordingId);
         activeStreamAbortController = new AbortController();
         run = createStreamingRun(recordingId, { initialSnapshot, startCursorMs: cursorMs, startBufferMs: startAtMs, startWindowSeq: Number(checkpoint.window_seq) || 0 }, manifest);
@@ -4489,9 +4532,9 @@
       let workspaceArchive = null;
       const workletSource = [
         "class LocalSttPcmStream extends AudioWorkletProcessor {",
-        "  constructor() { super(); this.capacity = Math.max(sampleRate * 10, 4096); this.buffer = new Float32Array(this.capacity); this.head = 0; this.length = 0; this.pending = false; this.active = true; this.finishing = false; this.failed = false; this.receivedFrames = 0; this.flushedFrames = 0; this.port.onmessage = event => { if (event.data?.type === 'ack') { this.pending = false; this.flush(); } if (event.data?.type === 'stop') { this.finishing = true; this.flush(); } if (event.data?.type === 'abort') { const start = Number.isSafeInteger(event.data.sourceStartFrame) ? event.data.sourceStartFrame : this.flushedFrames; this.pending = false; this.finishing = true; this.active = false; this.length = 0; this.port.postMessage({ type: 'aborted', sourceStartFrame: start, sourceEndFrame: this.receivedFrames }); } }; }",
-        "  enqueue(input) { if (!input?.length || this.finishing || this.failed) return; const start = this.receivedFrames; this.receivedFrames += input.length; if (input.length > this.capacity - this.length) { if (!this.failed) this.port.postMessage({ type: 'error', sourceStartFrame: start, sourceEndFrame: this.receivedFrames, message: '麥克風擷取緩衝已滿；本輸入區塊未保存，正在停止並排空先前已接收音訊。' }); this.failed = true; this.finishing = true; this.flush(); return; } const tail = (this.head + this.length) % this.capacity; const first = Math.min(input.length, this.capacity - tail); this.buffer.set(input.subarray(0, first), tail); if (first < input.length) this.buffer.set(input.subarray(first), 0); this.length += input.length; this.flush(); }",
-        "  flush() { if (this.pending) return; const count = this.length >= sampleRate ? sampleRate : (this.finishing ? this.length : 0); if (count > 0) { const chunk = new Float32Array(count); const first = Math.min(count, this.capacity - this.head); chunk.set(this.buffer.subarray(this.head, this.head + first)); if (first < count) chunk.set(this.buffer.subarray(0, count - first), first); this.head = (this.head + count) % this.capacity; this.length -= count; const sourceStartFrame = this.flushedFrames; this.flushedFrames += count; this.pending = true; this.port.postMessage({ type: 'pcm', sourceStartFrame, sourceEndFrame: this.flushedFrames, samples: chunk.buffer, sampleRate }, [chunk.buffer]); return; } if (this.finishing && this.length === 0 && this.active) { this.active = false; this.port.postMessage({ type: 'drained' }); } }",
+        "  constructor() { super(); this.capacity = Math.max(sampleRate * 10, 4096); this.highWatermark = Math.floor(this.capacity * 0.8); this.buffer = new Float32Array(this.capacity); this.head = 0; this.length = 0; this.pending = false; this.backpressureWarningSent = false; this.active = true; this.finishing = false; this.finishConfirmed = false; this.failed = false; this.lostStartFrame = null; this.receivedFrames = 0; this.flushedFrames = 0; this.port.onmessage = event => { if (event.data?.type === 'ack') { this.pending = false; this.flush(); } if (event.data?.type === 'stop-confirm' && !this.finishConfirmed) { this.finishConfirmed = true; this.finishing = true; this.port.postMessage({ type: 'endpoint-confirmed', sourceEndFrame: this.receivedFrames }); this.flush(); } if (event.data?.type === 'abort') { this.failed = true; this.lostStartFrame = Number.isSafeInteger(event.data.sourceStartFrame) ? event.data.sourceStartFrame : this.flushedFrames; this.pending = false; this.length = 0; this.head = 0; } }; }",
+        "  enqueue(input) { if (!input?.length || this.finishConfirmed || !this.active) return; const start = this.receivedFrames; this.receivedFrames += input.length; if (this.failed) return; if (input.length > this.capacity - this.length) { this.failed = true; this.lostStartFrame = start; this.port.postMessage({ type: 'error', sourceStartFrame: start, sourceEndFrame: this.receivedFrames, message: '麥克風擷取緩衝已滿；本輸入區塊未保存，正在停止並排空先前已接收音訊。' }); this.flush(); return; } const tail = (this.head + this.length) % this.capacity; const first = Math.min(input.length, this.capacity - tail); this.buffer.set(input.subarray(0, first), tail); if (first < input.length) this.buffer.set(input.subarray(first), 0); this.length += input.length; if (!this.backpressureWarningSent && this.length >= this.highWatermark) { this.backpressureWarningSent = true; this.port.postMessage({ type: 'backpressure-warning', sourceStartFrame: this.flushedFrames, sourceEndFrame: this.receivedFrames, bufferedFrames: this.length, highWatermarkFrames: this.highWatermark, capacityFrames: this.capacity }); } this.flush(); }",
+        "  flush() { if (this.pending) return; const count = this.length >= sampleRate ? sampleRate : (this.finishing ? this.length : 0); if (count > 0) { const chunk = new Float32Array(count); const first = Math.min(count, this.capacity - this.head); chunk.set(this.buffer.subarray(this.head, this.head + first)); if (first < count) chunk.set(this.buffer.subarray(0, count - first), first); this.head = (this.head + count) % this.capacity; this.length -= count; const sourceStartFrame = this.flushedFrames; this.flushedFrames += count; this.pending = true; this.port.postMessage({ type: 'pcm', sourceStartFrame, sourceEndFrame: this.flushedFrames, samples: chunk.buffer, sampleRate }, [chunk.buffer]); return; } if (this.finishConfirmed && this.failed && this.length === 0 && this.active) { this.active = false; this.port.postMessage({ type: 'aborted', sourceStartFrame: this.lostStartFrame ?? this.flushedFrames, sourceEndFrame: this.receivedFrames }); return; } if (this.finishConfirmed && this.finishing && this.length === 0 && this.active) { this.active = false; this.port.postMessage({ type: 'drained' }); } }",
         "  process(inputs, outputs) { for (const output of outputs) for (const channel of output) channel.fill(0); if (!this.active) return false; if (!this.finishing) this.enqueue(inputs[0]?.[0]); return true; }",
         "}",
         "registerProcessor('local-stt-pcm-stream', LocalSttPcmStream);"
@@ -4501,12 +4544,12 @@
         if (currentTopicSlug !== topicSlug || currentSessionId !== sessionId || !isCurrentSessionModelReady()) {
           throw new Error("麥克風啟動期間場次已變更；未建立暫存 run，請確認目前場次後重試。");
         }
+        context = new AudioContext();
+        startAttempt.context = context;
         stream = await requestMicrophoneStream(startAttempt, { audio: deviceId ? { deviceId: { exact: deviceId } } : true });
         assertStreamingMicrophoneStartupCurrent(startupGeneration, topicSlug, sessionId, workspaceTarget, startAttempt);
-        if (workspaceTarget) workspaceArchive = createWorkspaceArchiveCapture(stream, workspaceTarget);
-        context = new AudioContext();
         startAttempt.stream = stream;
-        startAttempt.context = context;
+        if (workspaceTarget) workspaceArchive = createWorkspaceArchiveCapture(stream, workspaceTarget);
         const abortController = new AbortController();
         startAttempt.abortController = abortController;
         activeStreamAbortController = abortController;
@@ -4523,7 +4566,7 @@
         const startupToken = `mic-start-${startAttempt.id}-${recordingId}`;
         startAttempt.startupToken = startupToken;
         await waitForMicrophoneStartStep(startAttempt, store.initializeMicrophone(recordingId, {
-          topic_slug: topicSlug, session_id: sessionId, startup_token: startupToken,
+          topic_slug: topicSlug, session_id: sessionId, startup_token: startupToken, sample_rate: context.sampleRate,
           ...(workspaceTarget ? { workspace_name: workspaceTarget.rootHandle.name, archive_kind: "webm_segments" } : {})
         }), () => store.discardEmptyMicrophoneRun(recordingId, {
           startup_token: startupToken, topic_slug: topicSlug, session_id: sessionId
@@ -4535,7 +4578,7 @@
         destination = context.createMediaStreamDestination();
         source.connect(node);
         node.connect(destination);
-        microphone = { stream, context, node, source, destination, run, store, recordingId, topicSlug, sessionId, savedCursorFrames: 0, lostRange: null, error: null, stopRequested: false, capture: null, inferencePump: null, workspaceArchive: null };
+        microphone = { stream, context, node, source, destination, run, store, recordingId, topicSlug, sessionId, workspaceTarget, savedCursorFrames: 0, lostRange: null, error: null, stopRequested: false, opfsFinalizationStatus: "recording", capture: null, inferencePump: null, workspaceArchive: null };
         if (workspaceTarget) {
           recordingTarget = workspaceTarget;
           chunkCounter = 0;
@@ -4560,15 +4603,69 @@
           isCurrentScope: () => currentTopicSlug === topicSlug && currentSessionId === sessionId,
           getCommittedCursorMs: () => run.committedSourceCursorMs || 0,
           onSavedCursor: cursor => { microphone.savedCursorFrames = cursor; },
+          getDurableCursor: () => store.getMicrophonePcmSavedCursor(recordingId),
+          onCaptureSettled: async state => {
+            const result = await store.markMicrophoneCaptureEndpoint(recordingId, state.endpointFrames, context.sampleRate);
+            microphone.opfsFinalizationStatus = state.captureStatus === "capture_saved" ? "capture_saved_stt_draining" : "capture_partial_stt_draining";
+            setLocalSttStatus(state.captureStatus === "capture_saved"
+              ? `麥克風原始音訊已保存至 ${Math.floor(result.actualFrames * 1000 / context.sampleRate)} ms；逐字稿待完成。`
+              : `麥克風原始音訊已保存至 ${Math.floor(result.actualFrames * 1000 / context.sampleRate)} ms；已確認終點 ${Math.floor(Number(state.endpointFrames) * 1000 / context.sampleRate)} ms。`);
+            if (result.manifestError) setLocalSttStatus(`麥克風音訊終點已保存在 OPFS 恢復記錄；manifest 索引更新失敗，稍後恢復時將依終點記錄核對：${result.manifestError.message || result.manifestError}`);
+            refreshRecordingStatusUI();
+            await refreshStreamRunHistory();
+            return result;
+          },
           onPersistenceError: error => setLocalSttStatus(`麥克風保存失敗：${error.message || error}；已停止，未保存區塊不會宣稱可恢復。`),
           onSavedBlockError: error => setLocalSttStatus(`來源區塊已保存，但 manifest 更新失敗：${error.message || error}；已停止並保留 OPFS 音訊。`),
           onWorkletError: error => setLocalSttStatus(error.message),
+          onBackpressureWarning: warning => {
+            const bufferedMs = Math.floor(Number(warning.bufferedFrames) * 1000 / context.sampleRate);
+            const watermarkMs = Math.floor(Number(warning.highWatermarkFrames) * 1000 / context.sampleRate);
+            setLocalSttStatus(`OPFS 寫入落後至麥克風緩衝預警水位（${bufferedMs}/${watermarkMs} ms）；正在停止收音並排空已接收音訊，保存狀態會依實際 OPFS 寫入確認。`);
+            void stopStreamingMicrophone().catch(error => setLocalSttStatus(`緩衝預警後停止收音未能完成：${error.message || error}；請檢查 OPFS run 狀態。`));
+          },
           onStop: error => { microphone.error = error; void stopStreamingMicrophone(error); },
+          onFinalizationPending: state => {
+            const endpointFrames = Number.isSafeInteger(state.endpointFrames) ? state.endpointFrames : null;
+            const durableCursorFrames = Number.isSafeInteger(state.savedCursorFrames) ? state.savedCursorFrames : 0;
+            const pendingRange = {
+              // Every frame after the durable cursor is uncertain, including queued
+              // blocks behind the currently in-flight append.
+              sourceStartFrame: durableCursorFrames,
+              sourceEndFrame: endpointFrames
+            };
+            setLocalSttStatus(`收音已停止，但 30 秒內未完成 OPFS 收尾；保存結果未知。最後確認保存至 ${Math.floor(durableCursorFrames * 1000 / context.sampleRate)} ms，來源終點 ${Number.isSafeInteger(endpointFrames) ? `${Math.floor(endpointFrames * 1000 / context.sampleRate)} ms` : "尚未回報"}。請保持此分頁開啟；系統不會把逾時當成保存成功或資料遺失。`);
+            const routeStatus = document.getElementById("recordingRouteStatus");
+            if (routeStatus) routeStatus.textContent = `麥克風 OPFS 收尾待確認；最後確認保存至 ${Math.floor(durableCursorFrames * 1000 / context.sampleRate)} ms，來源終點 ${Number.isSafeInteger(endpointFrames) ? `${Math.floor(endpointFrames * 1000 / context.sampleRate)} ms` : "未知"}。`;
+            const snapshot = run.snapshot();
+            const marker = store.saveFinalizationPending(recordingId, {
+              source_endpoint_frames: endpointFrames,
+              durable_cursor_frames: durableCursorFrames,
+              sample_rate: context.sampleRate,
+              pending_range: pendingRange,
+              checkpoint_window_seq: snapshot.window_seq,
+              transcript_revision: snapshot.transcript_revision,
+              reason: String(state.error?.message || "OPFS microphone finalization exceeded the 30-second response deadline")
+            });
+            microphone.opfsFinalizationStatus = "pending";
+            marker.then(() => {
+              if (activeStreamingMicrophone === microphone && microphone.stopRequested && endpointFrames !== null) {
+                setLocalSttStatus(`麥克風 run ${recordingId} 仍在等待 OPFS 收尾；已保存 pending 標記。已確認保存至 ${Math.floor(durableCursorFrames * 1000 / context.sampleRate)} ms，終點 ${Math.floor(endpointFrames * 1000 / context.sampleRate)} ms，未確認區間 ${Math.floor(pendingRange.sourceStartFrame * 1000 / context.sampleRate)}–${Math.floor(endpointFrames * 1000 / context.sampleRate)} ms。請保持此分頁開啟。`);
+                refreshStreamRunHistory().catch(() => {});
+              }
+            }).catch(error => {
+              if (activeStreamingMicrophone === microphone && microphone.stopRequested) {
+                setLocalSttStatus(`麥克風 run ${recordingId} 的 pending 標記也未能確認保存：${error.message || error}。錄音結果仍未知，請保持此分頁開啟；不要重新錄音覆蓋。`);
+              }
+            });
+            return marker;
+          },
           finish: async state => {
             microphone.error = state.error || microphone.error;
             microphone.lostRange = state.lostRange;
             try {
               const snapshot = microphone.error ? await run.pause(microphone.error.message || microphone.error) : await run.finish();
+              microphone.opfsFinalizationStatus = microphone.error ? "paused" : "completed";
               if (workspaceTarget && recordingTarget === workspaceTarget) {
                 recordingTarget = null;
                 document.getElementById("btnCutManual").disabled = true;
@@ -4580,6 +4677,9 @@
               const committedMs = Math.floor(run.committedSourceCursorMs || 0);
               const lost = state.lostRange ? `；未保存來源範圍 ${Math.floor(state.lostRange.sourceStartFrame * 1000 / context.sampleRate)}–${Math.floor((state.lostRange.sourceEndFrame ?? state.lostRange.sourceStartFrame) * 1000 / context.sampleRate)} ms` : "";
               setLocalSttStatus(`麥克風串流${microphone.error ? "已暫停" : "已完成"}：OPFS 保存游標 ${savedMs} ms、辨識讀取游標 ${inferredMs} ms、已提交游標 ${committedMs} ms${lost}。`);
+            } catch (error) {
+              microphone.opfsFinalizationStatus = "failed";
+              throw error;
             } finally {
               microphone.inferencePump.close();
               microphone.stream.getTracks().forEach(track => track.stop());
@@ -4592,13 +4692,20 @@
               if (activeStreamRun === run) activeStreamRun = null;
               activeStreamAbortController = null;
               const routeStatus = document.getElementById("recordingRouteStatus");
+              const opfsRouteLabel = ({
+                completed: "OPFS 原始音訊與逐字稿已完成",
+                capture_saved_stt_draining: "OPFS 原始音訊已保存；逐字稿仍在辨識排空",
+                capture_partial_stt_draining: "OPFS 原始音訊有未保存尾段；逐字稿處理已暫停",
+                paused: "OPFS 麥克風 run 已暫停；逐字稿保留待恢復",
+                failed: "OPFS 麥克風收尾失敗；請檢查已確認保存游標"
+              })[microphone.opfsFinalizationStatus] || "OPFS 麥克風收尾狀態待確認";
               if (routeStatus) routeStatus.textContent = workspaceTarget
-                ? microphone.workspaceArchiveError
-                  ? `OPFS 串流辨識 ${microphone.error ? "已暫停" : "已完成"}；工作區分段保存失敗，音訊來源仍保留於 OPFS`
-                  : `OPFS 串流辨識 ${microphone.error ? "已暫停" : "已完成"}；工作區音訊分段已保存至 ${workspaceTarget.rootHandle.name}`
-                : microphone.error
-                  ? `OPFS run ${recordingId} 已暫停；來源保留於瀏覽器暫存區`
-                  : `OPFS run ${recordingId} 已完成；來源保留於瀏覽器暫存區`;
+                ? `${opfsRouteLabel}；${microphone.workspaceArchiveError
+                  ? `工作區分段保存失敗：${microphone.workspaceArchiveError.message || microphone.workspaceArchiveError}`
+                  : microphone.workspaceArchiveSettled
+                    ? `工作區音訊分段已保存至 ${workspaceTarget.rootHandle.name}`
+                    : "工作區音訊分段仍在收尾"}`
+                : `${opfsRouteLabel}；來源留在瀏覽器 OPFS 暫存區`;
               document.getElementById("btnStartStreamingMicrophone").disabled = !localSttEnabled || !localSttWorkerReady;
               document.getElementById("btnStopStreamingMicrophone").disabled = true;
               refreshRecordingStatusUI();
@@ -4630,10 +4737,19 @@
         if (activeMicrophoneStartAttempt === startAttempt) streamingMicrophoneStarting = false;
         if (opfsInitialized && store) {
           try {
-            const removed = await store.discardEmptyMicrophoneRun(recordingId, {
-              startup_token: startAttempt.startupToken, topic_slug: topicSlug, session_id: sessionId
-            });
-            if (!removed) console.warn("啟動失敗時 OPFS run 已非空；保留來源資料供恢復。");
+            if (startAttempt.run) {
+              await startAttempt.run.pause(error.message || error);
+            } else {
+              const removed = await store.discardEmptyMicrophoneRun(recordingId, {
+                startup_token: startAttempt.startupToken, topic_slug: topicSlug, session_id: sessionId
+              });
+              if (!removed) {
+                const checkpoint = await store.loadCheckpoint(recordingId);
+                await store.saveCheckpoint(recordingId, {
+                  ...checkpoint, status: "paused", pause_reason: String(error.message || error)
+                });
+              }
+            }
           } catch (discardError) { console.warn("無法安全清除空白啟動 run；來源資料已保留:", discardError); }
         }
         if (workspaceArchive) {
@@ -4662,23 +4778,76 @@
       const microphone = activeStreamingMicrophone;
       if (!microphone || microphone.stopRequested) return false;
       microphone.stopRequested = true;
+      microphone.opfsFinalizationStatus = "stopping";
       if (reason && !microphone.error) microphone.error = reason;
       document.getElementById("btnStopStreamingMicrophone").disabled = true;
       document.getElementById("btnStartStreamingMicrophone").disabled = true;
       if (reason) microphone.capture.setError(reason);
+      const workspaceArchiveStop = microphone.workspaceArchive
+        ? Promise.resolve().then(() => microphone.workspaceArchive.stop()).then(result => ({ result }), error => ({ error }))
+        : Promise.resolve(null);
       if (microphone.workspaceArchive) {
-        let archiveResult;
-        try { archiveResult = await microphone.workspaceArchive.stop(); }
-        catch (error) { archiveResult = { error }; }
-        if (archiveResult.error) {
-          microphone.workspaceArchiveError = archiveResult.error;
-          setLocalSttStatus(`工作區音訊分段保存有錯誤：${archiveResult.error.message || archiveResult.error}；OPFS 原始 PCM 仍保留。`);
+        microphone.workspaceArchiveSettled = false;
+        workspaceArchiveStop.then(archiveOutcome => {
+          microphone.workspaceArchiveSettled = true;
+          const archiveResult = archiveOutcome?.error ? { error: archiveOutcome.error } : archiveOutcome?.result || {};
+          const routeStatus = document.getElementById("recordingRouteStatus");
+          const opfsLabel = ({
+            recording: "麥克風 OPFS 正在錄音",
+            stopping: "麥克風 OPFS 收尾中",
+            pending: "麥克風 OPFS 收尾狀態待確認",
+            completed: "OPFS 原始音訊已完成保存",
+            paused: "OPFS 原始音訊已保存；串流處理已暫停",
+            failed: "麥克風 OPFS 收尾發生錯誤"
+          })[microphone.opfsFinalizationStatus] || "麥克風 OPFS 狀態未知";
+          if (archiveResult.error) {
+            microphone.workspaceArchiveError = archiveResult.error;
+            if (routeStatus && (!activeStreamingMicrophone || activeStreamingMicrophone === microphone)) {
+              routeStatus.textContent = `${opfsLabel}；工作區音訊分段保存失敗：${archiveResult.error.message || archiveResult.error}`;
+            }
+            if ((!activeStreamingMicrophone || activeStreamingMicrophone === microphone) && !["stopping", "pending"].includes(microphone.opfsFinalizationStatus)) {
+              setLocalSttStatus(`${opfsLabel}；工作區音訊分段保存有錯誤：${archiveResult.error.message || archiveResult.error}`);
+            }
+          } else if (routeStatus && (!activeStreamingMicrophone || activeStreamingMicrophone === microphone)) {
+            routeStatus.textContent = `${opfsLabel}；工作區音訊分段已保存至 ${microphone.workspaceTarget?.rootHandle?.name || "所選工作區"}`;
+          }
+        });
+      }
+      microphone.stream.getTracks().forEach(track => track.stop());
+      microphone.node.port.postMessage({ type: "stop-confirm" });
+      refreshRecordingStatusUI();
+      try {
+        const outcome = await microphone.capture.finishDrainWithin(30000);
+        if (outcome.status === "finalization_pending") {
+          microphone.opfsFinalizationStatus = "pending";
+          return true;
+        }
+        if (outcome.status === "capture_saved") {
+          microphone.opfsFinalizationStatus = "capture_saved_stt_draining";
+          setLocalSttStatus(`麥克風原始音訊已保存至 ${Math.floor(Number(outcome.value.durableCursorFrames) * 1000 / context.sampleRate)} ms；逐字稿待完成。`);
+          refreshRecordingStatusUI();
+          return true;
+        }
+        if (outcome.status === "capture_partial") {
+          microphone.opfsFinalizationStatus = "capture_partial_stt_draining";
+          const startMs = Math.floor(Number(outcome.value.durableCursorFrames) * 1000 / context.sampleRate);
+          const endMs = Math.floor(Number(outcome.value.endpointFrames) * 1000 / context.sampleRate);
+          setLocalSttStatus(`麥克風原始音訊已保存至 ${startMs} ms；已確認終點 ${endMs} ms，未保存尾段 ${startMs}–${endMs} ms；逐字稿僅處理已保存音訊。`);
+          refreshRecordingStatusUI();
+          return true;
+        }
+        if (outcome.status === "endpoint_unknown" || outcome.status === "capture_unknown") {
+          microphone.opfsFinalizationStatus = "pending";
+          setLocalSttStatus("收音已停止，但尚無法確認 OPFS 保存終點；資料狀態未知，請保持此分頁開啟並勿重用這筆 run。");
+          refreshRecordingStatusUI();
+          return true;
+        }
+        if (outcome.status === "finish_error") {
+          microphone.opfsFinalizationStatus = "failed";
+          microphone.error = microphone.error || outcome.error;
+          setLocalSttStatus(`麥克風 OPFS 收尾發生錯誤：${outcome.error?.message || outcome.error}；原始 run 保留待恢復。`);
         }
       }
-      microphone.node.port.postMessage({ type: "stop" });
-      microphone.stream.getTracks().forEach(track => track.stop());
-      refreshRecordingStatusUI();
-      try { await microphone.capture.finishDrain(); }
       catch (error) { microphone.error = microphone.error || error; }
       return true;
     }
