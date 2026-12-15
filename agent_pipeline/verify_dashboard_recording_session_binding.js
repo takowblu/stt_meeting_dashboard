@@ -8,11 +8,11 @@ const start = html.indexOf("    async function toggleRecording(");
 const end = html.indexOf("\n    function chunkNumberFromName", start);
 assert.ok(helperStart >= 0 && start > helperStart && end > start, "canonical microphone startup helper and recording lifecycle exist");
 const startupHelpers = html.slice(helperStart, start);
-const source = `${startupHelpers}\n${html.slice(start, end)}`;
-const routeHelperStart = html.indexOf("    function refreshRecordingRouteStatus() {");
+const routeHelperStart = html.indexOf("    function refreshRecordingRouteStatus(");
 const routeHelperEnd = html.indexOf("\n    function refreshRecordingStatusUI()", routeHelperStart);
 const routeHelperSource = html.slice(routeHelperStart, routeHelperEnd);
 assert.ok(routeHelperStart >= 0 && routeHelperEnd > routeHelperStart, "recording destination status helper exists");
+const source = `${routeHelperSource}\n${startupHelpers}\n${html.slice(start, end)}`;
 const switchTopicStart = html.indexOf("    function switchTopic(newSlug) {");
 const switchSessionStart = html.indexOf("    function switchSession(newSessionId) {");
 const renderViewsStart = html.indexOf("    function renderAllViews()", switchSessionStart);
@@ -45,32 +45,46 @@ function verifyRecordingDestinationStatusTracksSelection() {
   let isRecordingActive = false;
   let recordingTarget = null;
   let recordingStopEventPending = false;
-  const refresh = new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "rootDirHandle", "currentTopicSlug", "currentSessionId",
+  let recordingFinalizing = false;
+  let failedRecordingSave = null;
+  let deferredRecordingRouteMessages = [];
+  const refresh = new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "recordingFinalizing", "failedRecordingSave", "deferredRecordingRouteMessages", "rootDirHandle", "currentTopicSlug", "currentSessionId",
     `${routeHelperSource}\nreturn refreshRecordingRouteStatus;`)({ getElementById: id => id === "recordingRouteStatus" ? routeStatus : null },
-    activeStreamingMicrophone, isRecordingActive, recordingTarget, recordingStopEventPending, rootDirHandle, currentTopicSlug, currentSessionId);
+    activeStreamingMicrophone, isRecordingActive, recordingTarget, recordingStopEventPending, recordingFinalizing, failedRecordingSave, deferredRecordingRouteMessages, rootDirHandle, currentTopicSlug, currentSessionId);
 
   refresh();
   assert.equal(routeStatus.textContent, "錄音將保存至 Browser Temporary Workspace · topic-A/session-A");
   currentTopicSlug = "topic-B";
   currentSessionId = "session-B";
-  const refreshForSelection = new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "rootDirHandle", "currentTopicSlug", "currentSessionId",
+  deferredRecordingRouteMessages = [];
+  const refreshForSelection = new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "recordingFinalizing", "failedRecordingSave", "deferredRecordingRouteMessages", "rootDirHandle", "currentTopicSlug", "currentSessionId",
     `${routeHelperSource}\nreturn refreshRecordingRouteStatus;`)({ getElementById: id => id === "recordingRouteStatus" ? routeStatus : null },
-    activeStreamingMicrophone, isRecordingActive, recordingTarget, recordingStopEventPending, rootDirHandle, currentTopicSlug, currentSessionId);
+    activeStreamingMicrophone, isRecordingActive, recordingTarget, recordingStopEventPending, recordingFinalizing, failedRecordingSave, deferredRecordingRouteMessages, rootDirHandle, currentTopicSlug, currentSessionId);
   refreshForSelection();
   assert.equal(routeStatus.textContent, "錄音將保存至 Browser Temporary Workspace · topic-B/session-B", "destination follows the selected session");
 
   routeStatus.textContent = "OPFS 原始音訊已保存；串流仍在收尾 · topic-B/session-B";
   activeStreamingMicrophone = { topicSlug: "topic-B", sessionId: "session-B" };
-  const refreshWhileRecording = new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "rootDirHandle", "currentTopicSlug", "currentSessionId",
+  deferredRecordingRouteMessages = [];
+  const refreshWhileRecording = new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "recordingFinalizing", "failedRecordingSave", "deferredRecordingRouteMessages", "rootDirHandle", "currentTopicSlug", "currentSessionId",
     `${routeHelperSource}\nreturn refreshRecordingRouteStatus;`)({ getElementById: id => id === "recordingRouteStatus" ? routeStatus : null },
-    activeStreamingMicrophone, isRecordingActive, recordingTarget, recordingStopEventPending, rootDirHandle, currentTopicSlug, currentSessionId);
+    activeStreamingMicrophone, isRecordingActive, recordingTarget, recordingStopEventPending, recordingFinalizing, failedRecordingSave, deferredRecordingRouteMessages, rootDirHandle, currentTopicSlug, currentSessionId);
   refreshWhileRecording();
   assert.equal(routeStatus.textContent, "OPFS 原始音訊已保存；串流仍在收尾 · topic-B/session-B", "selection refresh does not erase active recording status");
+  refreshWhileRecording("A 工作區分段已保存");
+  assert.equal(routeStatus.textContent, "OPFS 原始音訊已保存；串流仍在收尾 · topic-B/session-B", "a delayed archive result does not overwrite another active capture");
+  const refreshWithNewOwner = (isActive, target) => new Function("document", "activeStreamingMicrophone", "isRecordingActive", "recordingTarget", "recordingStopEventPending", "recordingFinalizing", "failedRecordingSave", "deferredRecordingRouteMessages", "rootDirHandle", "currentTopicSlug", "currentSessionId",
+    `${routeHelperSource}\nreturn refreshRecordingRouteStatus;`)({ getElementById: id => id === "recordingRouteStatus" ? routeStatus : null },
+    null, isActive, target, false, false, null, deferredRecordingRouteMessages, rootDirHandle, currentTopicSlug, currentSessionId);
+  refreshWithNewOwner(true, { topicSlug: "topic-B", sessionId: "session-B" })();
+  assert.equal(routeStatus.textContent, "OPFS 原始音訊已保存；串流仍在收尾 · topic-B/session-B", "a new ordinary recording owner keeps its route status");
+  refreshWithNewOwner(false, null)();
+  assert.equal(routeStatus.textContent, "A 工作區分段已保存；錄音將保存至 Browser Temporary Workspace · topic-B/session-B", "the deferred archive result appears after the new recording settles");
   console.log("PASS: recording destination follows topic/session selection and does not overwrite the active recording route.");
 }
 
 async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
-  const ids = ["btnRecToggle", "btnCutManual", "micSelector", "recDot", "btnStopRecordingDuringRefresh", "recTimerText", "btnRetryRecordingSave", "chunkCountText", "audioUploadStatus"];
+  const ids = ["btnRecToggle", "btnCutManual", "micSelector", "recDot", "btnStopRecordingDuringRefresh", "recTimerText", "recordingRouteStatus", "btnRetryRecordingSave", "chunkCountText", "audioUploadStatus"];
   const elements = new Map(ids.map(id => [id, new FakeElement()]));
   const messages = [];
   const recorders = [];
@@ -92,14 +106,14 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
     "document", "navigator", "MediaRecorder", "Blob", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
     "ensureDirectoryAuthorized", "enumerateAudioInputs", "saveChunkToInbox", "showToast", "alert", "console", "disableLocalStt",
     "currentTopicSlug", "currentSessionId", "rootDirHandle", "isAudioImportActive", "mediaStream", "mediaRecorder",
-    "audioChunks", "isRecordingActive", "recordingStartTime", "timerIntervalId", "chunkIntervalSec", "workspaceArchiveSegmentSec", "chunkCounter",
+    "audioChunks", "isRecordingActive", "deferredRecordingRouteMessages", "recordingStartTime", "timerIntervalId", "chunkIntervalSec", "workspaceArchiveSegmentSec", "chunkCounter",
     "autoChunkTimerId", "recordingTarget", "recordingPendingSaves", "recordingFinalizing", "recordingStopEventPending", "failedRecordingSave",
     "recordingStartPending", "streamingMicrophoneStarting", "microphoneStartCleanupPending", "microphoneStartCleanupAttemptId", "activeStreamingMicrophone", "localSttEnabled", "localSttWorkerReady", "localSttStreamingMode", "recordingSttPromptTarget", "recordingSttBypassTarget", "pendingRecordingStartAfterSttReady", "recordingStartupGeneration",
     "MICROPHONE_STARTUP_TIMEOUT_MS", "microphoneStartAttemptId", "activeMicrophoneStartAttempt", "activeStreamAbortController", "activeStreamRun",
     "openRecordingSttPrompt", "setLocalSttStatus",
     `${source}\nreturn {
       toggleRecording, stopAllRecording, triggerManualChunk, retryFailedRecordingSave, refreshRecordingStatusUI,
-      setSelected(topic, session) { currentTopicSlug = topic; currentSessionId = session; refreshRecordingStatusUI(); },
+      setSelected(topic, session) { currentTopicSlug = topic; currentSessionId = session; refreshRecordingStatusUI(); refreshRecordingRouteStatus(); },
       getState() { return { currentTopicSlug, currentSessionId, recordingTarget, recordingPendingSaves, recordingFinalizing, recordingStopEventPending, failedRecordingSave, isRecordingActive }; },
       getElement: id => document.getElementById(id)
     };`
@@ -110,7 +124,7 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
     async () => true, async () => {},
     async (blob, _metadata, target) => { writes.push({ blob, target }); return writes.length === 1 ? pendingWrite.promise : true; },
     message => messages.push(message), message => { throw new Error(message); }, { warn() {} }, () => {},
-    "topic-A", "session-A", { name: "root-A", async queryPermission() { return "granted"; } }, false, null, null, [], false, 0, null, 60, 60, 0, null, null, 0, false, false, null,
+    "topic-A", "session-A", { name: "root-A", async queryPermission() { return "granted"; } }, false, null, null, [], false, [], 0, null, 60, 60, 0, null, null, 0, false, false, null,
     false, false, false, 0, null, true, true, false, null, null, null, 0,
     60000, 0, null, null, null,
     () => { throw new Error("STT prompt must not open for a ready workspace route"); }, () => {}
@@ -120,6 +134,7 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
   assert.equal(recorders.length, 1, "first microphone recording starts");
   assert.deepEqual(api.getState().recordingTarget && [api.getState().recordingTarget.topicSlug, api.getState().recordingTarget.sessionId], ["topic-A", "session-A"]);
 
+  api.getElement("recordingRouteStatus").textContent = "錄音進行中 · topic-A/session-A";
   api.triggerManualChunk();
   assert.equal(api.getState().recordingStopEventPending, true, "stop event remains pending after MediaRecorder becomes inactive");
   api.setSelected("topic-B", "session-B");
@@ -146,6 +161,7 @@ async function verifyDelayedOnstopAndWriteStayBoundToRecordingOwner() {
   assert.deepEqual([writes[1].target.topicSlug, writes[1].target.sessionId, writes[1].target.rootHandle.name], ["topic-A", "session-A", "root-A"], "retry remains bound to the original destination");
   assert.equal(api.getState().recordingTarget, null, "target clears only after final save resolves");
   assert.equal(api.getElement("btnRecToggle").disabled, false, "recording can start after final save completes");
+  assert.equal(api.getElement("recordingRouteStatus").textContent, "本次錄音 topic-A/session-A 的分段已全部保存；錄音將保存至 root-A · topic-B/session-B", "the completed A recording and next destination B are both visible");
   await api.toggleRecording();
   assert.equal(recorders.length, 2, "a new recording can then start for selected session B");
   assert.deepEqual([api.getState().recordingTarget.topicSlug, api.getState().recordingTarget.sessionId], ["topic-B", "session-B"]);
