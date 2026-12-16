@@ -29,6 +29,10 @@
   }
 
   function buildHandoff(transcript, topicSlug, caseState) {
+    if (transcript?.timestamp_review_required === true ||
+        transcript?.segments?.some(item => item?.timestamp_review_required === true)) {
+      throw new Error("粗略片段時間戳尚待 PM 校時；不可建立 Agent handoff。");
+    }
     const state = caseState?.state;
     if (!state || state.topic_slug !== topicSlug || !Array.isArray(state.case_tasks)) {
       throw new Error("無法安全恢復 transcript handoff：案級 sidecar 識別或待辦清單無效。");

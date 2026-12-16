@@ -64,7 +64,15 @@
 - 將保存的麥克風 PCM 旁路重採樣後直接送 Worker，仍只辨識出「我」，首詞 `[29.98, 29.98]` 秒。另一個「Steam Streaming Speakers」輸入錄音的 20.747 秒 PCM 全零。內建麥克風 run 的 20 ms RMS 中位數 0.00124、P95 0.0157；合成音播放時，明確關閉 echo cancellation、noise suppression、auto gain control 後，Chrome 回報三項設定皆為 false，但麥克風 RMS 約 0.00013–0.00037。這些數據無法證明固定語音實際進入麥克風，不能當作自然語音 STT 品質驗收。
 - 重載後，合成主題、場次及 OPFS run 仍列出；載入該 live-stream run 顯示 revision 5、0 列。重新啟用本機 STT 後，Queue 顯示 1 完成，逐字稿區恢復 8 筆本機 STT 草稿，顯示時間均為 `00:00:29`；模型工作完成後已停用 STT。這證明 run 清單與辨識草稿能在本機重載後找回，但未量測 VRAM。
 - 音訊是純音而非自然語音。辨識草稿出現「字／幕／志／願／者／楊／茜／茜」，時間超出 WebM 長度且 7 列為零長度；這是確定的資料契約違規，應由 Worker 拒絕並保留音訊供 PM 檢查，但不作為 ASR 語音品質結論，也不能替代 #23 的授權自然語音盲測。live-stream revision 的 0 列亦不能單獨證明逐字稿遺失，因本次輸入不是語音。
+- PM 校時表單要求每列已播放所填的完整音訊區間並明確確認；合成 UI verifier 覆蓋只勾選／未播放時拒絕、部分校時不 handoff、全列完成才建立 handoff。這只驗證防漏流程，不能證明人確實聽辨正確；未在實際 Chrome 操作播放器與 FSA 保存。
 - 尚未驗收：自然語音與逐字稿來源時間對齊、HTTPS 部署、FSA 目錄、#27 音訊外傳網路證據、#23 品質 pilot、VRAM 釋放數值、Apple Silicon 及 Windows。此 localhost 合成回授結果不能宣稱完整產品或跨平台驗收通過。
+
+### 2026-12-16 桌面 Chrome 詞級失敗後的完整音訊補救
+
+- 環境：同一桌面 Chrome 159.0.8154.59、macOS 13.7.6 x86_64、`127.0.0.1:8765`；只讀取 `test_workspace/local_stt/q4-input-guard/meijia-known-utterance.wav`。瀏覽器端沒有 FSA 選擇或 OPFS 寫入。
+- 使用產品 Worker 路徑先跑詞級、失敗後再跑完整音訊 `return_timestamps: true`。9.36775 秒合成中文 TTS 後補零至 24.597 秒，q4 WebGPU 回傳完整辨識文字與一個 `[0, 8960] ms` 粗略片段；輸出標記 `timestampGranularity: segment`、`timestampReviewRequired: true`，講者未知。這只證明此固定合成樣本的產品補救程式碼可產生範圍內的粗略列，不證明區間涵蓋真實語音、辨識準確或自然語音品質。
+- 即時重疊視窗不使用此補救；若詞級 timestamp 無效，仍 fail closed 並保留原始 OPFS 音訊，以免短句被錯誤合併或重複。已保存音訊分段的粗略列會保留為 `failed_pm` 待校時稿，Dashboard 不建立 Agent handoff；PM 需播放原始 WebM，逐列改正毫秒起訖，全部列校完後才建立新 revision 與 handoff。
+- 合成 Worker、handoff recovery 與 PM 校時 verifier 通過，靜態網站建置與 `git diff --check` 通過。PM 播放／FSA 持久化校時流程尚未在桌面 Chrome 實際操作；沒有自然語音、實體麥克風回授、FSA 目錄、HTTPS、Apple Silicon、Windows 或 #23／#27 驗收證據。
 
 ### 條件式：高階經理唯讀分享體驗
 

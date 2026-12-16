@@ -9,12 +9,12 @@ const scripts = [...dashboard.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi
   .map(match => match[2]);
 assert.equal(scripts.length, 1);
 new vm.Script(scripts[0], { filename: "dashboard-inline.js" });
-for (const id of ["localTranscriptCorrectionForm", "localTranscriptCorrectionActor", "localTranscriptCorrectionOriginalText", "localTranscriptCorrectionText", "localTranscriptCorrectionSpeaker"]) {
+for (const id of ["localTranscriptCorrectionForm", "localTranscriptCorrectionActor", "localTranscriptCorrectionOriginalText", "localTranscriptCorrectionText", "localTranscriptCorrectionSpeaker", "localTranscriptCorrectionStartMs", "localTranscriptCorrectionEndMs"]) {
   assert.match(dashboard, new RegExp(`id="${id}"`), `missing transcript correction field ${id}`);
 }
-assert.match(dashboard, /correction\.addEventListener\("click", \(\) => beginLocalTranscriptCorrection\(t\.id\)\)/);
+assert.match(dashboard, /correction\.addEventListener\("click", \(\) => beginLocalTranscriptCorrection\(t\.id\)\.catch/);
 
-const start = scripts[0].indexOf("    function beginLocalTranscriptCorrection(");
+const start = scripts[0].indexOf("    async function beginLocalTranscriptCorrection(");
 const end = scripts[0].indexOf("\n    function renderSummaries(", start);
 assert.ok(start >= 0 && end > start, "transcript correction function boundaries resolve");
 const handlerSource = scripts[0].slice(start, end);
@@ -35,8 +35,10 @@ function createHarness() {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
-      value: "", textContent: "", disabled: false, style: {}, focus() {},
-      reset() { for (const key of ["localTranscriptCorrectionId", "localTranscriptCorrectionActor", "localTranscriptCorrectionOriginalText", "localTranscriptCorrectionText", "localTranscriptCorrectionSpeaker"]) element(key).value = ""; }
+      value: "", textContent: "", disabled: false, hidden: false, style: {}, currentTime: 0,
+      played: { length: 0, start() { return 0; }, end() { return 0; } }, focus() {}, pause() {},
+      removeAttribute(name) { delete this[name]; },
+      reset() { for (const key of ["localTranscriptCorrectionId", "localTranscriptCorrectionActor", "localTranscriptCorrectionOriginalText", "localTranscriptCorrectionText", "localTranscriptCorrectionSpeaker", "localTranscriptCorrectionStartMs", "localTranscriptCorrectionEndMs"]) element(key).value = ""; element("localTranscriptTimestampConfirmed").checked = false; }
     });
     return elements.get(id);
   };
@@ -51,13 +53,19 @@ function createHarness() {
     formatTranscriptTime(ms) { return `00:00:${String(Math.floor(ms / 1000)).padStart(2, "0")}`; },
     document: { getElementById: element },
     async loadLocalSttState() { loadCount++; },
+    async getSessionDirectoryHandle() {
+      const inbox = { async getFileHandle() { return { async getFile() { return new Blob(["synthetic audio"]); } }; } };
+      const audio = { async getDirectoryHandle() { return inbox; } };
+      return { async getDirectoryHandle() { return audio; } };
+    },
     async getLocalSttDirectories() { return { transcripts: "transcripts", handoff: "handoff" }; },
     async caseStateStoreLoad() { return { state: { topic_slug: "synthetic-topic", revision: 1, case_tasks: [] } }; },
     caseStateStore: { async load() { return { state: { topic_slug: "synthetic-topic", revision: 1, case_tasks: [] } }; } },
     async writeLocalSttImmutableJson(directory, name, value) { values.set(`${directory}/${name}`, structuredClone(value)); },
     async persistLocalSttQueue() {},
     setLocalSttStatus(message) { status.push(message); },
-    window: { LocalSttTranscriptRecovery: { buildHandoff(transcript, topic, caseState) { return { transcript_id: transcript.transcript_id, transcript_revision: transcript.transcript_revision, topic, case_revision: caseState.state.revision }; } } },
+    URL: { createObjectURL() { return "blob:synthetic-audio"; }, revokeObjectURL() {} },
+    window: { LocalSttTranscriptRecovery: { buildHandoff(transcript, topic, caseState) { if (transcript.timestamp_review_required) throw new Error("timestamp review pending"); return { transcript_id: transcript.transcript_id, transcript_revision: transcript.transcript_revision, topic, case_revision: caseState.state.revision }; } } },
     JSON, Date, structuredClone
   });
   vm.runInContext(handlerSource, context);
@@ -66,7 +74,7 @@ function createHarness() {
 
 async function testCorrectionCreatesImmutableRevision() {
   const h = createHarness();
-  vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
+  await vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
   assert.equal(h.element("localTranscriptCorrectionForm").style.display, "flex");
   assert.equal(h.element("localTranscriptCorrectionActor").value, "PM-form-default");
   assert.equal(h.element("localTranscriptCorrectionOriginalText").value, "原始辨識文字");
@@ -95,7 +103,7 @@ async function testCorrectionCreatesImmutableRevision() {
 
 async function testStaleCorrectionRejected() {
   const h = createHarness();
-  vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
+  await vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
   h.element("localTranscriptCorrectionActor").value = "PM-synthetic";
   h.element("localTranscriptCorrectionText").value = "Should not overwrite";
   h.element("localTranscriptCorrectionSpeaker").value = "speaker_1";
@@ -109,7 +117,7 @@ async function testStaleCorrectionRejected() {
 
 async function testCancelDoesNotPersist() {
   const h = createHarness();
-  vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001'); cancelLocalTranscriptCorrection()", h.context);
+  await vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001'); cancelLocalTranscriptCorrection()", h.context);
   assert.equal(h.element("localTranscriptCorrectionForm").style.display, "none");
   assert.equal(h.values.size, 0);
   assert.equal(h.sessionState.transcripts.length, 1);
@@ -117,7 +125,7 @@ async function testCancelDoesNotPersist() {
 
 async function testInvalidCorrectionRejected() {
   const h = createHarness();
-  vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
+  await vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
   h.element("localTranscriptCorrectionActor").value = "PM-synthetic";
   h.element("localTranscriptCorrectionText").value = "Updated text";
   h.element("localTranscriptCorrectionSpeaker").value = "human-name-not-allowed";
@@ -127,10 +135,52 @@ async function testInvalidCorrectionRejected() {
   assert.match(h.status.at(-1), /有效的通用講者 ID/);
 }
 
-Promise.all([testCorrectionCreatesImmutableRevision(), testStaleCorrectionRejected(), testCancelDoesNotPersist(), testInvalidCorrectionRejected()]).then(() => {
+async function testCoarseTimestampRowsRequirePmTimingBeforeHandoff() {
+  const h = createHarness();
+  h.original.audio_duration_ms = 9000;
+  h.original.timestamp_review_required = true;
+  h.original.timestamp_precision = "segment";
+  for (const row of h.original.segments) {
+    row.timestamp_precision = "segment";
+    row.timestamp_review_required = true;
+  }
+  await vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0001')", h.context);
+  assert.equal(h.element("localTranscriptTimestampCorrection").hidden, false);
+  h.element("localTranscriptCorrectionActor").value = "PM-synthetic";
+  h.element("localTranscriptCorrectionText").value = "第一句校正";
+  h.element("localTranscriptCorrectionSpeaker").value = "speaker_1";
+  h.element("localTranscriptCorrectionStartMs").value = "900";
+  h.element("localTranscriptCorrectionEndMs").value = "1800";
+  h.element("localTranscriptTimestampConfirmed").checked = true;
+  assert.equal(await vm.runInContext("submitLocalTranscriptCorrection({ preventDefault() {} })", h.context), false, "the checked box alone cannot clear timestamp review");
+  assert.equal(h.values.size, 0);
+  h.element("localTranscriptReviewAudio").played = { length: 1, start() { return 0.9; }, end() { return 1.8; } };
+  assert.equal(await vm.runInContext("submitLocalTranscriptCorrection({ preventDefault() {} })", h.context), true);
+  assert.equal(h.sessionState.queue.segments.seg_001.status, "failed_pm");
+  assert.equal(h.values.has("handoff/seg_001.r2.json"), false, "partially reviewed coarse rows cannot be handed to an Agent");
+
+  await vm.runInContext("beginLocalTranscriptCorrection('seg_001-t0002')", h.context);
+  h.element("localTranscriptCorrectionActor").value = "PM-synthetic";
+  h.element("localTranscriptCorrectionText").value = "第二句校正";
+  h.element("localTranscriptCorrectionSpeaker").value = "speaker_2";
+  h.element("localTranscriptCorrectionStartMs").value = "2100";
+  h.element("localTranscriptCorrectionEndMs").value = "2800";
+  h.element("localTranscriptTimestampConfirmed").checked = true;
+  h.element("localTranscriptReviewAudio").played = { length: 1, start() { return 2.1; }, end() { return 2.8; } };
+  assert.equal(await vm.runInContext("submitLocalTranscriptCorrection({ preventDefault() {} })", h.context), true);
+  const revised = h.sessionState.transcripts.at(-1);
+  assert.equal(revised.timestamp_review_required, false);
+  assert.equal(revised.timestamp_precision, "pm-reviewed");
+  assert.equal(revised.segments.every(row => row.timestamp_review_required === false), true);
+  assert.equal(h.values.get("handoff/seg_001.r3.json").transcript_revision, 3);
+  assert.equal(h.sessionState.queue.segments.seg_001.status, "done");
+}
+
+Promise.all([testCorrectionCreatesImmutableRevision(), testStaleCorrectionRejected(), testCancelDoesNotPersist(), testInvalidCorrectionRejected(), testCoarseTimestampRowsRequirePmTimingBeforeHandoff()]).then(() => {
   console.log("PASS: PM transcript correction uses an in-page form, preserves the original STT, and creates revisioned text handoff.");
   console.log("PASS: correction form rejects a stale transcript revision before any immutable writes.");
   console.log("PASS: cancelling transcript correction leaves transcript, handoff, and queue unchanged.");
   console.log("PASS: correction rejects non-generic speaker names and other invalid fields before writing.");
+  console.log("PASS: coarse timing rows stay out of Agent handoff until the PM plays each interval, confirms it, and timestamps all rows within the saved audio duration.");
   console.log("LIMIT: fake File System Access handles only; Chrome persistence and model reanalysis remain unverified.");
 }).catch(error => { console.error(error); process.exitCode = 1; });

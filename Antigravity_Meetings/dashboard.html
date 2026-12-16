@@ -1633,6 +1633,13 @@
             <label>原始辨識文字<textarea id="localTranscriptCorrectionOriginalText" class="form-control" rows="2" readonly></textarea></label>
             <label>修訂文字<textarea id="localTranscriptCorrectionText" class="form-control" required maxlength="5000" rows="3"></textarea></label>
             <label>講者 ID（例如 unknown、speaker_1；請勿輸入姓名）<input id="localTranscriptCorrectionSpeaker" class="form-control" required maxlength="120" /></label>
+            <div id="localTranscriptTimestampCorrection" hidden>
+              <p style="margin:0;color:var(--badge-owner-text);font-size:12px;">此列時間只有片段範圍。請播放原始音訊後校正起訖毫秒；全部待校列完成前不會建立 Agent handoff。</p>
+              <audio id="localTranscriptReviewAudio" controls preload="metadata" style="width:100%;"></audio>
+              <label>起始時間（毫秒）<input id="localTranscriptCorrectionStartMs" class="form-control" type="number" min="0" step="1" /></label>
+              <label>結束時間（毫秒）<input id="localTranscriptCorrectionEndMs" class="form-control" type="number" min="1" step="1" /></label>
+              <label><input id="localTranscriptTimestampConfirmed" type="checkbox" /> 我已播放原始音訊並確認此列時間範圍</label>
+            </div>
             <p id="localTranscriptCorrectionWarning" style="margin:0;color:var(--badge-owner-text);font-size:12px;">保存會建立新的逐字稿 revision 並觸發文字重新分析；原始 STT 與先前 revision 會保留。</p>
             <div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn" onclick="cancelLocalTranscriptCorrection()">取消</button><button id="localTranscriptCorrectionSubmit" type="submit" class="btn btn-primary">保存校正並重新分析</button></div>
           </form>
@@ -3859,7 +3866,10 @@
       for (const item of failures) {
         const failure = document.createElement("div");
         failure.style.cssText = "margin-top:4px;color:var(--badge-owner-text);";
-        failure.textContent = `${item.segment_id} 已重試 ${item.attempts}/3 次：${item.last_error || "辨識失敗，請檢查音檔或模型狀態。"}`;
+        const reason = item.error || item.last_error || "辨識失敗，請檢查音檔或模型狀態。";
+        failure.textContent = reason.includes("待 PM 校時")
+          ? `${item.segment_id} 待 PM 校時：${reason}`
+          : `${item.segment_id} 已重試 ${item.attempts}/3 次：${reason}`;
         node.appendChild(failure);
       }
     }
@@ -3961,7 +3971,8 @@
         const localRows = [...latest.values()].flatMap(record => record.segments.map(item => ({
           id: item.transcript_id, time: formatTranscriptTime(item.start_ms, record.source_audio?.source_start_ms),
           speaker: item.speaker_id === "overlap" ? "重疊發言" : item.speaker_id === "unknown" ? "未知講者" : item.speaker_id, speaker_id: item.speaker_id,
-          text: item.text, tags: ["本機 STT 草稿", `revision ${record.transcript_revision}`]
+          text: item.text, timestamp_review_required: item.timestamp_review_required === true,
+          tags: ["本機 STT 草稿", ...(item.timestamp_review_required ? ["片段時間待 PM 校時"] : []), `revision ${record.transcript_revision}`]
         })));
         currentSessionData.live_transcripts = [...(currentSessionData.live_transcripts || []).filter(row => !row.id || !String(row.id).includes("-t")), ...localRows];
         renderTranscripts();
@@ -4031,10 +4042,13 @@
       const transcript = {
         schema_version: 1, transcript_id: `${job.segment_id}-r${revision}`, segment_id: job.segment_id,
         audio_sha256: job.audio_sha256, source_audio: job.source_audio || null,
+        audio_duration_ms: Number(inference.audioDurationMs) || null,
         runtime_version: LOCAL_STT_RUNTIME_VERSION, model_id: inference.model, model_revision: inference.revision,
         diarization_model_id: inference.diarizationModel, diarization_model_revision: inference.diarizationRevision,
         device: inference.device, transcript_revision: revision, created_at: timestamp,
         recognition_duration_ms: inference.durationMs, recognition_language: inference.recognitionLanguage || "chinese", language_hint: "zh-TW+Taiwanese+en",
+        timestamp_review_required: inference.timestampReviewRequired === true,
+        timestamp_precision: inference.timestampGranularity || "word",
         glossary_prompt_status: inference.glossaryPromptStatus || "no_active_terms",
         glossary_prompt_token_count: Number(inference.glossaryPromptTokenCount) || 0,
         glossary_prompt_error: inference.glossaryPromptError || null,
@@ -4044,15 +4058,20 @@
         raw_stt_text: typeof inference.rawText === "string" ? inference.rawText : segments.map(item => item.text).join(" "),
         corrections: prior?.corrections || []
       };
-      const handoff = window.LocalSttTranscriptRecovery.buildHandoff(transcript, captured.topicSlug, caseState);
+      const handoff = transcript.timestamp_review_required
+        ? null
+        : window.LocalSttTranscriptRecovery.buildHandoff(transcript, captured.topicSlug, caseState);
       await writeLocalSttImmutableJson(dirs.transcripts, `${job.segment_id}.r${revision}.json`, transcript);
       sessionState.transcripts.push(transcript);
-      await writeLocalSttImmutableJson(dirs.handoff, `${job.segment_id}.r${revision}.json`, handoff);
-      await collectCaseTermCandidates(captured, transcript).catch(error => {
-        if (currentTopicSlug === captured.topicSlug) showToast(`逐字稿已保存；專有詞彙候選未同步：${error.message || error}`, "warning");
-      });
+      if (handoff) {
+        await writeLocalSttImmutableJson(dirs.handoff, `${job.segment_id}.r${revision}.json`, handoff);
+        await collectCaseTermCandidates(captured, transcript).catch(error => {
+          if (currentTopicSlug === captured.topicSlug) showToast(`逐字稿已保存；專有詞彙候選未同步：${error.message || error}`, "warning");
+        });
+      }
       job.recognition_duration_ms = inference.durationMs;
-      job.transcript_revision = revision; job.status = "done"; job.completed_at = timestamp;
+      job.transcript_revision = revision; job.status = transcript.timestamp_review_required ? "failed_pm" : "done"; job.completed_at = timestamp;
+      if (transcript.timestamp_review_required) job.error = "片段級時間戳只代表語句範圍，逐字稿已保存為需 PM 校時草稿；尚未建立 Agent handoff。";
       const queueState = sessionState.queue;
       if (queueState.segments[job.segment_id]) queueState.segments[job.segment_id] = job;
       await persistLocalSttQueue(captured);
@@ -4060,7 +4079,8 @@
         currentSessionData.live_transcripts = currentSessionData.live_transcripts || [];
         for (const item of transcript.segments) currentSessionData.live_transcripts.push({
           id: item.transcript_id, time: formatTranscriptTime(item.start_ms, job.source_audio?.source_start_ms), speaker: item.speaker_id === "overlap" ? "重疊發言" : item.speaker_id === "unknown" ? "未知講者" : item.speaker_id,
-          speaker_id: item.speaker_id, text: item.text, tags: ["本機 STT 草稿", `revision ${revision}`]
+          speaker_id: item.speaker_id, text: item.text, timestamp_review_required: item.timestamp_review_required === true,
+          tags: ["本機 STT 草稿", ...(item.timestamp_review_required ? ["片段時間待 PM 校時"] : []), `revision ${revision}`]
         });
         renderTranscripts();
       }
@@ -4070,6 +4090,7 @@
     async function recoverLocalSttTranscriptCommits(target, dirs, queueState) {
       const sessionState = getLocalSttSessionState(target);
       let recovered = 0;
+      let stateChanged = false;
       for (const job of Object.values(queueState.segments)) {
         if (!job || (job.status === "failed_pm" && job.recovery_error)) continue;
         let transcript;
@@ -4082,6 +4103,15 @@
           continue;
         }
         if (!transcript) continue;
+        if (transcript.timestamp_review_required === true ||
+            transcript.segments.some(item => item?.timestamp_review_required === true)) {
+          stateChanged ||= job.status !== "failed_pm" || Number(job.transcript_revision) !== Number(transcript.transcript_revision);
+          job.status = "failed_pm";
+          job.transcript_revision = transcript.transcript_revision;
+          job.completed_at = transcript.created_at;
+          job.error = "片段級時間戳草稿待 PM 校時；已保留逐字稿與音訊，未建立 Agent handoff。";
+          continue;
+        }
         const handoffName = `${job.segment_id}.r${transcript.transcript_revision}.json`;
         let handoff;
         try {
@@ -4110,7 +4140,7 @@
           job.recovery_error = true;
         }
       }
-      if (recovered || Object.values(queueState.segments).some(item => item.status === "failed_pm" && item.recovery_error && !item.recovery_reported)) {
+      if (recovered || stateChanged || Object.values(queueState.segments).some(item => item.status === "failed_pm" && item.recovery_error && !item.recovery_reported)) {
         for (const item of Object.values(queueState.segments)) if (item.status === "failed_pm" && item.recovery_error) item.recovery_reported = true;
         await persistLocalSttQueue(target);
         if (currentTopicSlug === target.topicSlug && currentSessionId === target.sessionId) await loadLocalSttState(target);
@@ -4914,7 +4944,13 @@
         queueState = getLocalSttSessionState(target).queue;
         if (recovered) setLocalSttStatus(`已從既有逐字稿恢復 ${recovered} 筆 handoff；不重跑音訊辨識。`);
         activeJob = Object.values(queueState.segments).find(item => item.status === "queued");
-        if (!activeJob) { setLocalSttStatus("本機 STT 已啟用；目前沒有待辨識片段。"); return; }
+        if (!activeJob) {
+          const pendingPm = Object.values(queueState.segments).filter(item => item.status === "failed_pm").length;
+          setLocalSttStatus(pendingPm
+            ? `本機 STT 已啟用；目前沒有待辨識片段，另有 ${pendingPm} 筆需 PM 處理。`
+            : "本機 STT 已啟用；目前沒有待辨識片段。");
+          return;
+        }
         if (!window.LocalSttQueuePolicy.beginAttempt(activeJob)) {
           await persistLocalSttQueue(target);
           setLocalSttStatus(`${activeJob.segment_id} 已達重試上限，請 PM 檢查佇列錯誤。`);
@@ -4943,7 +4979,9 @@
             localSttPending.set(activeJob.segment_id, { job: activeJob, target, queueState, resolve, reject });
             localSttWorker.postMessage({ type: "transcribe", segmentId: activeJob.segment_id, sampleRate: 16000, audioDurationMs: Math.max(1, Math.round(decoded.duration * 1000)), caseTerms, caseTermsLoadError, audio: audio.buffer }, [audio.buffer]);
           });
-          setLocalSttStatus(`${activeJob.segment_id} 逐字稿已保存並交接文字；辨識時間 ${activeJob.recognition_duration_ms || "—"} ms。`);
+          setLocalSttStatus(activeJob.status === "failed_pm"
+            ? `${activeJob.segment_id} 逐字稿已保存為需 PM 校時草稿；音訊已保留，尚未建立 Agent handoff。`
+            : `${activeJob.segment_id} 逐字稿已保存並交接文字；辨識時間 ${activeJob.recognition_duration_ms || "—"} ms。`);
         } finally { await context.close(); }
       } catch (error) {
         if (activeJob && queueState) {
@@ -4982,13 +5020,15 @@
           return;
         }
         const traditionalSegments = window.LocalSttTraditional.toTraditionalSegments(message.segments || []);
-        persistTranscriptRevision(pending.job, traditionalSegments, message, pending.target).then(() => {
+        persistTranscriptRevision(pending.job, traditionalSegments, message, pending.target).then(transcript => {
           const glossaryStatus = message.glossaryPromptStatus === "applied"
             ? `已使用 ${message.glossaryTerms?.length || 0} 個案級詞彙提示`
             : message.glossaryPromptStatus === "unavailable"
               ? `本段未套用案級詞彙提示：${message.glossaryPromptError || "runtime 不支援"}`
               : "目前沒有已啟用的案級詞彙";
-          setLocalSttStatus(`${message.segmentId} 逐字稿已保存並交接文字；辨識時間 ${message.durationMs} ms；${glossaryStatus}。`);
+          setLocalSttStatus(transcript.timestamp_review_required
+            ? `${message.segmentId} 粗略時間逐字稿已保存，全部時間列需 PM 校正；音訊已保留，未建立 Agent handoff。`
+            : `${message.segmentId} 逐字稿已保存並交接文字；辨識時間 ${message.durationMs} ms；${glossaryStatus}。`);
           pending.resolve();
         }).catch(pending.reject);
       } else if (message.type === "error" && message.streamWindow === true) {
@@ -8257,9 +8297,9 @@
           const correction = document.createElement("button");
           correction.className = "btn btn-soft";
           correction.type = "button";
-          correction.textContent = "PM 校正";
+          correction.textContent = t.timestamp_review_required ? "PM 校時／校正" : "PM 校正";
           correction.setAttribute("aria-label", `校正逐字稿 ${t.id}`);
-          correction.addEventListener("click", () => beginLocalTranscriptCorrection(t.id));
+          correction.addEventListener("click", () => beginLocalTranscriptCorrection(t.id).catch(error => setLocalSttStatus(`無法載入逐字稿校正資料：${error.message || error}`)));
           item.appendChild(correction);
         }
         feed.appendChild(item);
@@ -8315,7 +8355,7 @@
       }
     }
 
-    function beginLocalTranscriptCorrection(transcriptId) {
+    async function beginLocalTranscriptCorrection(transcriptId) {
       const target = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId };
       const sessionState = getLocalSttSessionState(target);
       const source = [...sessionState.transcripts].reverse().find(record => record.segments.some(item => item.transcript_id === transcriptId));
@@ -8323,13 +8363,30 @@
       const current = source.segments.find(item => item.transcript_id === transcriptId);
       pendingLocalTranscriptCorrection = {
         target, transcriptId, segmentId: source.segment_id, sourceRevision: Number(source.transcript_revision),
-        originalText: current.text, originalSpeakerId: current.speaker_id || "unknown"
+        originalText: current.text, originalSpeakerId: current.speaker_id || "unknown",
+        originalStartMs: Number(current.start_ms), originalEndMs: Number(current.end_ms),
+        reviewTimestamp: current.timestamp_review_required === true
       };
       document.getElementById("localTranscriptCorrectionId").value = transcriptId;
       document.getElementById("localTranscriptCorrectionActor").value = document.getElementById("casePmActor")?.value?.trim() || "";
       document.getElementById("localTranscriptCorrectionOriginalText").value = current.text;
       document.getElementById("localTranscriptCorrectionText").value = current.text;
       document.getElementById("localTranscriptCorrectionSpeaker").value = current.speaker_id || "unknown";
+      document.getElementById("localTranscriptTimestampCorrection").hidden = !pendingLocalTranscriptCorrection.reviewTimestamp;
+      document.getElementById("localTranscriptCorrectionStartMs").value = String(current.start_ms);
+      document.getElementById("localTranscriptCorrectionEndMs").value = String(current.end_ms);
+      const reviewAudio = document.getElementById("localTranscriptReviewAudio");
+      if (pendingLocalTranscriptCorrection.audioUrl) URL.revokeObjectURL(pendingLocalTranscriptCorrection.audioUrl);
+      reviewAudio.removeAttribute("src");
+      if (pendingLocalTranscriptCorrection.reviewTimestamp) {
+        const session = await getSessionDirectoryHandle(rootDirHandle, currentTopicSlug, currentSessionId, false);
+        const inbox = await (await session.getDirectoryHandle("audio", { create: false })).getDirectoryHandle("inbox", { create: false });
+        const file = await (await inbox.getFileHandle(`${source.segment_id}.webm`)).getFile();
+        pendingLocalTranscriptCorrection.audioUrl = URL.createObjectURL(file);
+        reviewAudio.src = pendingLocalTranscriptCorrection.audioUrl;
+        document.getElementById("localTranscriptTimestampConfirmed").checked = false;
+        reviewAudio.currentTime = Math.max(0, Number(current.start_ms) / 1000);
+      }
       document.getElementById("localTranscriptCorrectionSource").textContent = `場次 ${target.sessionId}｜${source.segment_id}｜transcript revision ${source.transcript_revision}｜${formatTranscriptTime(current.start_ms, source.source_audio?.source_start_ms)}`;
       document.getElementById("localTranscriptCorrectionForm").style.display = "flex";
       document.getElementById("localTranscriptCorrectionText").focus();
@@ -8337,8 +8394,12 @@
     }
 
     function cancelLocalTranscriptCorrection() {
+      if (pendingLocalTranscriptCorrection?.audioUrl) URL.revokeObjectURL(pendingLocalTranscriptCorrection.audioUrl);
       pendingLocalTranscriptCorrection = null;
       const form = document.getElementById("localTranscriptCorrectionForm");
+      const audio = document.getElementById("localTranscriptReviewAudio");
+      audio.pause();
+      audio.removeAttribute("src");
       form.reset();
       form.style.display = "none";
     }
@@ -8353,9 +8414,29 @@
       const actor = document.getElementById("localTranscriptCorrectionActor").value.trim();
       const corrected = document.getElementById("localTranscriptCorrectionText").value.trim();
       const correctedSpeaker = document.getElementById("localTranscriptCorrectionSpeaker").value.trim();
-      if (!actor || actor.length > 120 || !corrected || corrected.length > 5000 || correctedSpeaker.length > 120 || !/^(unknown|speaker_[A-Za-z0-9_-]+)$/.test(correctedSpeaker)) {
+      const correctedStartMs = Number(document.getElementById("localTranscriptCorrectionStartMs").value);
+      const correctedEndMs = Number(document.getElementById("localTranscriptCorrectionEndMs").value);
+      const timestampConfirmed = document.getElementById("localTranscriptTimestampConfirmed").checked === true;
+      if (!actor || actor.length > 120 || !corrected || corrected.length > 5000 || correctedSpeaker.length > 120 || !/^(unknown|speaker_[A-Za-z0-9_-]+)$/.test(correctedSpeaker) ||
+          (pending.reviewTimestamp && (!Number.isSafeInteger(correctedStartMs) || !Number.isSafeInteger(correctedEndMs) || correctedStartMs < 0 || correctedEndMs <= correctedStartMs))) {
         setLocalSttStatus("請填寫 PM 身分、修訂文字及有效的通用講者 ID。");
         return false;
+      }
+      if (pending.reviewTimestamp) {
+        if (!timestampConfirmed) {
+          setLocalSttStatus("播放並確認此列時間範圍後，才能清除此列待校標記。");
+          return false;
+        }
+        const played = document.getElementById("localTranscriptReviewAudio").played;
+        let coveredUntil = correctedStartMs / 1000;
+        for (let index = 0; index < played.length; index++) {
+          if (played.start(index) > coveredUntil + 0.08) break;
+          coveredUntil = Math.max(coveredUntil, played.end(index));
+        }
+        if (coveredUntil < correctedEndMs / 1000 - 0.08) {
+          setLocalSttStatus("請先播放完整的校正時間範圍，再勾選確認。");
+          return false;
+        }
       }
       const submitButton = document.getElementById("localTranscriptCorrectionSubmit");
       submitButton.disabled = true;
@@ -8368,31 +8449,53 @@
         const latest = sessionState.transcripts.filter(record => record.segment_id === pending.segmentId).sort((a, b) => Number(b.transcript_revision) - Number(a.transcript_revision))[0];
         if (!latest || Number(latest.transcript_revision) !== pending.sourceRevision) throw new Error("逐字稿已有較新 revision；請重新載入後再開啟校正，避免覆寫新結果。");
         const changed = latest.segments.find(item => item.transcript_id === pending.transcriptId);
-        if (!changed || changed.text !== pending.originalText || (changed.speaker_id || "unknown") !== pending.originalSpeakerId) throw new Error("逐字稿來源已變更；請重新載入後再校正。");
+        if (!changed || changed.text !== pending.originalText || (changed.speaker_id || "unknown") !== pending.originalSpeakerId ||
+            Number(changed.start_ms) !== pending.originalStartMs || Number(changed.end_ms) !== pending.originalEndMs) throw new Error("逐字稿來源已變更；請重新載入後再校正。");
+        if (pending.reviewTimestamp && Number(latest.audio_duration_ms) > 0 && correctedEndMs > Number(latest.audio_duration_ms)) {
+          throw new Error(`結束時間不可超出音訊長度 ${latest.audio_duration_ms} ms。`);
+        }
         const revision = Number(latest.transcript_revision) + 1;
         const now = new Date().toISOString();
         const updated = JSON.parse(JSON.stringify(latest));
         updated.transcript_id = `${latest.segment_id}-r${revision}`;
         updated.transcript_revision = revision;
         updated.created_at = now;
-        updated.corrections = [...(updated.corrections || []), { transcript_id: pending.transcriptId, original_text: changed.text, corrected_text: corrected, original_speaker_id: changed.speaker_id, corrected_speaker_id: correctedSpeaker, corrected_by: actor, corrected_at: now, revision }];
+        updated.corrections = [...(updated.corrections || []), { transcript_id: pending.transcriptId, original_text: changed.text, corrected_text: corrected, original_speaker_id: changed.speaker_id, corrected_speaker_id: correctedSpeaker, original_start_ms: changed.start_ms, corrected_start_ms: pending.reviewTimestamp ? correctedStartMs : changed.start_ms, original_end_ms: changed.end_ms, corrected_end_ms: pending.reviewTimestamp ? correctedEndMs : changed.end_ms, timestamp_review_confirmed: pending.reviewTimestamp ? true : undefined, corrected_by: actor, corrected_at: now, revision }];
         const updatedSegment = updated.segments.find(item => item.transcript_id === pending.transcriptId);
         updatedSegment.text = corrected;
         updatedSegment.speaker_id = correctedSpeaker;
         updatedSegment.speaker_status = correctedSpeaker === "unknown" ? "unknown" : "pm_corrected";
+        if (pending.reviewTimestamp) {
+          updatedSegment.start_ms = correctedStartMs;
+          updatedSegment.end_ms = correctedEndMs;
+          updatedSegment.timestamp_precision = "pm-reviewed";
+          updatedSegment.timestamp_review_required = false;
+        }
+        const timestampsNeedReview = updated.segments.some(item => item.timestamp_review_required === true);
+        updated.timestamp_review_required = timestampsNeedReview;
+        if (!timestampsNeedReview && updated.timestamp_precision === "segment") updated.timestamp_precision = "pm-reviewed";
         updated.corrected_text = updated.segments.map(item => item.text).join(" ");
         const dirs = await getLocalSttDirectories(true, pending.target);
-        const caseState = await caseStateStore.load(pending.target.topicSlug, pending.target.rootHandle);
-        const handoff = window.LocalSttTranscriptRecovery.buildHandoff(updated, pending.target.topicSlug, caseState);
-        handoff.reanalysis_reason = "pm_transcript_correction";
         await writeLocalSttImmutableJson(dirs.transcripts, `${latest.segment_id}.r${revision}.json`, updated);
         sessionState.transcripts.push(updated);
-        await writeLocalSttImmutableJson(dirs.handoff, `${latest.segment_id}.r${revision}.json`, handoff);
-        if (sessionState.queue.segments[latest.segment_id]) sessionState.queue.segments[latest.segment_id].transcript_revision = revision;
+        if (!timestampsNeedReview) {
+          const caseState = await caseStateStore.load(pending.target.topicSlug, pending.target.rootHandle);
+          const handoff = window.LocalSttTranscriptRecovery.buildHandoff(updated, pending.target.topicSlug, caseState);
+          handoff.reanalysis_reason = "pm_transcript_correction";
+          await writeLocalSttImmutableJson(dirs.handoff, `${latest.segment_id}.r${revision}.json`, handoff);
+        }
+        if (sessionState.queue.segments[latest.segment_id]) {
+          sessionState.queue.segments[latest.segment_id].transcript_revision = revision;
+          sessionState.queue.segments[latest.segment_id].status = timestampsNeedReview ? "failed_pm" : "done";
+          if (timestampsNeedReview) sessionState.queue.segments[latest.segment_id].error = "仍有片段級時間戳草稿待 PM 校時；尚未建立 Agent handoff。";
+          else delete sessionState.queue.segments[latest.segment_id].error;
+        }
         await persistLocalSttQueue(pending.target);
         cancelLocalTranscriptCorrection();
         await loadLocalSttState(pending.target);
-        setLocalSttStatus(`PM 校正已保留為 revision ${revision}；原始 STT 與舊版本未覆寫，文字重新分析已排入。`);
+        setLocalSttStatus(timestampsNeedReview
+          ? `校正已保存為 revision ${revision}；仍有時間範圍待校，尚未排入 Agent 分析。`
+          : `PM 校正已保留為 revision ${revision}；原始 STT 與舊版本未覆寫，文字重新分析已排入。`);
         return true;
       } catch (error) {
         setLocalSttStatus(`PM 校正未保存：${error.message || error}`);

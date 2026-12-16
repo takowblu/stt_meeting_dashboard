@@ -33,6 +33,14 @@ assert.deepEqual(handoff.case_task_context.open_tasks, [{
 }]);
 assert.equal(recovery.assertHandoffMatchesTranscript(handoff, transcript, "synthetic-case"), true);
 assert.throws(() => recovery.buildHandoff(transcript, "another-case", caseState), /sidecar/);
+assert.throws(() => recovery.buildHandoff({
+  ...transcript,
+  timestamp_review_required: true
+}, "synthetic-case", caseState), /尚待 PM 校時/);
+assert.throws(() => recovery.buildHandoff({
+  ...transcript,
+  segments: transcript.segments.map((row, index) => index === 0 ? { ...row, timestamp_review_required: true } : row)
+}, "synthetic-case", caseState), /尚待 PM 校時/);
 assert.throws(() => recovery.assertHandoffMatchesTranscript({ ...handoff, transcript_revision: 2 }, transcript, "synthetic-case"), /不一致/);
 assert.throws(() => recovery.assertHandoffMatchesTranscript({ ...handoff, transcript_text: [{ ...row, text: "tampered" }] }, transcript, "synthetic-case"), /變更逐字稿列/);
 assert.throws(() => recovery.assertHandoffMatchesTranscript({ ...handoff, case_task_context: { ...handoff.case_task_context, open_tasks: [{ task_id: "task-1" }] } }, transcript, "synthetic-case"), /案級待辦欄位/);

@@ -222,7 +222,7 @@ function assignSpeakers(words, diarization) {
   }).filter(item => item.text);
 }
 
-function validateWordTimestamps(words, audioDurationMs) {
+function validateWordTimestamps(words, audioDurationMs, itemLabel = "辨識詞") {
   if (!Array.isArray(words)) return;
   for (let index = 0; index < words.length; index++) {
     const word = words[index];
@@ -236,7 +236,7 @@ function validateWordTimestamps(words, audioDurationMs) {
     const endMs = endSeconds * 1000;
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs || endMs > audioDurationMs) {
       const observed = validTuple ? `[${String(timestamp[0])}, ${String(timestamp[1])}] 秒` : "缺失或格式錯誤";
-      const error = new Error(`本機 STT 第 ${index + 1} 個辨識詞時間戳 ${observed} 無效或超出 ${audioDurationMs} ms 音訊範圍；音訊已保留，未保存此逐字稿。`);
+      const error = new Error(`本機 STT 第 ${index + 1} 個${itemLabel}時間戳 ${observed} 無效或超出 ${audioDurationMs} ms 音訊範圍；音訊已保留，未保存此逐字稿。`);
       error.retryable = false;
       throw error;
     }
@@ -294,11 +294,41 @@ self.onmessage = async event => {
       glossary = prepareGlossary(message);
       ({ output, tokenTrace } = await recognizeWithTokenTrace(audio, recognitionOptions));
     }
+    let words = Array.isArray(output.chunks) ? output.chunks : [];
+    let timestampGranularity = "word";
+    try {
+      if (String(output.text || "").trim() && !words.some(word => String(word?.text || "").trim())) {
+        const error = new Error("本機 STT 有辨識文字，但沒有詞級時間戳片段；音訊已保留，未保存此逐字稿。");
+        error.retryable = false;
+        throw error;
+      }
+      validateWordTimestamps(words, reportedDurationMs);
+    } catch (wordTimestampError) {
+      if (isStreamWindow) throw wordTimestampError;
+      // Whisper may return readable text while its word aligner collapses timestamps
+      // to the padded 30-second boundary. A whole saved segment can be retried with
+      // coarse timestamps; overlapping live windows must fail closed because the
+      // word-level stitcher cannot safely merge phrase-sized intervals.
+      try {
+        ({ output, tokenTrace } = await recognizeWithTokenTrace(audio, {
+          ...recognitionOptions,
+          return_timestamps: true
+        }));
+        words = Array.isArray(output.chunks) ? output.chunks : [];
+        if (!String(output.text || "").trim() || !words.some(word => String(word?.text || "").trim())) {
+          throw new Error("片段級辨識沒有返回含文字與時間戳的片段。");
+        }
+        validateWordTimestamps(words, reportedDurationMs, "辨識片段");
+        timestampGranularity = "segment";
+      } catch (segmentTimestampError) {
+        const error = new Error(`詞級時間戳無效；片段級時間戳補救也失敗：${segmentTimestampError?.message || segmentTimestampError}`);
+        error.retryable = false;
+        throw error;
+      }
+    }
     const diarizationResult = await diarizationPromise;
     const diarization = diarizationResult.segments;
     const currentDiarizationError = diarizationResult.error || diarizationError;
-    const words = Array.isArray(output.chunks) ? output.chunks : [];
-    validateWordTimestamps(words, reportedDurationMs);
     const streamSegments = isStreamWindow
       ? words.map((word, index) => ({
           transcript_id: `${segmentId}-t${String(index + 1).padStart(4, "0")}`,
@@ -307,12 +337,24 @@ self.onmessage = async event => {
           speaker_id: "unknown", speaker_status: "unknown", text: String(word.text || "").trim()
         })).filter(item => item.text)
       : null;
+    const coarseSegments = !isStreamWindow && timestampGranularity === "segment"
+      ? words.map((word, index) => ({
+          transcript_id: `${segmentId}-t${String(index + 1).padStart(4, "0")}`,
+          start_ms: Math.max(0, Math.round(Number(word.timestamp[0]) * 1000)),
+          end_ms: Math.max(0, Math.round(Number(word.timestamp[1]) * 1000)),
+          speaker_id: "unknown", speaker_status: "unknown", text: String(word.text || "").trim(),
+          timestamp_precision: "segment", timestamp_review_required: true
+        })).filter(item => item.text)
+      : null;
     const segments = words.length
-      ? (isStreamWindow ? streamSegments : assignSpeakers(words, diarization))
+      ? (isStreamWindow ? streamSegments : (coarseSegments || assignSpeakers(words, diarization)))
       : [{ transcript_id: `${segmentId}-t0001`, start_ms: 0, end_ms: Number(message.audioDurationMs) || 1, speaker_id: "unknown", speaker_status: "unknown", text: String(output.text || "").trim() }];
     post("complete", {
       segmentId, ...(isStreamWindow ? { streamWindow: true, recordingId: message.recordingId, windowSeq: message.windowSeq } : {}), segments,
       rawText: typeof output.text === "string" ? output.text : "",
+      audioDurationMs: reportedDurationMs,
+      timestampGranularity,
+      timestampReviewRequired: timestampGranularity === "segment",
       ...(DIAGNOSTIC_TOKEN_TRACE ? { diagnosticTokenTrace: tokenTrace || { status: "captured", calls: [] } } : {}),
       durationMs: Math.round(performance.now() - started), recognitionLanguage: ACTIVE_ASR_LANGUAGE,
       glossaryPromptStatus: glossary.enabled ? "applied" : (glossary.reason ? "unavailable" : "no_active_terms"),
