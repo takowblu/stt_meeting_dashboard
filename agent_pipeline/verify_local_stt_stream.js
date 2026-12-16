@@ -321,6 +321,85 @@ async function verifyOpfs() {
   const nonretryableCheckpoint = await opfs.loadCheckpoint("nonretryable-input-run");
   assert.equal(nonretryableCheckpoint.status, "finalized_pm");
 
+  const pmReviewId = "mic-pm-review-draft";
+  await opfs.initializeMicrophone(pmReviewId, { topic_slug: "synthetic-topic", session_id: "synthetic-session", sample_rate: 10 });
+  await opfs.appendMicrophonePcm(pmReviewId, new Float32Array(10).fill(0.25), 10);
+  await opfs.markMicrophoneCaptureEndpoint(pmReviewId, 10, 10);
+  const pmReviewRun = Stream.createStreamingRun({
+    recordingId: pmReviewId, store: opfs,
+    schedulerOptions: { hopMs: 1000, leftContextMs: 0, lookaheadMs: 0 },
+    transcribeWindow: async () => { throw Object.assign(new Error("synthetic invalid word timing"), { retryable: false }); }
+  });
+  await pmReviewRun.push(new Float32Array(10).fill(0.25), 10);
+  const pmReviewSnapshot = await pmReviewRun.finish();
+  assert.equal(pmReviewSnapshot.failed_windows.length, 1, "the review draft fixture has an independently retained live failure");
+  const pmReviewProcessing = await opfs.saveMicrophoneReviewDraft(pmReviewId, {
+    schema_version: 1, recording_id: pmReviewId, draft_revision: 1, status: "processing", sample_rate: 10,
+    source_end_frame: 10, failed_windows: pmReviewSnapshot.failed_windows,
+    sections: [{ section_seq: 1, source_start_frame: 0, source_end_frame: 10, start_ms: 0, end_ms: 1000, status: "pending" }]
+  });
+  assert.equal(pmReviewProcessing.status, "processing", "only exact finalized_pm + capture_saved source evidence permits a persisted draft");
+  const pmReviewFinal = await opfs.saveMicrophoneReviewDraft(pmReviewId, {
+    ...pmReviewProcessing, draft_revision: 2, status: "pm_review",
+    sections: [{ section_seq: 1, source_start_frame: 0, source_end_frame: 10, start_ms: 0, end_ms: 1000,
+      status: "done", text: "人工需校時的合成草稿", timestamp_precision: "segment", timestamp_review_required: true }]
+  });
+  assert.equal(pmReviewFinal.sections[0].timestamp_review_required, true, "every recovered text section is explicitly PM-review-only");
+  assert.deepEqual((await opfs.loadCheckpoint(pmReviewId)).failed_windows, pmReviewSnapshot.failed_windows, "saving the separate PM draft never mutates the original live failure checkpoint");
+  assert.equal((await opfs.listRuns()).find(run => run.recording_id === pmReviewId).microphone_review_draft.status, "pm_review", "history surfaces the separate OPFS PM draft");
+  await assert.rejects(() => opfs.saveMicrophoneReviewDraft(pmReviewId, { ...pmReviewFinal, draft_revision: 3, status: "complete" }), /until every section/,
+    "a draft cannot become exportable before every section has a confirmed playback review");
+  const pmReviewComplete = await opfs.saveMicrophoneReviewDraft(pmReviewId, {
+    ...pmReviewFinal, draft_revision: 3, status: "complete",
+    sections: [{ ...pmReviewFinal.sections[0], review_status: "reviewed", corrected_text: "PM 已校正內容",
+      corrected_speaker_id: "unknown",
+      reviewed_start_ms: 100, reviewed_end_ms: 800, reviewed_by: "synthetic PM", reviewed_at: new Date().toISOString(),
+      timestamp_review_required: false, timestamp_precision: "pm-reviewed", timestamp_review_confirmed: true }]
+  });
+  assert.equal(pmReviewComplete.status, "complete", "draft becomes exportable only after all sections have PM correction metadata");
+  assert.deepEqual((await opfs.loadCheckpoint(pmReviewId)).failed_windows, pmReviewSnapshot.failed_windows, "PM draft persistence never mutates original live failure evidence");
+  assert.equal((await opfs.listRuns()).find(run => run.recording_id === pmReviewId).microphone_review_draft.status, "complete");
+  await assert.rejects(() => opfs.saveMicrophoneReviewDraft(pmReviewId, { ...pmReviewComplete, draft_revision: 4 }), /immutable/,
+    "a completed PM draft is immutable and cannot be silently regenerated over review work");
+
+  const noSpeechId = "mic-pm-review-no-speech";
+  await opfs.initializeMicrophone(noSpeechId, { topic_slug: "synthetic-topic", session_id: "synthetic-session", sample_rate: 10 });
+  await opfs.appendMicrophonePcm(noSpeechId, new Float32Array(10), 10);
+  await opfs.markMicrophoneCaptureEndpoint(noSpeechId, 10, 10);
+  const noSpeechRun = Stream.createStreamingRun({
+    recordingId: noSpeechId, store: opfs,
+    schedulerOptions: { hopMs: 1000, leftContextMs: 0, lookaheadMs: 0 },
+    transcribeWindow: async () => { throw Object.assign(new Error("synthetic failed live transcript"), { retryable: false }); }
+  });
+  await noSpeechRun.push(new Float32Array(10), 10);
+  const noSpeechSnapshot = await noSpeechRun.finish();
+  const noSpeechDraft = {
+    schema_version: 1, recording_id: noSpeechId, draft_revision: 1, status: "processing", sample_rate: 10,
+    source_end_frame: 10, failed_windows: noSpeechSnapshot.failed_windows,
+    sections: [{ section_seq: 1, source_start_frame: 0, source_end_frame: 10, start_ms: 0, end_ms: 1000, status: "empty", text: "" }]
+  };
+  await opfs.saveMicrophoneReviewDraft(noSpeechId, noSpeechDraft);
+  const noSpeechReviewed = {
+    ...noSpeechDraft, draft_revision: 2, status: "complete",
+    sections: [{ ...noSpeechDraft.sections[0], review_status: "no_speech", no_speech_confirmed: true,
+      corrected_text: "", reviewed_start_ms: 0, reviewed_end_ms: 1000, reviewed_by: "synthetic PM",
+      reviewed_at: new Date().toISOString(), timestamp_review_required: false, timestamp_precision: "pm-reviewed",
+      timestamp_review_confirmed: true }]
+  };
+  await assert.rejects(() => opfs.saveMicrophoneReviewDraft(noSpeechId, {
+    ...noSpeechReviewed, sections: [{ ...noSpeechReviewed.sections[0], no_speech_confirmed: false }]
+  }), /full-section playback confirmation/,
+    "OPFS schema refuses a no-speech outcome without explicit full-section review evidence");
+  const noSpeechSaved = await opfs.saveMicrophoneReviewDraft(noSpeechId, noSpeechReviewed);
+  assert.equal(noSpeechSaved.sections[0].review_status, "no_speech");
+  assert.equal(noSpeechSaved.sections[0].corrected_text, "", "no-speech review never invents transcript text");
+
+  await assert.rejects(() => opfs.saveMicrophoneReviewDraft("mic-unknown-endpoint", {
+    schema_version: 1, recording_id: "mic-unknown-endpoint", draft_revision: 1, status: "processing", sample_rate: 16000,
+    source_end_frame: 0, failed_windows: [{ window_seq: 1 }], sections: []
+  }), /invalid|requires/,
+    "an unknown/partial microphone endpoint cannot generate a PM recovery draft");
+
   await opfs.initializeMicrophone("mic-manifest-run", { topic_slug: "synthetic-topic", session_id: "synthetic-session" });
   await opfs.appendMicrophonePcm("mic-manifest-run", new Float32Array([0.1, 0.2]), 16000);
   assert.deepEqual(await opfs.readMicrophonePcm("mic-manifest-run", 0, 2), new Float32Array([0.1, 0.2]), "OPFS range reader returns exact saved Float32 PCM");

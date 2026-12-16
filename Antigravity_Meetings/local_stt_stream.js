@@ -763,6 +763,109 @@
       async loadCheckpoint(recordingId) {
         return readJson(await getRunDirectory(recordingId, false), "checkpoint.json");
       },
+      async loadMicrophoneReviewDraft(recordingId) {
+        const directory = await getRunDirectory(recordingId, false);
+        try {
+          let draft = null;
+          let highestRevision = 0;
+          for await (const [name, handle] of directory.entries()) {
+            if (handle.kind !== "file") continue;
+            const match = /^pm-review-draft-r(\d+)\.json$/.exec(name);
+            if (!match || Number(match[1]) <= highestRevision) continue;
+            const candidate = await readJson(directory, name);
+            if (Number(candidate.draft_revision) !== Number(match[1])) throw new Error("OPFS microphone PM review draft revision file is inconsistent.");
+            draft = candidate;
+            highestRevision = Number(match[1]);
+          }
+          if (!draft) draft = await readJson(directory, "pm-review-draft.json");
+          if (draft.schema_version !== 1 || String(draft.recording_id) !== String(recordingId) ||
+              !Number.isSafeInteger(Number(draft.draft_revision)) || Number(draft.draft_revision) < 1 ||
+              !Number.isSafeInteger(Number(draft.sample_rate)) || Number(draft.sample_rate) <= 0 ||
+              !Number.isSafeInteger(Number(draft.source_end_frame)) || Number(draft.source_end_frame) <= 0 ||
+              !["processing", "pm_review", "partial_pm", "failed", "complete"].includes(draft.status) ||
+              !Array.isArray(draft.sections) || !Array.isArray(draft.failed_windows)) {
+            throw new Error("OPFS microphone PM review draft is invalid.");
+          }
+          return draft;
+        } catch (error) {
+          if (error?.name === "NotFoundError") return null;
+          throw error;
+        }
+      },
+      async saveMicrophoneReviewDraft(recordingId, draft) {
+        const id = assertRecordingId(recordingId);
+        if (!draft || draft.schema_version !== 1 || String(draft.recording_id) !== id ||
+            !["processing", "pm_review", "partial_pm", "failed", "complete"].includes(draft.status) ||
+            !Number.isSafeInteger(draft.sample_rate) || draft.sample_rate <= 0 ||
+            !Number.isSafeInteger(draft.source_end_frame) || draft.source_end_frame <= 0 ||
+            !Number.isSafeInteger(draft.draft_revision) || draft.draft_revision < 1 ||
+            !Array.isArray(draft.failed_windows) || !draft.failed_windows.length || !Array.isArray(draft.sections)) {
+          throw new TypeError("Microphone PM review draft metadata is invalid.");
+        }
+        const directory = await getRunDirectory(id, false);
+        const [manifest, checkpoint, endpoint] = await Promise.all([
+          readJson(directory, "recording-manifest.json"), readJson(directory, "checkpoint.json"), readJson(directory, "capture-endpoint.json")
+        ]);
+        if (String(manifest.recording_id) !== id || manifest.source_kind !== "microphone_pcm" ||
+            Number(manifest.sample_rate) !== draft.sample_rate ||
+            (manifest.capture_endpoint_frames != null && Number(manifest.capture_endpoint_frames) !== draft.source_end_frame) ||
+            checkpoint.status !== "finalized_pm" || checkpoint.transcript_durable !== true ||
+            !Array.isArray(checkpoint.failed_windows) || !checkpoint.failed_windows.length ||
+            endpoint.status !== "capture_saved" || String(endpoint.recording_id) !== id ||
+            endpoint.endpoint_frames !== draft.source_end_frame || endpoint.durable_cursor_frames !== draft.source_end_frame ||
+            Number(endpoint.sample_rate) !== draft.sample_rate ||
+            JSON.stringify(checkpoint.failed_windows) !== JSON.stringify(draft.failed_windows)) {
+          throw new Error("Microphone PM review draft requires the exact durable source, confirmed endpoint, and failed finalized checkpoint.");
+        }
+        const framesPerMs = draft.sample_rate / 1000;
+        for (const section of draft.sections) {
+          if (!section || !Number.isSafeInteger(section.source_start_frame) || !Number.isSafeInteger(section.source_end_frame) ||
+              section.source_start_frame < 0 || section.source_end_frame <= section.source_start_frame || section.source_end_frame > draft.source_end_frame ||
+              !["pending", "done", "empty", "failed"].includes(section.status) ||
+              (section.text != null && typeof section.text !== "string")) throw new TypeError("Microphone PM review section is invalid.");
+          if (section.review_status === "no_speech") {
+            const sectionDurationMs = Number(section.end_ms) - Number(section.start_ms);
+            if (section.timestamp_review_required !== false || section.timestamp_precision !== "pm-reviewed" ||
+                String(section.corrected_text || "").trim() || !String(section.reviewed_by || "").trim() ||
+                !Number.isFinite(Date.parse(section.reviewed_at)) || section.timestamp_review_confirmed !== true ||
+                section.no_speech_confirmed !== true || Number(section.reviewed_start_ms) !== 0 || Number(section.reviewed_end_ms) !== sectionDurationMs) {
+              throw new Error("A no-speech microphone section requires full-section playback confirmation, an empty corrected transcript, and PM review metadata.");
+            }
+          } else if (section.review_status === "reviewed") {
+            const sectionDurationMs = Number(section.end_ms) - Number(section.start_ms);
+            if (section.timestamp_review_required !== false || section.timestamp_precision !== "pm-reviewed" ||
+                !String(section.corrected_text || "").trim() || !String(section.reviewed_by || "").trim() ||
+                !Number.isFinite(Date.parse(section.reviewed_at)) || section.timestamp_review_confirmed !== true ||
+                !/^(unknown|speaker_[A-Za-z0-9_-]+)$/.test(String(section.corrected_speaker_id || "")) ||
+                !Number.isSafeInteger(section.reviewed_start_ms) || !Number.isSafeInteger(section.reviewed_end_ms) ||
+                section.reviewed_start_ms < 0 || section.reviewed_end_ms <= section.reviewed_start_ms || section.reviewed_end_ms > sectionDurationMs) {
+              throw new Error("Reviewed microphone draft section is missing its confirmed audio range or PM correction metadata.");
+            }
+          } else if (section.status === "done" && (!String(section.text || "").trim() || section.timestamp_precision !== "segment" || section.timestamp_review_required !== true)) {
+            throw new Error("Every recovered microphone transcript section must remain a non-empty PM-review-only coarse draft.");
+          }
+          if (Math.abs(Number(section.start_ms) - section.source_start_frame / framesPerMs) > 2 ||
+              Math.abs(Number(section.end_ms) - section.source_end_frame / framesPerMs) > 2) {
+            throw new Error("Microphone PM review section timestamps do not match its OPFS source-frame range.");
+          }
+        }
+        const prior = await this.loadMicrophoneReviewDraft(id);
+        const expectedRevision = Number(prior?.draft_revision || 0) + 1;
+        if (draft.draft_revision !== expectedRevision) throw new Error("Microphone PM review draft revision changed; reload before saving.");
+        if (prior && prior.status === "complete") throw new Error("A fully reviewed microphone PM draft is immutable.");
+        if (draft.status === "complete" && draft.sections.some(section => !["reviewed", "no_speech"].includes(section.review_status) || section.timestamp_review_required !== false)) {
+          throw new Error("Microphone review cannot be completed until every section has a PM-confirmed transcript or no-speech outcome.");
+        }
+        const saved = { ...draft, updated_at: new Date().toISOString() };
+        const immutableName = `pm-review-draft-r${expectedRevision}.json`;
+        try {
+          await directory.getFileHandle(immutableName, { create: false });
+          throw new Error(`Immutable microphone PM review revision already exists: ${immutableName}`);
+        } catch (error) { if (error?.name !== "NotFoundError") throw error; }
+        await writeBlob(directory, immutableName, new Blob([JSON.stringify(saved, null, 2)], { type: "application/json" }));
+        await writeBlob(directory, "pm-review-draft.json", new Blob([JSON.stringify(saved, null, 2)], { type: "application/json" }));
+        return saved;
+      },
       async loadTranscript(recordingId, revision) {
         const version = Math.trunc(positiveNumber(revision, "transcript_revision"));
         return readJson(await getRunDirectory(recordingId, false), `transcript-r${version}.json`);
@@ -799,15 +902,28 @@
           let checkpoint = null;
           let finalization = null;
           let captureEndpoint = null;
+          let microphoneReviewDraft = null;
           let transcriptRevision = 0;
           try { manifest = await readJson(handle, "recording-manifest.json"); } catch (_) {}
           try { checkpoint = await readJson(handle, "checkpoint.json"); } catch (_) {}
           try { finalization = await readJson(handle, "finalization-pending.json"); } catch (_) {}
           try { captureEndpoint = await readJson(handle, "capture-endpoint.json"); } catch (_) {}
+          try { microphoneReviewDraft = await readJson(handle, "pm-review-draft.json"); } catch (_) {}
+          let reviewDraftRevision = Number(microphoneReviewDraft?.draft_revision || 0);
           for await (const [name, fileHandle] of handle.entries()) {
             if (fileHandle.kind !== "file") continue;
             const match = /^transcript-r(\d+)\.json$/.exec(name);
             if (match) transcriptRevision = Math.max(transcriptRevision, Number(match[1]));
+            const draftMatch = /^pm-review-draft-r(\d+)\.json$/.exec(name);
+            if (draftMatch && Number(draftMatch[1]) > reviewDraftRevision) {
+              try {
+                const candidate = await readJson(handle, name);
+                if (Number(candidate.draft_revision) === Number(draftMatch[1]) && String(candidate.recording_id) === recordingId) {
+                  microphoneReviewDraft = candidate;
+                  reviewDraftRevision = Number(draftMatch[1]);
+                }
+              } catch (_) {}
+            }
           }
           const terminalCheckpoint = ["paused", "finalized", "finalized_pm"].includes(checkpoint?.status);
           const captureEndpointConfirmed = Number.isSafeInteger(manifest?.capture_endpoint_frames) ||
@@ -826,7 +942,8 @@
             capture_endpoint: captureEndpoint,
             capture_endpoint_confirmed: captureEndpointConfirmed, capture_endpoint_unknown: captureEndpointUnknown,
             capture_saved_stt_draining: captureSavedSttDraining,
-            capture_partial_stt_draining: capturePartialSttDraining, transcript_revision: transcriptRevision });
+            capture_partial_stt_draining: capturePartialSttDraining, transcript_revision: transcriptRevision,
+            microphone_review_draft: microphoneReviewDraft });
         }
         return result.sort((a, b) => String(b.manifest?.created_at || "").localeCompare(String(a.manifest?.created_at || "")) || a.recording_id.localeCompare(b.recording_id));
       },

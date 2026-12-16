@@ -1458,6 +1458,7 @@
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
                 <label for="streamRunHistory">OPFS 暫存 run</label><select id="streamRunHistory" class="select-pill"></select>
                 <button type="button" id="btnRestoreStreamRun" class="btn btn-soft" onclick="restoreStreamRunFromHistory()">載入逐字稿</button>
+                <button type="button" id="btnRetryMicrophoneReviewDraft" class="btn btn-soft" onclick="retryMicrophoneReviewDraftFromHistory()" hidden>補救未完成區段</button>
                 <button type="button" id="btnExportStreamAudio" class="btn btn-soft" onclick="exportStreamRunAudioWav()">匯出來源音訊 WAV</button>
                 <button type="button" id="btnResumeStreamRun" class="btn btn-soft" onclick="resumeStreamRunFromHistory()">恢復未完成 run</button>
               </div>
@@ -1639,6 +1640,7 @@
               <label>起始時間（毫秒）<input id="localTranscriptCorrectionStartMs" class="form-control" type="number" min="0" step="1" /></label>
               <label>結束時間（毫秒）<input id="localTranscriptCorrectionEndMs" class="form-control" type="number" min="1" step="1" /></label>
               <label><input id="localTranscriptTimestampConfirmed" type="checkbox" /> 我已播放原始音訊並確認此列時間範圍</label>
+              <label id="localTranscriptNoSpeechRow" hidden><input id="localTranscriptNoSpeechConfirmed" type="checkbox" /> 我已播放完整區段並確認沒有語音；不建立逐字稿列</label>
             </div>
             <p id="localTranscriptCorrectionWarning" style="margin:0;color:var(--badge-owner-text);font-size:12px;">保存會建立新的逐字稿 revision 並觸發文字重新分析；原始 STT 與先前 revision 會保留。</p>
             <div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn" onclick="cancelLocalTranscriptCorrection()">取消</button><button id="localTranscriptCorrectionSubmit" type="submit" class="btn btn-primary">保存校正並重新分析</button></div>
@@ -1963,6 +1965,8 @@
     let activeStreamingMicrophone = null;
     let localSttStreamingMode = false;
     let streamRunHistory = [];
+    let latestMicrophoneReviewDraft = null;
+    let latestMicrophoneReviewIdentity = null;
     let latestStreamSnapshot = null;
     let latestStreamIdentity = null;
     let latestStreamStatusText = "";
@@ -4240,6 +4244,12 @@
         if (run.manifest?.topic_slug !== currentTopicSlug || run.manifest?.session_id !== currentSessionId) throw new Error("此 OPFS run 不屬於目前選取的主題／場次，拒絕載入。");
         const snapshot = await window.LocalSttStream.createOpfsRunStore().loadTranscript(recordingId, run.transcript_revision);
         renderStreamTranscript(snapshot, `已載入 revision ${snapshot.transcript_revision}`, run.manifest);
+        latestMicrophoneReviewDraft = run.microphone_review_draft || null;
+        latestMicrophoneReviewIdentity = latestMicrophoneReviewDraft
+          ? { topicSlug: run.manifest?.topic_slug, sessionId: run.manifest?.session_id } : null;
+        const retryDraftButton = document.getElementById("btnRetryMicrophoneReviewDraft");
+        if (retryDraftButton) retryDraftButton.hidden = !latestMicrophoneReviewDraft || !["processing", "partial_pm", "failed"].includes(latestMicrophoneReviewDraft.status);
+        renderStreamTranscriptFeed();
         setLocalSttStatus(run.finalization_pending
           ? `已載入 ${recordingId} 的逐字稿 revision ${snapshot.transcript_revision}；該麥克風 run 的 OPFS 收尾仍待核對，保存狀態未知。`
           : run.capture_endpoint_unknown
@@ -4248,6 +4258,42 @@
             ? `已載入 ${recordingId}；原始音訊已保存至 ${Math.floor(Number(run.capture_endpoint?.durable_cursor_frames ?? run.manifest?.saved_cursor_frames ?? 0) * 1000 / Number(run.manifest?.sample_rate || run.capture_endpoint?.sample_rate || 1))} ms，逐字稿待完成。`
             : `已從 OPFS 載入 ${recordingId}；尚未啟動模型或重跑音訊。`);
       } catch (error) { setLocalSttStatus(`無法載入 OPFS 逐字稿：${error.message || error}`); }
+    }
+
+    async function retryMicrophoneReviewDraftFromHistory() {
+      const recordingId = document.getElementById("streamRunHistory")?.value;
+      const run = streamRunHistory.find(item => item.recording_id === recordingId);
+      if (!run?.microphone_review_draft || !["processing", "partial_pm", "failed"].includes(run.microphone_review_draft.status)) {
+        setLocalSttStatus("選取的 OPFS run 沒有可續跑的麥克風 PM 補救草稿。"); return;
+      }
+      if (activeStreamingMicrophone || activeStreamRun || streamingMicrophoneStarting || activeMicrophoneStartAttempt ||
+          microphoneStartCleanupPending || localSttStreamingActive || localSttStreamingPending.size ||
+          localSttPumpActive || localSttPending.size) {
+        setLocalSttStatus("目前麥克風啟動、錄音收尾或本機 STT 工作仍在使用 Worker；請待其結束後再手動補救。錄音與既有草稿均保留。"); return;
+      }
+      if (!localSttEnabled || !localSttWorkerReady || !localSttWorker) {
+        setLocalSttStatus("請先啟用本機 STT 並等待模型載入，再補救未完成區段。原始音訊與既有草稿仍保留。"); return;
+      }
+      if (run.manifest?.topic_slug !== currentTopicSlug || run.manifest?.session_id !== currentSessionId ||
+          run.capture_endpoint?.status !== "capture_saved" || run.checkpoint?.status !== "finalized_pm") {
+        setLocalSttStatus("只可在原主題／場次，且 OPFS 音訊完整保存、即時 checkpoint 需 PM 處理時續跑補救。"); return;
+      }
+      try {
+        const target = { topicSlug: currentTopicSlug, sessionId: currentSessionId };
+        const store = window.LocalSttStream.createOpfsRunStore();
+        const snapshot = await store.loadCheckpointTranscript(recordingId, run.checkpoint);
+        const draft = await recoverFailedMicrophoneWindows(recordingId, target, snapshot,
+          Number(run.capture_endpoint.sample_rate), Number(run.capture_endpoint.endpoint_frames));
+        latestMicrophoneReviewDraft = draft;
+        latestMicrophoneReviewIdentity = target;
+        await refreshStreamRunHistory();
+        renderStreamTranscript(snapshot, "已載入 OPFS 歷史逐字稿", run.manifest);
+        renderStreamTranscriptFeed();
+        const retryButton = document.getElementById("btnRetryMicrophoneReviewDraft");
+        if (retryButton) retryButton.hidden = !draft || !["processing", "partial_pm", "failed"].includes(draft.status);
+      } catch (error) {
+        setLocalSttStatus(`麥克風 PM 補救未完成：${error.message || error}；原始 OPFS 音訊與失敗 checkpoint 保留。`);
+      }
     }
 
     async function exportLatestOpfsMicrophoneWav() {
@@ -4576,6 +4622,8 @@
       let stream = null;
       let context = null;
       const recordingId = currentStreamingRecordingId();
+      latestMicrophoneReviewDraft = null;
+      latestMicrophoneReviewIdentity = null;
       let store = null;
       let opfsInitialized = false;
       let workletUrl = null;
@@ -4736,11 +4784,29 @@
             try {
               const snapshot = microphone.error ? await run.pause(microphone.error.message || microphone.error) : await run.finish();
               microphone.opfsFinalizationStatus = microphone.error ? "paused" : "completed";
+              let recoveryOutcome = "";
+              if (!microphone.error && state.captureStatus === "capture_saved" && snapshot.failed_windows?.length) {
+                try {
+                  const draft = await recoverFailedMicrophoneWindows(recordingId, { topicSlug, sessionId }, snapshot,
+                    context.sampleRate, Number(state.endpointFrames));
+                  latestMicrophoneReviewDraft = draft;
+                  latestMicrophoneReviewIdentity = { topicSlug, sessionId };
+                  recoveryOutcome = draft?.status === "pm_review"
+                    ? `已保存現場錄音補救稿 ${recordingId}；每段需 PM 校時，未建立 Agent handoff。原即時失敗視窗與 OPFS 原音均保留。`
+                    : `現場錄音補救稿 ${recordingId} 僅部分完成；未建立 Agent handoff。請在 OPFS run 管理中續跑，原音與失敗視窗均保留。`;
+                } catch (recoveryError) {
+                  latestMicrophoneReviewDraft = await store.loadMicrophoneReviewDraft(recordingId).catch(() => null);
+                  latestMicrophoneReviewIdentity = latestMicrophoneReviewDraft ? { topicSlug, sessionId } : null;
+                  recoveryOutcome = `現場錄音即時逐字稿有缺口，整段補救未完成：${recoveryError.message || recoveryError}；OPFS 原音與失敗視窗保留，沒有建立 Agent handoff。`;
+                }
+              }
               if (workspaceTarget && recordingTarget === workspaceTarget) {
                 recordingTarget = null;
                 document.getElementById("btnCutManual").disabled = true;
               }
               renderStreamTranscript(snapshot, microphone.error ? "已暫停，可恢復" : "麥克風錄音已完成", { topicSlug, sessionId });
+              const retryDraftButton = document.getElementById("btnRetryMicrophoneReviewDraft");
+              if (retryDraftButton) retryDraftButton.hidden = !latestMicrophoneReviewDraft || !["processing", "partial_pm", "failed"].includes(latestMicrophoneReviewDraft.status);
               await refreshStreamRunHistory();
               const savedMs = Math.floor(microphone.savedCursorFrames * 1000 / context.sampleRate);
               const inferredMs = Math.floor((microphone.inferencePump.inferenceCursorFrames || 0) * 1000 / context.sampleRate);
@@ -4750,7 +4816,7 @@
                 microphone.opfsFinalizationStatus = "pending";
                 setLocalSttStatus(`收音已停止，但來源終點未知；OPFS 最後確認保存至 ${savedMs} ms。逐字稿已暫停於讀取 ${inferredMs} ms／提交 ${committedMs} ms；無法判定錄音是否完整或有遺失，run 保留待恢復。`);
               } else {
-                setLocalSttStatus(`麥克風串流${microphone.error ? "已暫停" : "已完成"}：OPFS 保存游標 ${savedMs} ms、辨識讀取游標 ${inferredMs} ms、已提交游標 ${committedMs} ms${lost}。`);
+                setLocalSttStatus(`麥克風串流${microphone.error ? "已暫停" : "已完成"}：OPFS 保存游標 ${savedMs} ms、辨識讀取游標 ${inferredMs} ms、已提交游標 ${committedMs} ms${lost}。${recoveryOutcome ? ` ${recoveryOutcome}` : ""}`);
               }
             } catch (error) {
               microphone.opfsFinalizationStatus = "failed";
@@ -5011,6 +5077,10 @@
         const pending = localSttPending.get(message.segmentId);
         if (!pending) return;
         localSttPending.delete(message.segmentId);
+        if (pending.pcmRecovery === true) {
+          pending.resolve(message);
+          return;
+        }
         if (currentTopicSlug !== pending.target.topicSlug || currentSessionId !== pending.target.sessionId) {
           window.LocalSttQueuePolicy.failAttempt(pending.job, "辨識完成時 PM 已切換場次；結果未寫入，需重新辨識。");
           persistLocalSttQueue(pending.target).then(() => {
@@ -5045,6 +5115,10 @@
           localSttPending.delete(message.segmentId);
           const error = new Error(message.message || "本機 STT 辨識失敗。");
           if (message.retryable === false) error.retryable = false;
+          if (pending.pcmRecovery === true) {
+            pending.reject(error);
+            return;
+          }
           pending.reject(error);
         }
         else {
@@ -8315,6 +8389,8 @@
       streamFeed.replaceChildren();
       const streamSnapshot = latestStreamIdentity?.topicSlug === currentTopicSlug && latestStreamIdentity?.sessionId === currentSessionId
         ? latestStreamSnapshot : null;
+      const microphoneDraft = latestMicrophoneReviewIdentity?.topicSlug === currentTopicSlug && latestMicrophoneReviewIdentity?.sessionId === currentSessionId
+        ? latestMicrophoneReviewDraft : null;
       if (streamSnapshot?.rows?.length || streamSnapshot?.failed_windows?.length) {
         const heading = document.createElement("div");
         heading.className = "transcript-stream-heading";
@@ -8353,6 +8429,243 @@
           streamFeed.appendChild(item);
         }
       }
+      if (microphoneDraft) {
+        const heading = document.createElement("div");
+        heading.className = "transcript-stream-heading";
+        heading.textContent = microphoneDraft.status === "complete"
+          ? `現場錄音補救稿 · ${microphoneDraft.recording_id} · 全部區段已 PM 校時／聽辨`
+          : microphoneDraft.status === "pm_review"
+            ? `現場錄音整段補救稿 · ${microphoneDraft.recording_id} · 待 PM 校時`
+            : `現場錄音補救稿不完整 · ${microphoneDraft.recording_id} · ${microphoneDraft.status}`;
+        streamFeed.appendChild(heading);
+        if (microphoneDraft.status === "complete") {
+          const exportButton = document.createElement("button");
+          exportButton.type = "button";
+          exportButton.className = "btn btn-soft";
+          exportButton.textContent = "匯出已校時補救稿 SRT";
+          exportButton.addEventListener("click", () => exportMicrophoneReviewDraftSrt(microphoneDraft.recording_id));
+          streamFeed.appendChild(exportButton);
+        }
+        const notice = document.createElement("div");
+        notice.className = "transcript-item transcript-stream-item";
+        notice.setAttribute("role", "status");
+        notice.textContent = "此稿由 OPFS 已保存的完整麥克風 PCM 分段重辨識。每段時間是人工校時區間；此補救稿未合併即時詞級稿，且尚未建立 Agent handoff。";
+        streamFeed.appendChild(notice);
+        for (const section of microphoneDraft.sections || []) {
+          const item = document.createElement("div");
+          item.className = "transcript-item transcript-stream-item";
+          const time = document.createElement("div");
+          time.className = "transcript-time transcript-stream-time";
+          const displayedStart = section.review_status === "reviewed" ? Number(section.start_ms) + Number(section.reviewed_start_ms) : Number(section.start_ms);
+          const displayedEnd = section.review_status === "reviewed" ? Number(section.start_ms) + Number(section.reviewed_end_ms) : Number(section.end_ms);
+          time.textContent = `${formatTranscriptTime(displayedStart)}–${formatTranscriptTime(displayedEnd)}`;
+          const speaker = document.createElement("div");
+          speaker.className = "transcript-speaker";
+          speaker.textContent = section.review_status === "reviewed" && section.corrected_speaker_id !== "unknown"
+            ? `PM 校正講者 · ${String(section.corrected_speaker_id)}` : "本機 STT · 未知講者";
+          const body = document.createElement("div");
+          body.className = "transcript-body";
+          body.append(document.createTextNode(section.review_status === "no_speech"
+            ? "PM 已播放完整區段並確認無語音；此區段不會輸出文字。"
+            : section.status === "done"
+              ? String(section.review_status === "reviewed" ? section.corrected_text : section.text || "")
+            : section.status === "empty" ? "此區段未取得辨識文字，請 PM 對照原音" : `此區段未完成補救：${String(section.error || section.status)}`));
+          const tag = document.createElement("span");
+          tag.className = "transcript-tag";
+          tag.textContent = section.review_status === "no_speech" ? "PM 已確認無語音"
+            : section.review_status === "reviewed" ? "PM 已聽辨並校時"
+            : section.status === "done" ? "粗略區間 · 需 PM 校時" : section.status === "empty" ? "無辨識文字 · 保留原音" : "補救未完成";
+          body.appendChild(tag);
+          item.append(time, speaker, body);
+          if (microphoneDraft.status !== "complete") {
+            const reviewButton = document.createElement("button");
+            reviewButton.type = "button";
+            reviewButton.className = "btn btn-soft";
+            reviewButton.textContent = ["reviewed", "no_speech"].includes(section.review_status) ? "重新校時此區段" : "播放原音並校時";
+            reviewButton.setAttribute("aria-label", `播放現場錄音第 ${Number(section.section_seq)} 區段原音並校時`);
+            reviewButton.addEventListener("click", () => beginMicrophonePcmReviewCorrection(microphoneDraft.recording_id, section.section_seq)
+              .catch(error => setLocalSttStatus(`無法開啟 OPFS 原音校時：${error.message || error}`)));
+            item.appendChild(reviewButton);
+          }
+          streamFeed.appendChild(item);
+        }
+      }
+    }
+
+    async function recoverFailedMicrophoneWindows(recordingId, target, snapshot, sampleRate, endpointFrames) {
+      if (!snapshot?.failed_windows?.length) return null;
+      if (!window.LocalSttStream || !localSttWorker || !localSttWorkerReady || !localSttEnabled) throw new Error("本機 STT Worker 未就緒；原始 OPFS PCM 與失敗視窗仍保留，可稍後重試補救。");
+      if (localSttPumpActive || localSttPending.size) throw new Error("目前有其他本機 STT 工作；OPFS 原音與失敗 checkpoint 保留，請待佇列空閒後重試補救。");
+      const store = window.LocalSttStream.createOpfsRunStore();
+      const durableFrames = await store.getMicrophonePcmSavedCursor(recordingId);
+      if (!Number.isSafeInteger(endpointFrames) || durableFrames !== endpointFrames) throw new Error("OPFS PCM 保存游標與確認錄音終點不一致；不執行補救辨識。");
+      const prior = await store.loadMicrophoneReviewDraft(recordingId);
+      if (prior?.status === "pm_review" || prior?.status === "complete") return prior;
+      const sectionFrames = Math.max(1, Math.round(sampleRate * 20));
+      const sectionCount = Math.ceil(endpointFrames / sectionFrames);
+      let draft = prior || {
+        schema_version: 1, recording_id: recordingId, draft_revision: 0, status: "processing",
+        sample_rate: sampleRate, source_end_frame: endpointFrames, section_frames: sectionFrames,
+        failed_windows: snapshot.failed_windows.map(item => ({ ...item })), sections: Array.from({ length: sectionCount }, (_, index) => {
+          const sourceStartFrame = index * sectionFrames;
+          const sourceEndFrame = Math.min(endpointFrames, sourceStartFrame + sectionFrames);
+          return {
+            section_seq: index + 1, source_start_frame: sourceStartFrame, source_end_frame: sourceEndFrame,
+            start_ms: Math.floor(sourceStartFrame * 1000 / sampleRate), end_ms: Math.floor(sourceEndFrame * 1000 / sampleRate),
+            status: "pending", timestamp_precision: "segment", timestamp_review_required: true
+          };
+        })
+      };
+      if (draft.sample_rate !== sampleRate || draft.source_end_frame !== endpointFrames ||
+          JSON.stringify(draft.failed_windows) !== JSON.stringify(snapshot.failed_windows) || draft.sections.length !== sectionCount) {
+        throw new Error("既有 PM 補救稿與此 OPFS checkpoint／錄音終點不符；保留現有資料並停止覆寫。");
+      }
+      draft = await store.saveMicrophoneReviewDraft(recordingId, { ...draft, status: "processing", draft_revision: Number(draft.draft_revision || 0) + 1 });
+      let failedSections = 0;
+      let emptySections = 0;
+      for (let index = 0; index < draft.sections.length; index++) {
+        const savedSection = draft.sections[index];
+        if (savedSection.status === "done" || savedSection.status === "empty") {
+          if (savedSection.status === "empty") emptySections++;
+          continue;
+        }
+        const section = { ...savedSection, status: "pending" };
+        const segmentId = `${recordingId}-pm-${String(section.section_seq).padStart(4, "0")}`;
+        try {
+          if (currentTopicSlug !== target.topicSlug || currentSessionId !== target.sessionId) throw new Error("補救辨識期間場次已切換；來源仍保留於 OPFS。");
+          setLocalSttStatus(`即時視窗有缺口；使用已確認保存的 OPFS 音訊補救 ${index + 1}/${draft.sections.length} 區段。補救稿只供 PM 校時。`);
+          const sourceStart = section.source_start_frame;
+          const frameCount = section.source_end_frame - sourceStart;
+          const samples = await store.readMicrophonePcm(recordingId, sourceStart, frameCount);
+          if (samples.length !== frameCount) throw new Error("OPFS 補救音訊區段長度不符；停止避免錯誤時間範圍。");
+          const audio = window.LocalSttStream.resampleMonoLinear(samples, sampleRate, 16000);
+          if (!audio.length) throw new Error("OPFS 補救音訊區段為空。");
+          const durationMs = Math.max(1, Math.round(audio.length * 1000 / 16000));
+          const inference = await new Promise((resolve, reject) => {
+            localSttPending.set(segmentId, { target, pcmRecovery: true, resolve, reject });
+            localSttWorker.postMessage({ type: "transcribe", segmentId, sampleRate: 16000, audioDurationMs: durationMs,
+              caseTerms: [], audio: audio.buffer }, [audio.buffer]);
+          });
+          const text = String(inference.rawText || (inference.segments || []).map(item => item.text || "").join(" ")).trim();
+          section.status = text ? "done" : "empty";
+          section.text = text;
+          section.timestamp_precision = "segment";
+          section.timestamp_review_required = true;
+          if (!text) section.error = "完整區段辨識未返回文字；原始音訊保留，不能推斷為靜音。";
+          if (section.status === "empty") emptySections++;
+        } catch (error) {
+          const pending = localSttPending.get(segmentId);
+          if (pending) localSttPending.delete(segmentId);
+          section.status = "failed";
+          section.error = String(error?.message || error).slice(0, 1000);
+          failedSections++;
+        }
+        draft.sections[index] = section;
+        draft.status = "processing";
+        draft = await store.saveMicrophoneReviewDraft(recordingId, { ...draft, draft_revision: Number(draft.draft_revision || 0) + 1 });
+        latestMicrophoneReviewDraft = draft;
+        latestMicrophoneReviewIdentity = { topicSlug: target.topicSlug, sessionId: target.sessionId };
+        renderStreamTranscriptFeed();
+      }
+      const incomplete = failedSections > 0 || emptySections > 0 || draft.sections.some(section => section.status !== "done");
+      draft = await store.saveMicrophoneReviewDraft(recordingId, { ...draft, status: incomplete ? "partial_pm" : "pm_review", draft_revision: Number(draft.draft_revision || 0) + 1 });
+      latestMicrophoneReviewDraft = draft;
+      latestMicrophoneReviewIdentity = { topicSlug: target.topicSlug, sessionId: target.sessionId };
+      renderStreamTranscriptFeed();
+      return draft;
+    }
+
+    function microphonePcmToWavBlob(samples, sampleRate) {
+      if (!(samples instanceof Float32Array) || !samples.length || !Number.isSafeInteger(sampleRate) || sampleRate <= 0) throw new Error("OPFS 校時音訊資料無效。");
+      const dataBytes = samples.length * 2;
+      const header = new ArrayBuffer(44);
+      const view = new DataView(header);
+      const writeText = (offset, value) => { for (let index = 0; index < value.length; index++) view.setUint8(offset + index, value.charCodeAt(index)); };
+      writeText(0, "RIFF"); view.setUint32(4, 36 + dataBytes, true); writeText(8, "WAVE");
+      writeText(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true); writeText(36, "data"); view.setUint32(40, dataBytes, true);
+      const pcm16 = new Int16Array(samples.length);
+      for (let index = 0; index < samples.length; index++) {
+        const value = Math.max(-1, Math.min(1, Number(samples[index]) || 0));
+        pcm16[index] = value < 0 ? Math.round(value * 32768) : Math.round(value * 32767);
+      }
+      return new Blob([header, pcm16], { type: "audio/wav" });
+    }
+
+    async function beginMicrophonePcmReviewCorrection(recordingId, sectionSeq) {
+      const target = { rootHandle: rootDirHandle, topicSlug: currentTopicSlug, sessionId: currentSessionId };
+      if (!rootDirHandle || !isCurrentSessionModelReady()) throw new Error("請先載入原主題與場次，再校時麥克風補救稿。");
+      const store = window.LocalSttStream.createOpfsRunStore();
+      const draft = await store.loadMicrophoneReviewDraft(recordingId);
+      if (!draft || draft.status === "complete") throw new Error("補救稿不存在或已完成校時。");
+      const section = draft.sections.find(item => Number(item.section_seq) === Number(sectionSeq));
+      if (!section) throw new Error("選取的麥克風補救區段不存在。");
+      const rate = Number(draft.sample_rate);
+      const frameCount = section.source_end_frame - section.source_start_frame;
+      const samples = await store.readMicrophonePcm(recordingId, section.source_start_frame, frameCount);
+      if (samples.length !== frameCount) throw new Error("OPFS 原音長度與補救區段不符；拒絕播放不完整範圍。");
+      const audioUrl = URL.createObjectURL(microphonePcmToWavBlob(samples, rate));
+      const durationMs = Math.floor(frameCount * 1000 / rate);
+      const startMs = Number.isSafeInteger(section.reviewed_start_ms) ? section.reviewed_start_ms : 0;
+      const endMs = Number.isSafeInteger(section.reviewed_end_ms) ? section.reviewed_end_ms : durationMs;
+      const currentReviewText = String(section.review_status === "reviewed" ? section.corrected_text : section.review_status === "no_speech" ? "" : section.text || "");
+      pendingLocalTranscriptCorrection = {
+        target, opfsMicrophoneReview: true, recordingId, sectionSeq: Number(section.section_seq), draftRevision: Number(draft.draft_revision),
+        originalText: currentReviewText, originalSpeakerId: "unknown",
+        originalStartMs: startMs, originalEndMs: endMs, reviewTimestamp: true, sectionDurationMs: durationMs, audioUrl
+      };
+      document.getElementById("localTranscriptCorrectionId").value = `${recordingId}-section-${section.section_seq}`;
+      document.getElementById("localTranscriptCorrectionActor").value = document.getElementById("casePmActor")?.value?.trim() || "";
+      document.getElementById("localTranscriptCorrectionOriginalText").value = String(section.text || "");
+      const correctedTextField = document.getElementById("localTranscriptCorrectionText");
+      correctedTextField.value = currentReviewText;
+      correctedTextField.required = true;
+      document.getElementById("localTranscriptCorrectionSpeaker").value = "unknown";
+      document.getElementById("localTranscriptTimestampCorrection").hidden = false;
+      document.getElementById("localTranscriptCorrectionStartMs").value = String(startMs);
+      document.getElementById("localTranscriptCorrectionEndMs").value = String(endMs);
+      document.getElementById("localTranscriptTimestampConfirmed").checked = false;
+      const noSpeechRow = document.getElementById("localTranscriptNoSpeechRow");
+      const noSpeechCheckbox = document.getElementById("localTranscriptNoSpeechConfirmed");
+      noSpeechRow.hidden = false;
+      noSpeechCheckbox.checked = false;
+      noSpeechCheckbox.onchange = () => { correctedTextField.required = !noSpeechCheckbox.checked; };
+      const reviewAudio = document.getElementById("localTranscriptReviewAudio");
+      reviewAudio.pause();
+      reviewAudio.src = audioUrl;
+      reviewAudio.currentTime = Math.max(0, startMs / 1000);
+      document.getElementById("localTranscriptCorrectionSource").textContent = `OPFS 現場錄音 ${recordingId}｜第 ${section.section_seq} 區段｜來源 ${formatTranscriptTime(section.start_ms)}–${formatTranscriptTime(section.end_ms)}｜請播放並校正此區段`;
+      document.getElementById("localTranscriptCorrectionForm").style.display = "flex";
+      document.getElementById("localTranscriptCorrectionText").focus();
+      return true;
+    }
+
+    async function exportMicrophoneReviewDraftSrt(recordingId) {
+      const draft = await window.LocalSttStream.createOpfsRunStore().loadMicrophoneReviewDraft(recordingId);
+      if (!draft || draft.status !== "complete" || draft.sections.some(section => {
+        if (section.timestamp_review_required !== false) return true;
+        if (section.review_status === "no_speech") {
+          return section.no_speech_confirmed !== true || String(section.corrected_text || "").trim() ||
+            Number(section.reviewed_start_ms) !== 0 || Number(section.reviewed_end_ms) !== Number(section.end_ms) - Number(section.start_ms);
+        }
+        return section.review_status !== "reviewed" || !String(section.corrected_text || "").trim() || !Number.isFinite(Date.parse(section.reviewed_at));
+      })) {
+        setLocalSttStatus("只有全部區段均由 PM 播放原音、校時並確認後，才能匯出補救稿。"); return false;
+      }
+      const rows = draft.sections.filter(section => section.review_status === "reviewed").map(section => ({
+        status: "final", text: String(section.corrected_text || ""),
+        start_ms: Number(section.start_ms) + Number(section.reviewed_start_ms),
+        end_ms: Number(section.start_ms) + Number(section.reviewed_end_ms)
+      }));
+      const srt = window.LocalSttStream.finalizedRowsToSrt(rows);
+      if (!srt) { setLocalSttStatus("校時後沒有可匯出的逐字稿列。"); return false; }
+      const url = URL.createObjectURL(new Blob([srt], { type: "application/x-subrip;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url; link.download = `${recordingId}-pm-reviewed.srt`; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setLocalSttStatus("已匯出全區段完成 PM 校時的 OPFS 麥克風補救 SRT；原音與原始失敗 checkpoint 保留。");
+      return true;
     }
 
     async function beginLocalTranscriptCorrection(transcriptId) {
@@ -8372,6 +8685,9 @@
       document.getElementById("localTranscriptCorrectionOriginalText").value = current.text;
       document.getElementById("localTranscriptCorrectionText").value = current.text;
       document.getElementById("localTranscriptCorrectionSpeaker").value = current.speaker_id || "unknown";
+      document.getElementById("localTranscriptCorrectionText").required = true;
+      document.getElementById("localTranscriptNoSpeechRow").hidden = true;
+      document.getElementById("localTranscriptNoSpeechConfirmed").checked = false;
       document.getElementById("localTranscriptTimestampCorrection").hidden = !pendingLocalTranscriptCorrection.reviewTimestamp;
       document.getElementById("localTranscriptCorrectionStartMs").value = String(current.start_ms);
       document.getElementById("localTranscriptCorrectionEndMs").value = String(current.end_ms);
@@ -8401,6 +8717,9 @@
       audio.pause();
       audio.removeAttribute("src");
       form.reset();
+      document.getElementById("localTranscriptCorrectionText").required = true;
+      document.getElementById("localTranscriptNoSpeechRow").hidden = true;
+      document.getElementById("localTranscriptNoSpeechConfirmed").checked = false;
       form.style.display = "none";
     }
 
@@ -8417,7 +8736,8 @@
       const correctedStartMs = Number(document.getElementById("localTranscriptCorrectionStartMs").value);
       const correctedEndMs = Number(document.getElementById("localTranscriptCorrectionEndMs").value);
       const timestampConfirmed = document.getElementById("localTranscriptTimestampConfirmed").checked === true;
-      if (!actor || actor.length > 120 || !corrected || corrected.length > 5000 || correctedSpeaker.length > 120 || !/^(unknown|speaker_[A-Za-z0-9_-]+)$/.test(correctedSpeaker) ||
+      const noSpeechConfirmed = pending.opfsMicrophoneReview === true && document.getElementById("localTranscriptNoSpeechConfirmed").checked === true;
+      if (!actor || actor.length > 120 || (!corrected && !noSpeechConfirmed) || (noSpeechConfirmed && corrected) || corrected.length > 5000 || correctedSpeaker.length > 120 || !/^(unknown|speaker_[A-Za-z0-9_-]+)$/.test(correctedSpeaker) ||
           (pending.reviewTimestamp && (!Number.isSafeInteger(correctedStartMs) || !Number.isSafeInteger(correctedEndMs) || correctedStartMs < 0 || correctedEndMs <= correctedStartMs))) {
         setLocalSttStatus("請填寫 PM 身分、修訂文字及有效的通用講者 ID。");
         return false;
@@ -8427,18 +8747,70 @@
           setLocalSttStatus("播放並確認此列時間範圍後，才能清除此列待校標記。");
           return false;
         }
+        if (noSpeechConfirmed && (correctedStartMs !== 0 || correctedEndMs !== Number(pending.sectionDurationMs))) {
+          setLocalSttStatus("無語音結果必須使用完整區段範圍；請從頭播放至結尾後再確認。");
+          return false;
+        }
         const played = document.getElementById("localTranscriptReviewAudio").played;
-        let coveredUntil = correctedStartMs / 1000;
+        let coveredUntil = (noSpeechConfirmed ? 0 : correctedStartMs) / 1000;
         for (let index = 0; index < played.length; index++) {
           if (played.start(index) > coveredUntil + 0.08) break;
           coveredUntil = Math.max(coveredUntil, played.end(index));
         }
-        if (coveredUntil < correctedEndMs / 1000 - 0.08) {
-          setLocalSttStatus("請先播放完整的校正時間範圍，再勾選確認。");
+        const requiredEnd = noSpeechConfirmed ? Number(pending.sectionDurationMs) : correctedEndMs;
+        if (coveredUntil < requiredEnd / 1000 - 0.08) {
+          setLocalSttStatus(noSpeechConfirmed ? "請從頭播放完整音訊區段至結尾，才能確認無語音。" : "請先播放完整的校正時間範圍，再勾選確認。");
           return false;
         }
       }
       const submitButton = document.getElementById("localTranscriptCorrectionSubmit");
+      if (pending.opfsMicrophoneReview === true) {
+        submitButton.disabled = true;
+        try {
+          if (correctedEndMs > Number(pending.sectionDurationMs)) throw new Error(`結束時間不可超出此 OPFS 音訊區段 ${pending.sectionDurationMs} ms。`);
+          const store = window.LocalSttStream.createOpfsRunStore();
+          const latestDraft = await store.loadMicrophoneReviewDraft(pending.recordingId);
+          if (!latestDraft || latestDraft.status === "complete" || Number(latestDraft.draft_revision) !== pending.draftRevision) {
+            throw new Error("OPFS PM 補救稿已有新 revision 或已完成；請重新開啟原音校時表單。");
+          }
+          const sectionIndex = latestDraft.sections.findIndex(item => Number(item.section_seq) === pending.sectionSeq);
+          if (sectionIndex < 0) throw new Error("OPFS PM 補救區段已不存在。");
+          const section = latestDraft.sections[sectionIndex];
+          const displayedText = String(section.review_status === "reviewed" ? section.corrected_text : section.review_status === "no_speech" ? "" : section.text || "");
+          const displayedStart = Number.isSafeInteger(section.reviewed_start_ms) ? section.reviewed_start_ms : 0;
+          const displayedEnd = Number.isSafeInteger(section.reviewed_end_ms) ? section.reviewed_end_ms : Number(pending.sectionDurationMs);
+          if (displayedText !== pending.originalText || displayedStart !== pending.originalStartMs || displayedEnd !== pending.originalEndMs) {
+            throw new Error("OPFS PM 補救區段已變更；請重新載入後再校時。");
+          }
+          const now = new Date().toISOString();
+          latestDraft.sections[sectionIndex] = {
+            ...section, status: noSpeechConfirmed ? "empty" : "done", corrected_text: noSpeechConfirmed ? "" : corrected,
+            corrected_speaker_id: correctedSpeaker,
+            reviewed_start_ms: noSpeechConfirmed ? 0 : correctedStartMs,
+            reviewed_end_ms: noSpeechConfirmed ? Number(pending.sectionDurationMs) : correctedEndMs,
+            review_status: noSpeechConfirmed ? "no_speech" : "reviewed", no_speech_confirmed: noSpeechConfirmed || false,
+            review_actor: actor, reviewed_by: actor, reviewed_at: now,
+            timestamp_precision: "pm-reviewed", timestamp_review_required: false, timestamp_review_confirmed: true
+          };
+          const allReviewed = latestDraft.sections.length > 0 && latestDraft.sections.every(item => ["reviewed", "no_speech"].includes(item.review_status));
+          const savedDraft = await store.saveMicrophoneReviewDraft(pending.recordingId, {
+            ...latestDraft, status: allReviewed ? "complete" : "pm_review", draft_revision: Number(latestDraft.draft_revision) + 1
+          });
+          latestMicrophoneReviewDraft = savedDraft;
+          latestMicrophoneReviewIdentity = { topicSlug: pending.target.topicSlug, sessionId: pending.target.sessionId };
+          cancelLocalTranscriptCorrection();
+          renderStreamTranscriptFeed();
+          setLocalSttStatus(allReviewed
+            ? "此現場錄音補救稿的所有區段均已播放並完成 PM 校時／無語音確認；現在可匯出含有語音的區段 SRT。此路徑不會建立 Agent handoff。"
+            : `OPFS 校時已保存 revision ${savedDraft.draft_revision}；尚有區段待 PM 播放及校時。原始錄音與失敗 checkpoint 保留。`);
+          return true;
+        } catch (error) {
+          setLocalSttStatus(`OPFS 麥克風校時未保存：${error.message || error}`);
+          return false;
+        } finally {
+          submitButton.disabled = false;
+        }
+      }
       submitButton.disabled = true;
       try {
         await loadLocalSttState(pending.target);

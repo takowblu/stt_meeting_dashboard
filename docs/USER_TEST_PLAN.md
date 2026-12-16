@@ -67,6 +67,15 @@
 - PM 校時表單要求每列已播放所填的完整音訊區間並明確確認；合成 UI verifier 覆蓋只勾選／未播放時拒絕、部分校時不 handoff、全列完成才建立 handoff。這只驗證防漏流程，不能證明人確實聽辨正確；未在實際 Chrome 操作播放器與 FSA 保存。
 - 尚未驗收：自然語音與逐字稿來源時間對齊、HTTPS 部署、FSA 目錄、#27 音訊外傳網路證據、#23 品質 pilot、VRAM 釋放數值、Apple Silicon 及 Windows。此 localhost 合成回授結果不能宣稱完整產品或跨平台驗收通過。
 
+### 2026-12-16 桌面 Chrome 現場錄音重試與 OPFS 補救稿
+
+- 環境：已安裝桌面 Chrome、macOS x86_64、`http://localhost:8765/dist/index.html`、Browser Temporary Workspace。建立合成主題／場次並載入本機 q4 WebGPU STT 模型。
+- 實際按下「開始錄音」後，Dashboard 顯示等待瀏覽器麥克風授權；本次啟動於 60 秒逾時並回到停止狀態，沒有開始錄音，也沒有建立可用的麥克風音訊或逐字稿證據。Chrome 原生網站麥克風權限仍需使用者在瀏覽器設定中允許後重試。
+- 依既有 OPFS PCM 診斷差額，新增一條分離的即時失敗補救路徑：只有 `capture_saved` 且 endpoint 等於 durable cursor、即時 checkpoint 為 `finalized_pm` 時，才可對已保存 PCM 做有界 20 秒分段辨識。補救稿以不可變 revision 存於 OPFS，與即時詞級稿及 failed-window 證據分開；不會把粗略區間塞回即時 stitcher，也不會宣稱已建 Agent handoff。
+- PM 可播放每段原音並修正文字、講者與範圍；辨識空白段只有在完整播放並明確確認無語音後才能完成，且該空段不輸出成逐字稿列。所有段完成複核後才可匯出 SRT。手動重試在錄音、串流或 STT 工作進行中會拒絕，避免同一 Worker 重疊使用。
+- 驗證：`node agent_pipeline/verify_local_stt_stream.js`（7 PASS、1 LIMIT）、`node agent_pipeline/verify_dashboard_local_transcript_correction.js`（8 PASS、1 LIMIT）、`node scripts/build-static-site.js`（13 app scripts）、三個相關 `node --check`、`git diff --check` 通過。驗證使用合成資料／假 FSA；尚未驗證實際 Chrome OPFS 保存／重載、此補救流程的真實模型辨識、自然語音或實際播放器校時。此補救稿目前只提供 PM 校時及 SRT 匯出，未建立標準 Agent handoff。
+- 未完成：桌面 Chrome 麥克風授權後的現場錄音、自然語音時間軸與 #23 品質、HTTPS、FSA 持久保存、#27 音訊外傳封包檢查、OPFS 慢寫入／失敗條件、VRAM 釋放及 Apple Silicon／Windows Chrome 驗收。不得以本次權限逾時或合成 verifier 代替上述證據。
+
 ### 2026-12-16 桌面 Chrome 詞級失敗後的完整音訊補救
 
 - 環境：同一桌面 Chrome 159.0.8154.59、macOS 13.7.6 x86_64、`127.0.0.1:8765`；只讀取 `test_workspace/local_stt/q4-input-guard/meijia-known-utterance.wav`。瀏覽器端沒有 FSA 選擇或 OPFS 寫入。
