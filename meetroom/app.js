@@ -355,6 +355,9 @@
   }
   document.addEventListener('click', async (event) => {
     const target=event.target.closest('[data-action]'); if(!target) return;
+    // The backdrop is an ancestor of every modal control. Don't treat clicks
+    // inside the dialog (including submit buttons) as backdrop clicks.
+    if(target.dataset.action==='close-modal' && target.classList.contains('modal-backdrop') && event.target.closest('.modal-card')) return;
     if(target.tagName==='A' && target.hasAttribute('href')) {
       $('.sidebar').classList.remove('is-open');
       if(state.meeting?.status==='live' && target.hash!==`#meeting/${state.meeting.id}`) { event.preventDefault(); if(confirm('會議錄音仍在進行。要結束並保存錄音後離開嗎？')) { const destination=target.hash; await finishMeeting(); location.hash=destination; } }
