@@ -1,0 +1,390 @@
+(() => {
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const view = $('#view');
+  const modalRoot = $('#modal-root');
+  const toastRoot = $('#toast-root');
+  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], pendingAudio: null, recognition: null, interim: '', startedAt: 0, elapsed: 0, timer: null, saving: false };
+
+  const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
+  const dateText = (value) => value ? new Intl.DateTimeFormat('zh-TW', { month:'short', day:'numeric' }).format(new Date(value)) : '未設定';
+  const dateTime = (value) => value ? new Intl.DateTimeFormat('zh-TW', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }).format(new Date(value)) : '尚未安排';
+  const durationText = (ms) => `${String(Math.floor(ms / 60000)).padStart(2,'0')}:${String(Math.floor(ms / 1000) % 60).padStart(2,'0')}`;
+  const currentOffset = () => state.startedAt ? Math.max(0,Date.now()-state.startedAt) : 0;
+  const project = (id) => state.data?.projects.find((item) => item.id === id);
+  const meeting = (id) => state.data?.meetings.find((item) => item.id === id);
+  const route = () => {
+    const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    if (!parts.length || parts[0] === 'home') return { page:'home' };
+    if (parts[0] === 'work') return { page:'work' };
+    if (parts[0] === 'meetings') return { page:'meetings' };
+    if (parts[0] === 'project' && parts[1]) return { page:'project', id:parts[1], tab:parts[2] || 'overview' };
+    if (parts[0] === 'meeting' && parts[1]) return { page:'meeting', id:parts[1] };
+    return { page:'home' };
+  };
+
+  const pagesMode = location.hostname.endsWith('github.io');
+  const browserAudioUrls = new Map();
+  let idbPromise;
+  function openLocalDB() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve,reject)=>{
+      const request=indexedDB.open('meetroom-local-v1',1);
+      request.onupgradeneeded=()=>{ const db=request.result; for(const name of ['projects','meetings','segments','captures','tasks','audio']) if(!db.objectStoreNames.contains(name)) db.createObjectStore(name,{keyPath:'id'}); };
+      request.onsuccess=()=>{ navigator.storage?.persist?.().catch(()=>{}); resolve(request.result); }; request.onerror=()=>reject(request.error);
+    });
+    return idbPromise;
+  }
+  async function storeAll(name,mode='readonly',work) {
+    const db=await openLocalDB();
+    return new Promise((resolve,reject)=>{ const tx=db.transaction(name,mode), store=tx.objectStore(name); let result;
+      try { result=work(store); } catch(error) { reject(error); return; }
+      tx.oncomplete=()=>resolve(result?.result); tx.onerror=()=>reject(tx.error); tx.onabort=()=>reject(tx.error);
+    });
+  }
+  async function localRead(name,key) { const db=await openLocalDB(); return new Promise((resolve,reject)=>{const r=db.transaction(name).objectStore(name).get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}); }
+  async function localAll(name) { const db=await openLocalDB(); return new Promise((resolve,reject)=>{const r=db.transaction(name).objectStore(name).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}); }
+  const localPut=async(name,value)=>{ const db=await openLocalDB(); return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).put(value);tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('資料保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足。請先匯出備份或移除不需要的錄音後再試。');throw error;}); };
+  const localDelete=async(name,key)=>{const db=await openLocalDB();return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).delete(key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});};
+  async function confirmLocalCapture(captureId,body) {
+    const db=await openLocalDB();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(['captures','meetings','tasks'],'readwrite');
+      let result, abortReason;
+      const abort=(message)=>{abortReason=new Error(message);try{tx.abort();}catch{reject(abortReason);}};
+      const captures=tx.objectStore('captures'), tasks=tx.objectStore('tasks');
+      const request=captures.get(captureId);
+      request.onsuccess=()=>{
+        const capture=request.result;
+        if(!capture){abort('找不到這項會議結論。');return;}
+        if(capture.status==='confirmed'){
+          if(capture.taskId){const taskRequest=tasks.get(capture.taskId);taskRequest.onsuccess=()=>{result={capture,task:taskRequest.result||null};};}
+          else result={capture,task:null};
+          return;
+        }
+        if(capture.status!=='pending'){abort('這項內容已略過，無法再確認。');return;}
+        Object.assign(capture,{assignee:body.assignee||null,dueDate:body.dueDate||null,status:'confirmed',updatedAt:new Date().toISOString()});
+        if(capture.type!=='action'){captures.put(capture);result={capture,task:null};return;}
+        const meetingRequest=tx.objectStore('meetings').get(capture.meetingId);
+        meetingRequest.onsuccess=()=>{
+          const meeting=meetingRequest.result;
+          if(!meeting){abort('找不到來源會議，無法建立專案工作。');return;}
+          const task={id:crypto.randomUUID(),projectId:meeting.projectId,meetingId:meeting.id,sourceCaptureId:capture.id,sourceTimestampMs:capture.timestampMs,title:capture.text,description:'',assignee:capture.assignee,dueDate:capture.dueDate,status:'todo',createdAt:new Date().toISOString()};
+          capture.taskId=task.id;
+          tasks.put(task);captures.put(capture);result={capture,task};
+        };
+      };
+      tx.oncomplete=()=>resolve(result);
+      tx.onabort=()=>reject(abortReason||tx.error||new Error('資料保存失敗。'));
+      tx.onerror=()=>reject(tx.error||new Error('資料保存失敗。'));
+    });
+  }
+  function audioObjectURL(id,blob) { const existing=browserAudioUrls.get(id); if(existing)return existing; const url=URL.createObjectURL(blob); browserAudioUrls.set(id,url); return url; }
+  function replaceAudioObjectURL(id) { const existing=browserAudioUrls.get(id); if(existing)URL.revokeObjectURL(existing); browserAudioUrls.delete(id); }
+  window.addEventListener('pagehide',()=>{ for(const url of browserAudioUrls.values())URL.revokeObjectURL(url); browserAudioUrls.clear(); });
+  const parseBody=(options)=>{try{return JSON.parse(options.body||'{}')}catch{return {}}};
+  async function localBootstrap() {
+    let projects=await localAll('projects');
+    if(!projects.length) {
+      const p={id:crypto.randomUUID(),name:'我的第一個專案',description:'建立專案，開始把會議結論接成可追蹤的工作。',status:'active',createdAt:new Date().toISOString()};
+      await localPut('projects',p); projects=[p];
+    }
+    const meetings=await localAll('meetings'), tasks=await localAll('tasks'), captures=await localAll('captures');
+    return {workspace:{name:'我的工作區'},projects:projects.map(p=>({...p,openTasks:tasks.filter(t=>t.projectId===p.id&&t.status!=='done').length,totalTasks:tasks.filter(t=>t.projectId===p.id).length})),meetings,tasks,captures};
+  }
+  async function localApi(path,options={}) {
+    const method=options.method||'GET', body=parseBody(options), uuid=()=>crypto.randomUUID();
+    if(path==='/api/bootstrap') return localBootstrap();
+    if(method==='POST'&&path==='/api/projects'){const project={id:uuid(),name:body.name,description:body.description||'',status:'active',createdAt:new Date().toISOString()};await localPut('projects',project);return {project};}
+    if(method==='POST'&&path==='/api/meetings'){const meeting={id:uuid(),projectId:body.projectId,title:body.title,agenda:body.agenda||'',participants:body.participants||[],status:'scheduled',startsAt:new Date().toISOString(),createdAt:new Date().toISOString()};await localPut('meetings',meeting);return {meeting};}
+    let m=path.match(/^\/api\/meetings\/([^/]+)$/); if(method==='GET'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');meeting.segments=(await localAll('segments')).filter(x=>x.meetingId===meeting.id).sort((a,b)=>a.timestampMs-b.timestampMs);meeting.captures=(await localAll('captures')).filter(x=>x.meetingId===meeting.id);const audio=await localRead('audio',meeting.id);meeting.audio=audio?{url:audioObjectURL(meeting.id,audio.blob),bytes:audio.blob.size,type:audio.blob.type}:null;return {meeting};}
+    if(method==='PATCH'&&m){const meeting=await localRead('meetings',m[1]);Object.assign(meeting,body,{updatedAt:new Date().toISOString()});if(body.status==='completed')meeting.endsAt=new Date().toISOString();await localPut('meetings',meeting);return {meeting};}
+    m=path.match(/^\/api\/meetings\/([^/]+)\/(segments|captures|audio|finish)$/);
+    if(m){const [,meetingId,kind]=m;
+      if(kind==='segments'&&method==='POST'){const segment={id:uuid(),meetingId,...body,createdAt:new Date().toISOString()};await localPut('segments',segment);return {segment};}
+      if(kind==='captures'&&method==='POST'){const capture={id:uuid(),meetingId,...body,status:'pending',createdAt:new Date().toISOString()};await localPut('captures',capture);return {capture};}
+      if(kind==='audio'&&method==='POST'){const blob=options.body;replaceAudioObjectURL(meetingId);await localPut('audio',{id:meetingId,blob});return {audio:{url:audioObjectURL(meetingId,blob),bytes:blob.size,type:blob.type}};}
+      if(kind==='finish'&&method==='POST'){const meeting=await localRead('meetings',meetingId);Object.assign(meeting,{status:'review',endsAt:new Date().toISOString()});await localPut('meetings',meeting);return {meeting};}
+    }
+    m=path.match(/^\/api\/captures\/([^/]+)(?:\/(confirm|reject))?$/);if(m){let capture=await localRead('captures',m[1]);if(!capture)throw new Error('找不到這項會議結論。');if(method==='PATCH'){Object.assign(capture,body);await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='reject'){capture.status='rejected';await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='confirm')return confirmLocalCapture(m[1],body);}
+    m=path.match(/^\/api\/tasks(?:\/([^/]+))?$/);if(m){if(method==='POST'){const task={id:uuid(),...body,status:'todo'};await localPut('tasks',task);return {task};}if(method==='PATCH'){const task=await localRead('tasks',m[1]);Object.assign(task,body);await localPut('tasks',task);return {task};}}
+    throw new Error('這項操作目前無法完成。');
+  }
+  async function api(path, options = {}) {
+    if(pagesMode) return localApi(path,options);
+    const response = await fetch(path, { ...options, headers: { ...(options.body instanceof Blob ? {} : { 'content-type':'application/json' }), ...(options.headers || {}) } });
+    const contentType = response.headers.get('content-type') || '';
+    const body = contentType.includes('application/json') ? await response.json() : await response.blob();
+    if (!response.ok) throw new Error(body?.error?.message || '目前無法完成操作，請稍後再試。');
+    return body;
+  }
+  function blobBase64(blob) {
+    return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(reader.error||new Error('無法讀取錄音備份。'));reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.readAsDataURL(blob);});
+  }
+  function decodeBase64Blob(value,type='application/octet-stream') {
+    const binary=atob(value), bytes=new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+    return new Blob([bytes],{type});
+  }
+  async function exportBackup() {
+    if(!pagesMode){toast('本機版資料位於 data/ 資料夾。',true);return;}
+    try {
+      const names=['projects','meetings','segments','captures','tasks'];
+      const data={};for(const name of names)data[name]=await localAll(name);
+      const audio=await localAll('audio');
+      const audioBytes=audio.reduce((sum,item)=>sum+(item.blob?.size||0),0);
+      if(audioBytes>80*1024*1024&&!confirm(`這份備份包含 ${(audioBytes/1024/1024).toFixed(0)} MB 錄音，檔案會較大。仍要匯出嗎？`))return;
+      const payload={format:'meetroom-backup',version:1,exportedAt:new Date().toISOString(),data,audio:await Promise.all(audio.map(async item=>({id:item.id,type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)})))};
+      const file=new Blob([JSON.stringify(payload)],{type:'application/json'}),url=URL.createObjectURL(file),link=document.createElement('a');
+      link.href=url;link.download=`meetroom-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);toast('備份已下載，請存放在安全位置。');
+    } catch(error){toast(`備份失敗：${error.message}`,true);}
+  }
+  async function restoreBackup(file) {
+    if(!pagesMode||!file)return;
+    let payload;
+    try{payload=JSON.parse(await file.text());}catch{throw new Error('備份檔不是有效的 JSON。');}
+    if(payload?.format!=='meetroom-backup'||payload.version!==1||!payload.data)throw new Error('這不是支援的會議工作台備份檔。');
+    const names=['projects','meetings','segments','captures','tasks'];
+    for(const name of names)if(!Array.isArray(payload.data[name]))throw new Error(`備份缺少 ${name} 資料。`);
+    if(!Array.isArray(payload.audio))throw new Error('備份缺少錄音資料清單。');
+    if(!confirm('還原會取代此瀏覽器裡現有的專案、會議、逐字稿、工作與錄音。建議先匯出目前備份。確定要取代嗎？'))return;
+    const audio=payload.audio.map(item=>({id:item.id,blob:decodeBase64Blob(item.base64,item.type)}));
+    const db=await openLocalDB(),stores=[...names,'audio'];
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction(stores,'readwrite');
+      for(const name of names){const store=tx.objectStore(name);store.clear();for(const item of payload.data[name])store.put(item);}
+      const audioStore=tx.objectStore('audio');audioStore.clear();for(const item of audio)audioStore.put(item);
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('無法還原備份。'));tx.onabort=()=>reject(tx.error||new Error('還原已中止。'));
+    });
+    for(const url of browserAudioUrls.values())URL.revokeObjectURL(url);browserAudioUrls.clear();state.data=null;state.meeting=null;await render();toast('備份已還原。');
+  }
+  const json = (value) => JSON.stringify(value);
+  async function refresh() {
+    state.data = await api('/api/bootstrap');
+    if(pagesMode){$('#backup-actions').hidden=false;const persisted=await navigator.storage?.persisted?.().catch(()=>false);$('#storage-note').textContent=persisted?'此瀏覽器保存資料 · 已啟用保留':'此瀏覽器保存資料 · 請定期備份';}
+    $('#nav-task-count').textContent = state.data.tasks.filter((task) => task.status !== 'done').length;
+    const nav = $('#sidebar-projects');
+    nav.innerHTML = state.data.projects.map((item) => `<a class="nav-item ${state.route?.page === 'project' && state.route.id === item.id ? 'is-active':''}" href="#project/${item.id}" data-nav="project"><span class="project-nav-mark" style="--project-color:${item.status === 'completed' ? '#90aaa0':'#78a99a'}"></span><span class="project-nav-name">${escapeHtml(item.name)}</span></a>`).join('');
+  }
+  function toast(message, error = false) {
+    const node = document.createElement('div'); node.className = `toast${error ? ' error':''}`; node.innerHTML = `<span class="toast-icon">${error ? '!':'✓'}</span><span>${escapeHtml(message)}</span>`; toastRoot.append(node); setTimeout(() => node.remove(), 3600);
+  }
+  function pageHeader(eyebrow, title, subtitle, actions = '') {
+    return `<header class="page-header"><div><p class="eyebrow">${eyebrow}</p><h1 class="page-title">${title}</h1><p class="page-subtitle">${subtitle}</p></div><div class="header-actions">${actions}</div></header>`;
+  }
+  function button(action, label, primary = false, extra = '') { return `<button class="button ${primary?'button-primary':'button-secondary'}" type="button" data-action="${action}" ${extra}>${label}</button>`; }
+  function taskMarkup(task, compact = false) {
+    const source = meeting(task.meetingId);
+    return `<div class="task-row ${task.status === 'done'?'is-done':''}"><button class="task-check ${task.status === 'done'?'is-done':''}" aria-label="${task.status === 'done'?'標記未完成':'標記完成'}" data-action="toggle-task" data-id="${task.id}" data-status="${task.status}">${task.status === 'done'?'✓':''}</button><div class="task-copy"><strong>${escapeHtml(task.title)}</strong><small>${escapeHtml(task.assignee || '未指派')} <span>·</span> ${task.dueDate ? `期限 ${dateText(task.dueDate)}`:'未設定期限'}</small></div><span class="status-pill ${task.status === 'done'?'status-done':task.status === 'in_progress'?'status-active':'status-planning'}">${task.status === 'done'?'已完成':task.status === 'in_progress'?'進行中':'待處理'}</span><button class="source-link" data-action="edit-task" data-id="${task.id}">編輯</button>${!compact && task.meetingId ? `<button class="source-link" data-action="open-meeting" data-id="${task.meetingId}" data-at="${task.sourceTimestampMs || 0}" title="${source ? escapeHtml(source.title):'查看來源會議'}">↗ 來源</button>`:''}</div>`;
+  }
+  function projectCard(item) {
+    const open = item.openTasks || 0, total = item.totalTasks || 0, percent = total ? Math.round(((total-open)/total)*100) : 0;
+    return `<article class="project-card" role="button" tabindex="0" data-action="open-project" data-id="${item.id}"><div class="project-card-top"><span class="project-color"></span><span class="status-pill ${item.status==='active'?'status-active':item.status==='completed'?'status-done':'status-planning'}">${item.status==='active'?'進行中':item.status==='completed'?'已完成':'暫停'}</span></div><div class="project-heading"><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description || '尚未新增專案說明。')}</p></div><div class="project-progress"><div class="progress-track"><span class="progress-fill" style="width:${percent}%"></span></div><small>${open} 項待完成 <span>${total ? `${percent}% 完成`:'開始建立工作'}</span></small></div><div class="project-card-bottom"><span>${item.totalTasks || 0} 項工作</span><span class="arrow-link">開啟專案　→</span></div></article>`;
+  }
+  function meetingRow(item) {
+    const p = project(item.projectId), label = item.status === 'live' ? '錄音中' : item.status === 'review' ? '待整理' : item.status === 'completed' ? '已完成' : '已安排';
+    return `<div class="meeting-row" role="button" tabindex="0" data-action="open-meeting" data-id="${item.id}"><span class="date-tile"><strong>${new Date(item.startsAt).getDate()}</strong><small>${new Intl.DateTimeFormat('zh-TW',{month:'short'}).format(new Date(item.startsAt))}</small></span><span class="meeting-row-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(p?.name || '未分類專案')} · ${item.participants?.length || 0} 位參與者</small></span><span class="meeting-time">${dateTime(item.startsAt)}</span><span class="meeting-status status-pill ${item.status==='live'?'is-live':item.status==='review'?'warning':item.status==='completed'?'status-done':'status-planning'}">${label}</span><span class="meeting-row-end">→</span></div>`;
+  }
+  function captureCard(item, review = false) {
+    const type = item.type === 'action' ? '待辦' : item.type === 'decision' ? '決議' : '風險';
+    const status = item.status === 'confirmed' ? '已確認' : item.status === 'rejected' ? '已略過' : '待確認';
+    const hasTask = item.taskId || state.data.tasks.some((task) => task.sourceCaptureId === item.id);
+    return `<article class="capture-card ${item.status==='confirmed'?'capture-confirmed':''}"><div class="capture-card-top"><span class="capture-kind ${item.type}">${type}</span><span class="capture-meta">${durationText(item.timestampMs || 0)} · ${escapeHtml(item.speaker || '未標記')}</span><span class="capture-label">${status}</span></div><p class="capture-text">${escapeHtml(item.text)}</p>${item.status==='pending' && review ? `<div class="capture-actions"><button class="button button-primary button-small" data-action="confirm-capture" data-id="${item.id}">確認${item.type==='action'?'並加入工作':'內容'}</button><button class="button button-quiet button-small" data-action="edit-capture" data-id="${item.id}">編輯</button><button class="button button-quiet button-small" data-action="reject-capture" data-id="${item.id}">略過</button></div>` : `<div class="capture-hint">${hasTask?'<span>↗ 已加入專案工作</span>':item.assignee?`負責人：${escapeHtml(item.assignee)}`:'會議內容'}${item.dueDate?`　·　${dateText(item.dueDate)}`:''}</div>`}</article>`;
+  }
+  function renderHome() {
+    const data = state.data, openTasks = data.tasks.filter((task) => task.status !== 'done'), pending = data.captures.filter((item) => item.status === 'pending'), recent = [...data.meetings].sort((a,b) => new Date(b.startsAt)-new Date(a.startsAt)).slice(0,4);
+    view.innerHTML = `<div class="page">${pageHeader('工作區總覽','早安，予安','讓會議的討論，接上專案的下一步。',button('new-meeting','＋ 開始一場會議',true))}<section class="home-hero"><div class="hero-copy"><p class="hero-overline">MEETINGS INTO MOMENTUM</p><h2>每場會議，都有清楚的下一步。</h2><p>錄下討論、整理決議，讓確認過的待辦自然進入專案追蹤。</p><button class="button button-primary hero-action" data-action="new-meeting">＋ 開始一場會議</button></div><div class="hero-orbit" aria-hidden="true"><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span><span class="orbit-core">✳</span></div></section><section class="stats-grid"><article class="stat-card"><span class="stat-icon teal">▦</span><div><strong class="stat-number">${data.projects.filter((x)=>x.status==='active').length}</strong><span class="stat-label">進行中專案</span></div></article><article class="stat-card"><span class="stat-icon amber">◷</span><div><strong class="stat-number">${pending.length}</strong><span class="stat-label">待整理結論</span></div></article><article class="stat-card"><span class="stat-icon blue">✓</span><div><strong class="stat-number">${openTasks.length}</strong><span class="stat-label">進行中的工作</span></div></article></section><div class="content-grid"><section><div class="section-head"><div><p class="eyebrow">PROJECTS</p><h2 class="section-title">你的專案</h2></div><button class="text-link" data-action="new-project">＋ 新增專案</button></div><div class="project-grid">${data.projects.length?data.projects.map(projectCard).join(''):`<div class="empty-state"><span class="empty-illustration">◇</span><strong>建立第一個專案</strong><p>從專案開始，把會議和工作放在同一個脈絡裡。</p><button class="button button-primary" data-action="new-project">新增專案</button></div>`}</div></section><section class="stack"><div class="surface-card"><div class="panel-head"><div><p class="eyebrow">NEEDS REVIEW</p><h2 class="section-title">會議待整理</h2></div><span class="review-count">${pending.length}</span></div>${pending.length?`<div class="review-card">${pending.slice(0,3).map((item)=>`<button class="review-item" data-action="open-meeting" data-id="${item.meetingId}"><span class="capture-kind ${item.type}">${item.type==='action'?'待辦':item.type==='decision'?'決議':'風險'}</span><span>${escapeHtml(item.text)}</span><small>檢視會議 →</small></button>`).join('')}</div>`:`<div class="review-empty"><span>✓</span><p>目前沒有待整理結論</p><small>會議中的待辦與決議會出現在這裡</small></div>`}</div><div class="surface-card"><div class="panel-head"><div><p class="eyebrow">UP NEXT</p><h2 class="section-title">最近會議</h2></div><a class="text-link" href="#meetings">全部會議 →</a></div><div class="meeting-list">${recent.length?recent.map(meetingRow).join(''):`<div class="review-empty"><p>還沒有安排會議</p></div>`}</div></div></section></div><section class="surface-card task-list-home"><div class="panel-head"><div><p class="eyebrow">KEEP THINGS MOVING</p><h2 class="section-title">接下來的工作</h2></div><a href="#work" class="text-link">查看所有工作 →</a></div><div class="task-list">${openTasks.slice(0,5).map((task)=>taskMarkup(task)).join('') || `<div class="review-empty"><p>專案工作會顯示在這裡</p></div>`}</div></section></div>`;
+  }
+  function renderProject(r) {
+    const item = project(r.id); if (!item) { view.innerHTML = `<div class="page">${pageHeader('專案','找不到這個專案','此專案可能已不存在。')}</div>`; return; }
+    const tasks = state.data.tasks.filter((task)=>task.projectId===item.id), meetings = state.data.meetings.filter((m)=>m.projectId===item.id).sort((a,b)=>new Date(b.startsAt)-new Date(a.startsAt));
+    const tabs = [['overview','概覽'],['work','工作'],['meetings','會議']];
+    const actions = button('new-meeting','＋ 新增會議',true,`data-project-id="${item.id}"`) + button('new-task','＋ 新增工作',false,`data-project-id="${item.id}"`);
+    let content = '';
+    if (r.tab==='work') content = `<section class="surface-card"><div class="toolbar"><div class="filter-row"><span class="filter-chip is-active">全部 ${tasks.length}</span><span class="filter-chip">進行中 ${tasks.filter(x=>x.status==='in_progress').length}</span><span class="filter-chip">待處理 ${tasks.filter(x=>x.status==='todo').length}</span></div><button class="button button-primary button-small" data-action="new-task" data-project-id="${item.id}">＋ 新增工作</button></div><div class="task-list">${tasks.length?tasks.map((task)=>taskMarkup(task)).join(''):`<div class="empty-state"><span class="empty-illustration">✓</span><strong>還沒有專案工作</strong><p>可從會議待辦建立，也可直接新增工作。</p><button class="button button-primary" data-action="new-task" data-project-id="${item.id}">新增工作</button></div>`}</div></section>`;
+    else if (r.tab==='meetings') content = `<section class="surface-card meeting-list-full"><div class="toolbar"><p class="section-title">專案會議 <span class="review-count">${meetings.length}</span></p><button class="button button-primary button-small" data-action="new-meeting" data-project-id="${item.id}">＋ 新增會議</button></div>${meetings.length?meetings.map(meetingRow).join(''):`<div class="empty-state"><span class="empty-illustration">◷</span><strong>安排第一場專案會議</strong><p>會議記錄會保留在這個專案裡。</p><button class="button button-primary" data-action="new-meeting" data-project-id="${item.id}">新增會議</button></div>`}</section>`;
+    else content = `<div class="project-summary surface-card"><div class="summary-main"><span class="project-color"></span><div><span class="status-pill status-active">${item.status==='active'?'進行中':item.status==='completed'?'已完成':'暫停'}</span><p>${escapeHtml(item.description || '為這個專案新增一段說明。')}</p></div></div><div class="summary-number"><strong>${tasks.filter(x=>x.status!=='done').length}</strong><small>待完成工作</small></div><div class="summary-number"><strong>${meetings.length}</strong><small>場專案會議</small></div></div><div class="content-grid project-content-grid"><section class="surface-card"><div class="panel-head"><h2 class="section-title">最近工作</h2><a class="text-link" href="#project/${item.id}/work">全部工作 →</a></div><div class="task-list">${tasks.slice(0,4).map((task)=>taskMarkup(task)).join('') || `<div class="review-empty"><p>此專案還沒有工作</p></div>`}</div></section><section class="surface-card"><div class="panel-head"><h2 class="section-title">最近會議</h2><a class="text-link" href="#project/${item.id}/meetings">全部會議 →</a></div><div class="meeting-list">${meetings.slice(0,4).map(meetingRow).join('') || `<div class="review-empty"><p>此專案還沒有會議</p></div>`}</div></section></div>`;
+    view.innerHTML = `<div class="page">${pageHeader('PROJECT · 專案',escapeHtml(item.name),escapeHtml(item.description || '把會議結論接成團隊下一步。'),actions)}<nav class="tab-bar" aria-label="專案內容">${tabs.map(([tab,label])=>`<a class="tab-button ${r.tab===tab?'is-active':''}" href="#project/${item.id}/${tab}">${label}</a>`).join('')}</nav>${content}</div>`;
+  }
+  function renderWork() {
+    const tasks = state.data.tasks;
+    view.innerHTML = `<div class="page">${pageHeader('PROJECT WORK','所有工作','跨專案掌握每一項承諾與進度。',button('new-task','＋ 新增工作',true))}<section class="surface-card"><div class="toolbar"><div class="filter-row"><span class="filter-chip is-active">全部 ${tasks.length}</span><span class="filter-chip">待處理 ${tasks.filter(t=>t.status==='todo').length}</span><span class="filter-chip">進行中 ${tasks.filter(t=>t.status==='in_progress').length}</span><span class="filter-chip">已完成 ${tasks.filter(t=>t.status==='done').length}</span></div></div><div class="task-table"><div class="table-head"><span>工作項目</span><span>專案</span><span>負責人</span><span>狀態</span><span>期限</span></div>${tasks.map((task)=>`<div class="table-row"><span class="table-task-title"><button class="task-check ${task.status==='done'?'is-done':''}" data-action="toggle-task" data-id="${task.id}" data-status="${task.status}">${task.status==='done'?'✓':''}</button><span><strong>${escapeHtml(task.title)}</strong>${task.meetingId?`<small><button class="text-link" data-action="open-meeting" data-id="${task.meetingId}" data-at="${task.sourceTimestampMs || 0}">來自會議 ${task.sourceTimestampMs!=null?`· ${durationText(task.sourceTimestampMs)}`:''} →</button></small>`:''}</span></span><span class="table-project"><button class="text-link" data-action="open-project" data-id="${task.projectId}">${escapeHtml(project(task.projectId)?.name || '—')}</button></span><span class="table-owner">${escapeHtml(task.assignee || '未指派')}</span><span><select class="table-status-select" data-action="task-status" data-id="${task.id}" aria-label="工作狀態"><option value="todo" ${task.status==='todo'?'selected':''}>待處理</option><option value="in_progress" ${task.status==='in_progress'?'selected':''}>進行中</option><option value="done" ${task.status==='done'?'selected':''}>已完成</option></select></span><span class="table-date ${task.dueDate && task.dueDate < new Date().toISOString().slice(0,10) && task.status!=='done'?'is-overdue':''}">${dateText(task.dueDate)}</span></div>`).join('')}</div>${tasks.length?'':`<div class="empty-state"><span class="empty-illustration">✓</span><strong>工作清單從這裡開始</strong><p>新增工作，或從會議確認待辦。</p><button class="button button-primary" data-action="new-task">新增工作</button></div>`}</section></div>`;
+  }
+  function renderMeetings() {
+    const meetings = [...state.data.meetings].sort((a,b)=>new Date(b.startsAt)-new Date(a.startsAt));
+    view.innerHTML = `<div class="page">${pageHeader('MEETINGS','會議記錄','所有專案的討論、決議與後續工作。',button('new-meeting','＋ 新增會議',true))}<section class="surface-card meeting-list-full"><div class="meeting-list-heading"><span>會議</span><span>所屬專案</span><span>時間</span><span>狀態</span><span></span></div>${meetings.map(meetingRow).join('') || `<div class="empty-state"><span class="empty-illustration">◷</span><strong>安排第一場會議</strong><p>從會議開始，將討論與專案工作連在一起。</p><button class="button button-primary" data-action="new-meeting">新增會議</button></div>`}</section></div>`;
+  }
+  function renderMeeting(r) {
+    const m = state.meeting;
+    if (!m) { view.innerHTML = `<div class="page"><div class="loading-state"><span class="loading-spinner"></span><span>正在載入會議…</span></div></div>`; return; }
+    const p = project(m.projectId), isReview = m.status==='review' || m.status==='completed', pending = m.captures.filter((c)=>c.status==='pending');
+    const actions = m.status==='scheduled' ? button('start-recording','● 開始錄音',true) : m.status==='live' ? `<button class="button button-secondary" data-action="finish-meeting">結束會議</button>` : m.status==='review' ? button('complete-meeting','完成整理',true, pending.length?'disabled':'') : '';
+    const recordState = m.status==='live' ? '錄音進行中' : m.status==='review' ? '會後整理' : m.status==='completed' ? '已完成' : '準備開始';
+    const segmentMarkup = m.segments.map((seg)=>`<article class="transcript-segment" data-timestamp="${seg.timestampMs}"><span class="transcript-time">${durationText(seg.timestampMs)}</span><div><strong class="transcript-speaker">${escapeHtml(seg.speaker)}</strong><p class="transcript-text">${escapeHtml(seg.text)}</p></div></article>`).join('');
+    const captures = m.captures.map((item)=>captureCard(item,isReview)).join('');
+    view.innerHTML = `<div class="page meeting-page"><div class="breadcrumb"><a href="#project/${m.projectId}">${escapeHtml(p?.name || '專案')}</a><span>／</span><a href="#meetings">會議</a></div><header class="meeting-hero surface-card"><div class="meeting-hero-copy"><span class="status-pill ${m.status==='live'?'is-live':m.status==='review'?'warning':m.status==='completed'?'status-done':'status-planning'}">${recordState}</span><h1>${escapeHtml(m.title)}</h1><p>${dateTime(m.startsAt)}　·　${escapeHtml(p?.name || '')}　·　${m.participants?.length || 0} 位參與者</p></div><div class="header-actions">${actions}</div></header>${isReview&&pending.length?`<div class="meeting-review-banner"><div><strong>還有 ${pending.length} 項內容待確認</strong><p>確認待辦後，工作會加入專案追蹤清單。</p></div></div>`:''}<div class="recording-toolbar ${m.status==='live'?'is-recording':''}"><div class="recording-left"><span class="recording-pill ${m.status==='live'?'is-live':''}"><i class="record-dot"></i>${m.status==='live'?'錄音中':m.status==='scheduled'?'尚未錄音':m.status==='review'?'錄音已保存':'錄音已封存'}</span><strong class="record-timer" id="record-timer">${durationText(state.elapsed)}</strong><span class="transcription-state" id="transcription-state">${m.status==='live'?'正在準備逐字稿…':m.audio?'錄音檔已保存':'逐字稿與錄音分開保存'}</span></div><span class="record-helper">${m.status==='live'?'請自然交談，逐字稿會即時加入。':'每項結論都保留逐字稿時間點。'}</span></div><div class="privacy-notice"><span class="privacy-icon">ⓘ</span><span>錄音會保存到這個工作區。瀏覽器即時語音辨識可能由瀏覽器供應商處理；你也可用下方欄位自行補登逐字稿。</span></div><div class="meeting-columns"><section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">LIVE TRANSCRIPT</p><h2 class="section-title">逐字稿 <span class="review-count">${m.segments.length}</span></h2></div><span class="meeting-meta">${m.status==='live'?'即時更新':'會議內容'}</span></div><div class="transcript-scroll" id="transcript-scroll"><div class="transcript-body">${segmentMarkup || `<div class="transcript-empty"><span>◌</span><strong>${m.status==='live'?'逐字稿將顯示在這裡':'這場會議還沒有逐字稿'}</strong><p>${m.status==='live'?'開始說話後，辨識結果會依時間順序加入。':'可在下方手動新增會議內容。'}</p></div>`}<p class="transcript-interim" id="transcript-interim">${escapeHtml(state.interim)}</p></div></div>${m.status==='completed'?'':`<form class="manual-transcript" data-form="manual-transcript"><input name="text" aria-label="補登逐字稿" placeholder="補登一段逐字稿…" required><input name="speaker" aria-label="發言者" placeholder="發言者" value="林予安"><button class="button button-secondary button-small">新增</button></form>`}<div class="recording-footer"><span>${m.audio?`錄音檔已保存 · ${(m.audio.bytes/1024/1024).toFixed(1)} MB`:'錄音檔尚未保存'}</span>${m.audio?`<a class="text-link" href="${m.audio.url}" target="_blank" rel="noreferrer">播放錄音 ↗</a>`:''}</div></section><section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">DECISIONS & ACTIONS</p><h2 class="section-title">會議結論 <span class="review-count">${pending.length} 待確認</span></h2></div></div>${m.status==='live'||m.status==='scheduled'?`<form class="capture-form" data-form="capture"><label class="capture-type-row"><span>快速記錄</span><select name="type" aria-label="結論類型"><option value="action">待辦</option><option value="decision">決議</option><option value="risk">風險</option></select></label><textarea name="text" rows="3" placeholder="記下待辦、決議或需要留意的事項…" required></textarea><div class="capture-form-bottom"><span class="capture-hint">會後可再檢視、編輯與確認。</span><button class="button button-primary button-small">＋ 加入記錄</button></div></form>`:''}<div class="capture-list">${captures || `<div class="review-empty"><span>✳</span><p>會議中記下的結論會顯示在這裡</p></div>`}</div></section></div></div>`;
+    if (m.agenda) { const agenda = document.createElement('section'); agenda.className = 'meeting-agenda surface-card'; agenda.innerHTML = `<strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p>`; $('.meeting-hero',view).after(agenda); }
+    const jumpAt = sessionStorage.getItem('meeting-jump-at');
+    if (jumpAt !== null) { sessionStorage.removeItem('meeting-jump-at'); const rows = $$('.transcript-segment',view); const target = rows.reduce((best,row)=>Math.abs(Number(row.dataset.timestamp)-Number(jumpAt)) < Math.abs(Number(best?.dataset.timestamp ?? Infinity)-Number(jumpAt)) ? row : best,null); if(target) { target.scrollIntoView({block:'center',behavior:'smooth'}); target.classList.add('is-source-target'); setTimeout(()=>target.classList.remove('is-source-target'),2400); } }
+    if (m.status==='live') startTimer(); else stopTimer();
+  }
+  async function render() {
+    state.route = route();
+    $$('.nav-item[data-nav]').forEach((el)=>el.classList.toggle('is-active',el.dataset.nav===state.route.page || (el.dataset.nav==='project' && state.route.page==='project')));
+    view.setAttribute('aria-busy','true');
+    try {
+      if (!state.data) await refresh();
+      if (state.route.page==='meeting') { const result = await api(`/api/meetings/${encodeURIComponent(state.route.id)}`); state.meeting = result.meeting; renderMeeting(state.route); }
+      else { if(state.meeting?.status!=='live') state.meeting = null; if(state.route.page==='project') renderProject(state.route); else if(state.route.page==='work') renderWork(); else if(state.route.page==='meetings') renderMeetings(); else renderHome(); }
+      if(state.meeting?.status==='live' && state.route.page!=='meeting') {
+        const banner=document.createElement('div'); banner.className='live-session-banner';
+        banner.innerHTML=`<span class="record-dot"></span><strong>會議錄音進行中</strong><span>${escapeHtml(state.meeting.title)}</span><button class="button button-primary button-small" data-action="return-live">返回會議工作區</button>`;
+        view.prepend(banner);
+      }
+    } catch (error) { view.innerHTML = `<div class="page"><div class="error-state"><span class="error-icon">!</span><h1>工作區暫時無法載入</h1><p>${escapeHtml(error.message)}</p><button class="button button-primary" data-action="retry">重新載入</button></div></div>`; }
+    finally { view.setAttribute('aria-busy','false'); }
+  }
+  function openModal(title, subtitle, content, submitLabel = '儲存', kind = '') {
+    modalRoot.innerHTML = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><div><h2 id="modal-title">${title}</h2><p>${subtitle}</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="關閉">×</button></header><form data-form="modal" data-modal-kind="${kind}"><div class="modal-body">${content}</div><footer class="modal-footer"><button type="button" class="button button-secondary" data-action="close-modal">取消</button><button type="submit" class="button button-primary">${submitLabel}</button></footer></form></section></div>`;
+    $('[name="name"]',modalRoot)?.focus();
+  }
+  function newProjectModal() {
+    openModal('新增專案','建立專案工作區，集中管理相關會議與工作。',`<label class="field"><span>專案名稱</span><input name="name" maxlength="120" placeholder="例如：品牌網站改版" required></label><label class="field"><span>專案說明</span><textarea name="description" maxlength="1000" placeholder="簡短說明目標或範圍…"></textarea></label>`, '儲存', 'project');
+  }
+  function newMeetingModal(projectId = '') {
+    const options = state.data.projects.map((p)=>`<option value="${p.id}" ${projectId===p.id?'selected':''}>${escapeHtml(p.name)}</option>`).join('');
+    openModal('建立會議','會議會保存在所選專案下，結論可轉成專案工作。',`${state.data.projects.length?`<label class="field"><span>所屬專案</span><select name="projectId" required>${options}</select></label>`:`<div class="modal-message warning">先建立一個專案，再安排會議。</div>`}<label class="field"><span>會議名稱</span><input name="title" maxlength="160" placeholder="例如：每週產品進度" required></label><label class="field"><span>議程／討論重點</span><textarea name="agenda" maxlength="5000" placeholder="每個主題一行"></textarea></label><label class="field"><span>參與者</span><input name="participants" placeholder="以逗號分隔姓名"></label>`, '建立會議', 'meeting');
+    if (!state.data.projects.length) $('[data-form="modal"] button[type="submit"]',modalRoot).disabled = true;
+  }
+  function newTaskModal(projectId = '') {
+    if (!state.data.projects.length) { toast('請先建立專案，再新增工作。', true); return newProjectModal(); }
+    const options = state.data.projects.map((p)=>`<option value="${p.id}" ${projectId===p.id?'selected':''}>${escapeHtml(p.name)}</option>`).join('');
+    openModal('新增專案工作','將工作直接加入專案追蹤清單。',`<label class="field"><span>工作名稱</span><input name="title" maxlength="300" required placeholder="描述要完成的事情"></label><label class="field"><span>所屬專案</span><select name="projectId" required>${options}</select></label><label class="field"><span>工作說明</span><textarea name="description" placeholder="可選"></textarea></label><div class="field-row"><label class="field"><span>負責人</span><input name="assignee" placeholder="尚未指派"></label><label class="field"><span>期限</span><input name="dueDate" type="date"></label></div>`, '儲存', 'task');
+  }
+  function editTaskModal(task) {
+    openModal('編輯工作','更新負責人、期限或追蹤狀態。',`<label class="field"><span>工作名稱</span><input name="title" maxlength="300" required value="${escapeHtml(task.title)}"></label><div class="field-row"><label class="field"><span>負責人</span><input name="assignee" value="${escapeHtml(task.assignee || '')}" placeholder="尚未指派"></label><label class="field"><span>期限</span><input name="dueDate" type="date" value="${escapeHtml(task.dueDate || '')}"></label></div><label class="field"><span>工作狀態</span><select name="status"><option value="todo" ${task.status==='todo'?'selected':''}>待處理</option><option value="in_progress" ${task.status==='in_progress'?'selected':''}>進行中</option><option value="done" ${task.status==='done'?'selected':''}>已完成</option></select></label><input type="hidden" name="taskId" value="${task.id}">`,'儲存修改','task-edit');
+  }
+  function editCaptureModal(item) {
+    openModal('檢視並編輯結論','確認前可以修正內容與補上追蹤資訊。',`<label class="field"><span>內容</span><textarea name="text" required>${escapeHtml(item.text)}</textarea></label><div class="field-row"><label class="field"><span>負責人</span><input name="assignee" value="${escapeHtml(item.assignee || '')}" placeholder="尚未指派"></label><label class="field"><span>期限</span><input name="dueDate" type="date" value="${escapeHtml(item.dueDate || '')}"></label></div><input type="hidden" name="captureId" value="${item.id}">`,'儲存修改','capture');
+  }
+  function startTimer() {
+    if (!state.startedAt) state.startedAt = Date.now() - state.elapsed;
+    clearInterval(state.timer); state.timer = setInterval(()=>{ state.elapsed=Date.now()-state.startedAt; const timer=$('#record-timer'); if(timer) timer.textContent=durationText(state.elapsed); },500);
+  }
+  function stopTimer() { clearInterval(state.timer); state.timer = null; }
+  async function beginMeeting() {
+    const m = state.meeting;
+    if (!m) return;
+    state.elapsed = 0; state.startedAt = Date.now(); state.chunks = [];
+    try {
+      state.stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      const type = ['audio/webm;codecs=opus','audio/webm','audio/mp4'].find((t)=>window.MediaRecorder && MediaRecorder.isTypeSupported(t));
+      state.recorder = new MediaRecorder(state.stream, type ? {mimeType:type} : undefined);
+      state.recorder.ondataavailable = (event)=>{ if(event.data?.size) state.chunks.push(event.data); };
+      state.recorder.start(1000);
+    } catch (error) {
+      state.stream?.getTracks().forEach((track)=>track.stop()); state.stream=null; state.recorder=null;
+      toast(error.name==='NotAllowedError'?'麥克風權限未開啟；你仍可手動補登逐字稿。':'無法啟動麥克風；你仍可手動補登逐字稿。',true);
+    }
+    await api(`/api/meetings/${m.id}`,{method:'PATCH',body:json({status:'live'})});
+    startSpeechRecognition(); await refresh(); await render();
+  }
+  function startSpeechRecognition() {
+    const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const notice = $('#transcription-state');
+    if (!Speech) { if(notice) notice.textContent='此瀏覽器沒有即時語音辨識，可手動補登逐字稿。'; return; }
+    try {
+      const recognition = new Speech(); recognition.lang='zh-TW'; recognition.continuous=true; recognition.interimResults=true; recognition.maxAlternatives=1;
+      recognition.onresult = async (event) => {
+        let interim='';
+        for(let i=event.resultIndex;i<event.results.length;i++) {
+          const result=event.results[i], text=result[0]?.transcript?.trim();
+          if(!text) continue;
+          if(result.isFinal) {
+            const timestampMs=Math.max(0,Date.now()-state.startedAt);
+            try { const added=await api(`/api/meetings/${state.meeting.id}/segments`,{method:'POST',body:json({timestampMs,speaker:'未標記',text})}); state.meeting.segments.push(added.segment); const scroll=$('#transcript-scroll'); renderMeeting(state.route); if(scroll) $('#transcript-scroll')?.scrollTo(0,$('#transcript-scroll').scrollHeight); }
+            catch(error) { toast(error.message,true); }
+          } else interim+=text;
+        }
+        state.interim=interim; const interimNode=$('#transcript-interim'); if(interimNode) interimNode.textContent=interim; const label=$('#transcription-state'); if(label) label.textContent=interim?'正在辨識語音…':'即時逐字稿已連線';
+      };
+      recognition.onerror = (event) => { const label=$('#transcription-state'); if(label) label.textContent=event.error==='not-allowed'?'瀏覽器語音辨識權限未開啟，可手動補登。':'即時辨識中斷，可手動補登逐字稿。'; };
+      recognition.onend = () => { if(state.meeting?.status==='live') { try { recognition.start(); } catch {} } };
+      recognition.start(); state.recognition=recognition;
+      if(notice) notice.textContent='即時辨識已連線；瀏覽器供應商可能處理語音內容。';
+    } catch { if(notice) notice.textContent='無法啟動即時辨識，可手動補登逐字稿。'; }
+  }
+  async function finishMeeting() {
+    if(state.saving) return; state.saving=true; stopTimer();
+    try {
+      if(state.recognition) { state.recognition.onend=null; try{state.recognition.stop();}catch{} state.recognition=null; }
+      let audioBlob=null;
+      if(state.recorder && state.recorder.state!=='inactive') {
+        audioBlob=await new Promise((resolve)=>{ state.recorder.onstop=()=>resolve(new Blob(state.chunks,{type:state.recorder.mimeType||'audio/webm'})); state.recorder.stop(); });
+      }
+      state.stream?.getTracks().forEach((track)=>track.stop()); state.stream=null; state.recorder=null;
+      if(audioBlob?.size) state.pendingAudio=audioBlob;
+      if(state.pendingAudio?.size) { await api(`/api/meetings/${state.meeting.id}/audio`,{method:'POST',headers:{'content-type':state.pendingAudio.type||'audio/webm'},body:state.pendingAudio}); state.pendingAudio=null; }
+      await api(`/api/meetings/${state.meeting.id}/finish`,{method:'POST',body:json({})});
+      state.elapsed=0; state.startedAt=0; toast(audioBlob?.size?'錄音已保存，請整理會議結論。':'會議已結束，請整理內容。');
+      await refresh(); await render();
+    } catch(error) { toast(`結束會議時發生問題：${error.message}`,true); }
+    finally { state.saving=false; }
+  }
+  async function handleAction(action, target) {
+    const id=target.dataset.id;
+    if(action==='export-backup') { await exportBackup(); return; }
+    if(action==='import-backup') { $('#backup-file').click(); return; }
+    if(action==='retry') { state.data=null; await render(); return; }
+    if(action==='toggle-menu') { $('.sidebar').classList.toggle('is-open'); return; }
+    if(action==='return-live') { location.hash=`#meeting/${state.meeting.id}`; return; }
+    if(action==='close-modal') { if(target.classList.contains('modal-backdrop') && target!==target.closest('.modal-card') || target.classList.contains('modal-close') || target.closest('[data-action="close-modal"]')) modalRoot.innerHTML=''; return; }
+    if(action==='new-project') return newProjectModal();
+    if(action==='new-meeting') return newMeetingModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
+    if(action==='new-task') return newTaskModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
+    if(action==='open-project') { location.hash=`#project/${id}`; return; }
+    if(action==='open-meeting') { if(target.dataset.at) sessionStorage.setItem('meeting-jump-at',target.dataset.at); location.hash=`#meeting/${id}`; return; }
+    if(action==='start-recording') { await beginMeeting(); return; }
+    if(action==='finish-meeting') { await finishMeeting(); return; }
+    if(action==='complete-meeting') { await api(`/api/meetings/${state.meeting.id}`,{method:'PATCH',body:json({status:'completed'})}); state.data=null; await render(); toast('會議整理完成'); return; }
+    if(action==='confirm-capture') { const item=state.meeting.captures.find((c)=>c.id===id); const result=await api(`/api/captures/${id}/confirm`,{method:'POST',body:json({assignee:item.assignee,dueDate:item.dueDate})}); if(result.task) toast('待辦已加入專案工作'); state.data=null; await render(); return; }
+    if(action==='reject-capture') { await api(`/api/captures/${id}/reject`,{method:'POST',body:json({})}); state.data=null; await render(); toast('已略過這項建議'); return; }
+    if(action==='edit-capture') { const item=state.meeting.captures.find((c)=>c.id===id); return editCaptureModal(item); }
+    if(action==='edit-task') { const task=state.data.tasks.find((t)=>t.id===id); return editTaskModal(task); }
+    if(action==='toggle-task') { const task=state.data.tasks.find((t)=>t.id===id); const status=task.status==='done'?'todo':'done'; await api(`/api/tasks/${id}`,{method:'PATCH',body:json({status})}); state.data=null; await render(); return; }
+  }
+  document.addEventListener('click', async (event) => {
+    const target=event.target.closest('[data-action]'); if(!target) return;
+    if(target.tagName==='A' && target.hasAttribute('href')) {
+      $('.sidebar').classList.remove('is-open');
+      if(state.meeting?.status==='live' && target.hash!==`#meeting/${state.meeting.id}`) { event.preventDefault(); if(confirm('會議錄音仍在進行。要結束並保存錄音後離開嗎？')) { const destination=target.hash; await finishMeeting(); location.hash=destination; } }
+      return;
+    }
+    event.preventDefault();
+    try { await handleAction(target.dataset.action,target); } catch(error) { toast(error.message,true); }
+  });
+  document.addEventListener('keydown',(event)=>{ if((event.key==='Enter'||event.key===' ') && event.target.matches('[role="button"][data-action]')) { event.preventDefault(); event.target.click(); } if(event.key==='Escape') modalRoot.innerHTML=''; });
+  document.addEventListener('change', async (event)=>{
+    const target=event.target;
+    if(target.matches('#backup-file')) { const file=target.files?.[0]; target.value=''; if(file) { try { await restoreBackup(file); } catch(error) { toast(`還原失敗：${error.message}`,true); } } return; }
+    if(target.matches('[data-action="task-status"]')) { try { await api(`/api/tasks/${target.dataset.id}`,{method:'PATCH',body:json({status:target.value})}); state.data=null; await render(); } catch(error){toast(error.message,true);} }
+  });
+  document.addEventListener('submit', async (event)=>{
+    const form=event.target; if(!form.matches('[data-form]')) return; event.preventDefault();
+    const data=Object.fromEntries(new FormData(form).entries());
+    try {
+      if(form.dataset.form==='modal') {
+        const kind=form.dataset.modalKind;
+        if(kind==='project') { const result=await api('/api/projects',{method:'POST',body:json({name:data.name,description:data.description})}); modalRoot.innerHTML=''; await refresh(); location.hash=`#project/${result.project.id}`; toast('專案已建立'); return; }
+        if(kind==='meeting') { const result=await api('/api/meetings',{method:'POST',body:json({projectId:data.projectId,title:data.title,agenda:data.agenda,participants:data.participants.split(/[，,\n]/).map((x)=>x.trim()).filter(Boolean)})}); modalRoot.innerHTML=''; await refresh(); location.hash=`#meeting/${result.meeting.id}`; toast('會議已建立'); return; }
+        if(kind==='task') { await api('/api/tasks',{method:'POST',body:json({projectId:data.projectId,title:data.title,description:data.description,assignee:data.assignee,dueDate:data.dueDate || null})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('工作已加入專案'); return; }
+        if(kind==='task-edit') { await api(`/api/tasks/${data.taskId}`,{method:'PATCH',body:json({title:data.title,assignee:data.assignee,dueDate:data.dueDate || null,status:data.status})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('工作已更新'); return; }
+        if(kind==='capture') { await api(`/api/captures/${data.captureId}`,{method:'PATCH',body:json({text:data.text,assignee:data.assignee,dueDate:data.dueDate || null})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('結論已更新'); return; }
+      }
+      if(form.dataset.form==='capture') { await api(`/api/meetings/${state.meeting.id}/captures`,{method:'POST',body:json({type:data.type,text:data.text,timestampMs:currentOffset(),speaker:'林予安'})}); form.reset(); state.data=null; await render(); toast('已加入會議結論'); return; }
+      if(form.dataset.form==='manual-transcript') { await api(`/api/meetings/${state.meeting.id}/segments`,{method:'POST',body:json({timestampMs:currentOffset(),speaker:data.speaker || '未標記',text:data.text})}); form.reset(); state.data=null; await render(); return; }
+    } catch(error) { toast(error.message,true); }
+  });
+  window.addEventListener('hashchange',()=>{ state.data=null; render(); });
+  render();
+})();
