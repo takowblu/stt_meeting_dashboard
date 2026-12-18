@@ -116,3 +116,5 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .recording-list { display: grid; gap: 7px; }
 .recording-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfb; color: #65716c; font-size: 9px; }
 .transcript-support-note { padding: 10px 14px; border-top: 1px solid #f0e2c8; color: #7c6340; background: #fff9ed; font-size: 9px; line-height: 1.6; }
+.transcript-ai-actions { display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border-top:1px solid var(--line);color:#71817a;font-size:10px; }
+.transcript-ai-actions [role="status"] { color:var(--teal-900);font-weight:650; }
