@@ -109,3 +109,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .live-session-banner strong { white-space: nowrap; }
 .live-session-banner > span:nth-of-type(2) { max-width: 240px; overflow: hidden; color: #8c7a5c; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes pulse { 50% { opacity: .4; transform: scale(.85); } }
+.manual-transcript { display: grid; gap: 8px; }
+.manual-transcript textarea { width: 100%; min-height: 78px; resize: vertical; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; color: #46544f; background: white; font: inherit; font-size: 10px; line-height: 1.6; }
+.manual-transcript-bottom { display: flex; gap: 8px; }
+.manual-transcript-bottom input { min-width: 0; }
+.recording-list { display: grid; gap: 7px; }
+.recording-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfb; color: #65716c; font-size: 9px; }
