@@ -8,7 +8,7 @@ let transcriber;
 async function getTranscriber() {
   if (transcriber) return transcriber;
   self.postMessage({ type: 'progress', message: '首次使用：正在下載並載入本機語音模型…' });
-  transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-tiny', {
+  transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-base', {
     dtype: 'q8',
     progress_callback: (progress) => {
       if (progress.status === 'progress' && Number.isFinite(progress.progress)) {
