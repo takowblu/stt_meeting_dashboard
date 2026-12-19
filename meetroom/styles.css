@@ -168,3 +168,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .transcript-live p { min-height: 0; margin-top: 5px; font-size: 10px; line-height: 1.65; }
 .transcript-support-note { padding: 7px 14px; border-color: #eee7dc; color: #817665; background: #faf8f4; font-size: 9px; line-height: 1.5; }
 .privacy-notice { align-items: center; padding: 7px 11px; margin-bottom: 12px; font-size: 9px; line-height: 1.4; }
+
+/* Transcript height follows the available viewport; drag the lower edge to resize. */
+.transcript-scroll { height: min(500px, 45vh); min-height: 140px; max-height: 650px; overflow-y: auto; resize: vertical; }
+.transcript-segment { grid-template-columns: 43px minmax(0,1fr); align-items: baseline; }
+.transcript-segment-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-width: 0; }
+.transcript-speaker { display: inline; flex: 0 0 auto; margin: 0; }
+.transcript-text { min-width: 0; flex: 1 1 260px; }
+.transcript-speaker-note { display: block; margin-top: 4px; color: var(--ink-muted); font-size: 9px; }
+.transcript-speaker-note[hidden] { display: none; }
+.transcript-scroll { min-height: 100px; resize: none; }
+.transcript-header-tools { display: flex; align-items: center; gap: 12px; }
+.transcript-height-control { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-muted); font-size: 9px; white-space: nowrap; }
+.transcript-height-control input { width: 82px; height: 16px; margin: 0; accent-color: #b35c41; cursor: ew-resize; }
+.transcript-segment-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-width: 0; }
+.transcript-speaker { display: inline; flex: 0 0 auto; margin: 0; }
+.transcript-text { min-width: 0; flex: 1 1 260px; }
+@media (max-width: 650px) { .transcript-header-tools { gap: 7px; } .transcript-height-control input { width: 64px; } }
