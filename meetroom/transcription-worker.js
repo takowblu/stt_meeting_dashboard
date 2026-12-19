@@ -4,6 +4,19 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 
 let transcriber;
+let traditionalizerPromise;
+
+async function getTraditionalizer() {
+  if (!traditionalizerPromise) {
+    traditionalizerPromise = import('./vendor/opencc/opencc-js-1.4.2.js')
+      .then(() => {
+        const OpenCC = globalThis.OpenCC;
+        return typeof OpenCC?.Converter === 'function' ? OpenCC.Converter({ from: 'cn', to: 'twp' }) : null;
+      })
+      .catch(() => null);
+  }
+  return traditionalizerPromise;
+}
 
 async function getTranscriber() {
   if (transcriber) return transcriber;
@@ -34,14 +47,18 @@ self.onmessage = async ({ data }) => {
       chunk_length_s: 30,
       stride_length_s: 5,
     });
+    self.postMessage({ type: 'progress', message: '正在整理繁體中文逐字稿…' });
+    const traditionalize = await getTraditionalizer();
     const timedChunks = (output.chunks || []).flatMap((chunk) => {
-      const text = String(chunk.text || '').trim();
+      const rawText = String(chunk.text || '').trim();
+      const text = traditionalize ? traditionalize(rawText) : rawText;
       const start = Array.isArray(chunk.timestamp) ? Number(chunk.timestamp[0]) : NaN;
       return text && Number.isFinite(start) && start >= 0 ? [{ start, text }] : [];
     });
     // Some model/runtime combinations omit timestamps. Preserve the transcript
     // as a single segment instead of silently placing every chunk at time zero.
-    const fallbackText = String(output.text || '').trim();
+    const rawFallbackText = String(output.text || '').trim();
+    const fallbackText = traditionalize ? traditionalize(rawFallbackText) : rawFallbackText;
     const chunks = timedChunks.length ? timedChunks : fallbackText ? [{ start: 0, text: fallbackText }] : [];
     self.postMessage({ type: 'result', chunks, offsetMs: data.offsetMs, index: data.index, total: data.total });
   } catch (error) {
