@@ -90,7 +90,7 @@ self.onmessage = async ({ data }) => {
       const rawText = String(chunk.text || '').trim();
       const text = traditionalize ? traditionalize(rawText) : rawText;
       const start = Array.isArray(chunk.timestamp) ? Number(chunk.timestamp[0]) : NaN;
-      return text && Number.isFinite(start) && start >= 0 ? [{ start, text }] : [];
+      return text && Number.isFinite(start) && start >= Number(data.trimBeforeMs || 0) / 1000 ? [{ start, text }] : [];
     });
     // Some model/runtime combinations omit timestamps. Preserve the transcript
     // as a single segment instead of silently placing every chunk at time zero.
@@ -99,6 +99,7 @@ self.onmessage = async ({ data }) => {
     const chunks = timedChunks.length ? timedChunks : fallbackText ? [{ start: 0, text: fallbackText }] : [];
     self.postMessage({
       type: 'result', chunks, offsetMs: data.offsetMs, index: data.index, total: data.total,
+      chunkIndex: data.chunkIndex || 0, chunkCount: data.chunkCount || 1, chunkOffsetMs: data.chunkOffsetMs || 0,
       traditionalizationApplied,
     });
   } catch (error) {
