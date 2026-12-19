@@ -11,6 +11,8 @@
   const dateText = (value) => value ? new Intl.DateTimeFormat('zh-TW', { month:'short', day:'numeric' }).format(new Date(value)) : '未設定';
   const dateTime = (value) => value ? new Intl.DateTimeFormat('zh-TW', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }).format(new Date(value)) : '尚未安排';
   const durationText = (ms) => `${String(Math.floor(ms / 60000)).padStart(2,'0')}:${String(Math.floor(ms / 1000) % 60).padStart(2,'0')}`;
+  const audioExtension = (type) => ({'audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'m4a','audio/mpeg':'mp3','audio/wav':'wav','audio/x-wav':'wav'}[String(type||'').split(';')[0].toLowerCase()]||'audio');
+  const safeFileName = (value) => String(value||'會議錄音').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').trim().slice(0,100)||'會議錄音';
   function isUnassignedSpeaker(value) { return !String(value||'').trim() || ['未標記','未標示','未分辨','未知發言者'].includes(String(value).trim()); }
   function transcriptSegmentMarkup(segment) {
     const speaker=String(segment.speaker||'').trim();
@@ -428,7 +430,8 @@
     const recordState = saveFailed ? '錄音尚未保存' : recorderPaused ? '錄音已暫停' : interrupted ? '錄音已中斷' : recorderActive ? '錄音進行中' : canContinue ? '等待下一段錄音' : m.status==='live' ? '會議進行中' : m.status==='review' ? '會後整理' : m.status==='completed' ? '已完成' : '準備開始';
     const hasUnassignedSpeaker=m.segments.some((seg)=>isUnassignedSpeaker(seg.speaker));
     const segmentMarkup = m.segments.map((seg)=>transcriptSegmentMarkup(seg)).join('');
-    const recordingsMarkup = (m.recordings||[]).map((item,index)=>`<div class="recording-item"><span>錄音 ${index+1} · ${durationText(item.durationMs||0)} · ${(item.bytes/1024/1024).toFixed(1)} MB</span><a class="text-link" href="${item.url}" target="_blank" rel="noreferrer">播放 ↗</a></div>`).join('');
+    const savedRecordings=m.recordings?.length?m.recordings:(m.audio?[m.audio]:[]);
+    const recordingsMarkup = savedRecordings.map((item,index)=>{const filename=`${safeFileName(m.title)}-錄音${String(index+1).padStart(2,'0')}.${audioExtension(item.type)}`;return `<div class="recording-item"><span>錄音 ${index+1} · ${durationText(item.durationMs||0)} · ${(item.bytes/1024/1024).toFixed(1)} MB</span><span class="recording-actions"><a class="text-link" href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">播放 ↗</a><a class="text-link" href="${escapeHtml(item.url)}" download="${escapeHtml(filename)}" aria-label="下載錄音 ${index+1}">下載 ↓</a></span></div>`;}).join('');
     const recordedDuration=(m.recordings||[]).reduce((total,item)=>total+(Number(item.durationMs)||0),0);
     const streamPending=[...state.liveSessions.values()].some((session)=>session.meetingId===m.id&&!session.finalized);
     const liveTranscriptMarkup=(m.status==='live'||streamPending)?`<div class="transcript-live" aria-live="polite"><div class="transcript-live-head"><strong>即時字幕</strong><span id="live-transcription-status">${escapeHtml(state.liveStatus||'載入模型…')}</span></div><p id="transcript-live-draft">${escapeHtml(state.liveDraft||'等待語音…')}</p></div>`:'';
