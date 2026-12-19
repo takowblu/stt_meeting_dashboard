@@ -112,7 +112,7 @@
     if(m){const [,meetingId,kind]=m;
       if(kind==='segments'&&method==='POST'){const segment={id:uuid(),meetingId,...body,createdAt:new Date().toISOString()};await localPut('segments',segment);return {segment};}
       if(kind==='captures'&&method==='POST'){const capture={id:uuid(),meetingId,...body,status:'pending',createdAt:new Date().toISOString()};await localPut('captures',capture);return {capture};}
-      if(kind==='audio'&&method==='POST'){const blob=options.body,headers=options.headers||{},id=headers['x-recording-id']||uuid(),offsetMs=Number(headers['x-recording-offset-ms'])||0,durationMs=Number(headers['x-recording-duration-ms'])||0,existing=await localRead('audio',id),item=existing||{id,meetingId,blob,offsetMs,durationMs,createdAt:new Date().toISOString()};if(!existing)await localPut('audio',item);await clearLocalRecordingChunks(meetingId);return {recording:{id,url:audioObjectURL(id,item.blob),bytes:item.blob.size,type:item.blob.type,offsetMs,durationMs,createdAt:item.createdAt}};}
+      if(kind==='audio'&&method==='POST'){const blob=options.body,headers=options.headers||{},id=headers['x-recording-id']||uuid(),offsetMs=Number(headers['x-recording-offset-ms'])||0,durationMs=Number(headers['x-recording-duration-ms'])||0,existing=await localRead('audio',id);if(existing&&existing.meetingId!==meetingId)throw new Error('Recording id is already in use.');const item=existing||{id,meetingId,blob,offsetMs,durationMs,createdAt:new Date().toISOString()};if(!existing)await localPut('audio',item);await clearLocalRecordingChunks(meetingId);return {recording:{id,url:audioObjectURL(id,item.blob),bytes:item.blob.size,type:item.blob.type,offsetMs,durationMs,createdAt:item.createdAt}};}
       if(kind==='finish'&&method==='POST'){const meeting=await localRead('meetings',meetingId);Object.assign(meeting,{status:'review',endsAt:new Date().toISOString()});await localPut('meetings',meeting);return {meeting};}
     }
     m=path.match(/^\/api\/captures\/([^/]+)(?:\/(confirm|reject))?$/);if(m){let capture=await localRead('captures',m[1]);if(!capture)throw new Error('找不到這項會議結論。');if(method==='PATCH'){Object.assign(capture,body);await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='reject'){capture.status='rejected';await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='confirm')return confirmLocalCapture(m[1],body);}
@@ -148,7 +148,7 @@
     if(!recordings.length){toast('這場會議的錄音都已解析完成。');return;}
     state.transcriptionBusy=true;state.transcriptionMessage='準備本機語音模型…';renderMeeting(state.route);
     let worker;
-    try { worker=new Worker('./transcription-worker.js?v=20261218-base1',{type:'module'}); } catch(error) { state.transcriptionBusy=false;state.transcriptionMessage='';toast(`無法啟動本機辨識：${error.message||'瀏覽器不支援背景工作程序。'}`,true);await render();return; }
+    try { worker=new Worker('./transcription-worker.js?v=20261219-base2',{type:'module'}); } catch(error) { state.transcriptionBusy=false;state.transcriptionMessage='';toast(`無法啟動本機辨識：${error.message||'瀏覽器不支援背景工作程序。'}`,true);await render();return; }
     state.transcriptionWorker=worker;
     worker.onmessage=async(event)=>{
       const message=event.data;
@@ -460,14 +460,29 @@
       await api(`/api/meetings/${state.meeting.id}/finish`,{method:'POST',body:json({})});
       state.startedAt=0;state.canContinueRecording=false;toast(saved?'錄音已保存，請整理逐字稿與會議結論。':'會議已結束，請整理逐字稿與會議結論。');
       await refresh(); await render();
-    } catch(error) { toast(`結束會議時發生問題：${error.message}`,true); }
+    } catch(error) { if(state.meeting)renderMeeting(state.route);toast(`結束會議時發生問題：${error.message}。錄音仍保留，可重試保存。`,true); }
     finally { state.saving=false; }
   }
   async function recoverInterruptedRecording() {
     if(!state.meeting||state.meeting.status!=='live')return;
     const chunks=pagesMode?await localRecordingChunks(state.meeting.id):[];
     const recoveredCount=pagesMode?chunks.length:Number(state.meeting.audioRecovery?.chunks||0);
-    if(pagesMode&&chunks.length) { const blob=new Blob(chunks.map((item)=>item.blob),{type:chunks.find((item)=>item.blob?.type)?.blob.type||'audio/webm'}),offsetMs=chunks[0].sessionOffsetMs||0,durationMs=Math.max(0,(chunks.at(-1).timestampMs||offsetMs)-offsetMs); await api(`/api/meetings/${state.meeting.id}/audio`,{method:'POST',headers:{'content-type':blob.type||'audio/webm','x-recording-offset-ms':String(offsetMs),'x-recording-duration-ms':String(durationMs)},body:blob}); }
+    if(pagesMode&&chunks.length) {
+      const ordered=[...chunks].sort((a,b)=>a.sequence-b.sequence), first=ordered[0], last=ordered.at(-1);
+      const offsetMs=Math.max(0,Number(first.sessionOffsetMs)||0), lastAt=Math.max(offsetMs,Number(last.timestampMs)||offsetMs);
+      // Chunks are emitted by MediaRecorder with a 1 s timeslice. Estimate the
+      // final chunk interval from the previous timestamps to avoid truncation.
+      const previous=ordered.at(-2), previousAt=Number(previous?.timestampMs);
+      const finalInterval=Number.isFinite(previousAt)&&lastAt>previousAt?lastAt-previousAt:1000;
+      const durationMs=Math.max(0,lastAt-offsetMs+Math.min(finalInterval,1500));
+      const blob=new Blob(ordered.map((item)=>item.blob),{type:first.blob?.type||'audio/webm'});
+      if(!blob.size)throw new Error('找不到可恢復的錄音片段，原始片段仍保留。');
+      // Deterministic for the same saved chunk set, so retrying after a lost
+      // response replays the original upload instead of creating another file.
+      const recordingId=`recovery-${state.meeting.id}-${first.sequence}-${last.sequence}-${Number(first.timestampMs)||0}-${lastAt}`;
+      await api(`/api/meetings/${state.meeting.id}/audio`,{method:'POST',headers:{'content-type':blob.type||'audio/webm','x-recording-id':recordingId,'x-recording-offset-ms':String(offsetMs),'x-recording-duration-ms':String(durationMs)},body:blob});
+      await clearLocalRecordingChunks(state.meeting.id);
+    }
     await api(`/api/meetings/${state.meeting.id}/finish`,{method:'POST',body:json({})});
     state.data=null;state.meeting=null;await render();toast(recoveredCount?'中斷前已保存的錄音片段已合併，請整理會議結論。':'已進入會後整理；沒有可恢復的錄音片段，既有逐字稿仍保留。');
   }
@@ -489,11 +504,11 @@
     if(action==='open-project') { location.hash=`#project/${id}`; return; }
     if(action==='open-meeting') { if(target.dataset.at) sessionStorage.setItem('meeting-jump-at',target.dataset.at); location.hash=`#meeting/${id}`; return; }
     if(action==='start-recording') { await beginMeeting(); return; }
-    if(action==='retry-save-recording') { try{await uploadPendingRecording();state.canContinueRecording=true;await refresh();await render();toast('錄音片段已保存，可繼續錄音。');}catch(error){toast(`錄音片段保存失敗：${error.message}`,true);}return; }
+    if(action==='retry-save-recording') { try{await uploadPendingRecording();state.canContinueRecording=true;await refresh();await render();toast('錄音片段已保存，可繼續錄音。');}catch(error){renderMeeting(state.route);toast(`錄音片段保存失敗：${error.message}。此段錄音仍保留，可再次重試。`,true);}return; }
     if(action==='continue-recording') { await startRecordingSession(); return; }
     if(action==='pause-recording') { await pauseRecording(); return; }
     if(action==='resume-recording') { await resumeRecording(); return; }
-    if(action==='save-recording-segment') { try { await saveRecordingSegment(); toast('這段錄音已保存；會議仍在進行。'); } catch(error) { toast(`保存錄音片段失敗：${error.message}`,true); } return; }
+    if(action==='save-recording-segment') { try { await saveRecordingSegment(); toast('這段錄音已保存；會議仍在進行。'); } catch(error) { renderMeeting(state.route);toast(`保存錄音片段失敗：${error.message}。此段錄音仍保留，可再次重試。`,true); } return; }
     if(action==='finish-meeting') { await finishMeeting(); return; }
     if(action==='finish-text-meeting') { await api(`/api/meetings/${state.meeting.id}/finish`,{method:'POST',body:json({})});state.data=null;state.meeting=null;await render();toast('已進入會後整理；此會議以手動逐字稿與結論記錄。');return; }
     if(action==='recover-recording') { await recoverInterruptedRecording(); return; }

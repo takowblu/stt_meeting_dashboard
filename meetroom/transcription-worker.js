@@ -34,10 +34,15 @@ self.onmessage = async ({ data }) => {
       chunk_length_s: 30,
       stride_length_s: 5,
     });
-    const chunks = output.chunks?.map((chunk) => ({
-      start: Array.isArray(chunk.timestamp) ? (chunk.timestamp[0] || 0) : 0,
-      text: chunk.text || '',
-    })) || (output.text?.trim() ? [{ start: 0, text: output.text }] : []);
+    const timedChunks = (output.chunks || []).flatMap((chunk) => {
+      const text = String(chunk.text || '').trim();
+      const start = Array.isArray(chunk.timestamp) ? Number(chunk.timestamp[0]) : NaN;
+      return text && Number.isFinite(start) && start >= 0 ? [{ start, text }] : [];
+    });
+    // Some model/runtime combinations omit timestamps. Preserve the transcript
+    // as a single segment instead of silently placing every chunk at time zero.
+    const fallbackText = String(output.text || '').trim();
+    const chunks = timedChunks.length ? timedChunks : fallbackText ? [{ start: 0, text: fallbackText }] : [];
     self.postMessage({ type: 'result', chunks, offsetMs: data.offsetMs, index: data.index, total: data.total });
   } catch (error) {
     self.postMessage({ type: 'error', message: error?.message || '模型載入或音訊辨識失敗。' });
