@@ -267,7 +267,7 @@
     if(method==='POST'&&path==='/api/meetings'){const meeting={id:uuid(),projectId:body.projectId,title:body.title,agenda:body.agenda||'',participants:body.participants||[],status:'scheduled',startsAt:new Date().toISOString(),createdAt:new Date().toISOString()};await localPut('meetings',meeting);return {meeting};}
     let m=path.match(/^\/api\/projects\/([^/]+)$/); if(method==='PATCH'&&m){const project=await localRead('projects',m[1]);if(!project)throw new Error('找不到這個專案。');Object.assign(project,body,{updatedAt:new Date().toISOString()});await localPut('projects',project);return {project};}
     if(method==='DELETE'&&m)return localDeleteProject(m[1]);
-    m=path.match(/^\/api\/meetings\/([^/]+)$/); if(method==='GET'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');meeting.segments=(await localAll('segments')).filter(x=>x.meetingId===meeting.id).sort((a,b)=>a.timestampMs-b.timestampMs);meeting.captures=(await localAll('captures')).filter(x=>x.meetingId===meeting.id);const audioItems=(await localAll('audio')).filter(x=>x.meetingId===meeting.id||x.id===meeting.id).sort((a,b)=>(a.offsetMs||0)-(b.offsetMs||0));meeting.recordings=audioItems.map(item=>({id:item.id,url:audioObjectURL(item.id,item.blob),bytes:item.blob.size,type:item.blob.type,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||''}));meeting.audio=meeting.recordings.length?meeting.recordings[meeting.recordings.length-1]:null;meeting.recordingChunks=meeting.status==='live'?await localRecordingChunks(meeting.id):[];return {meeting};}
+    m=path.match(/^\/api\/meetings\/([^/]+)$/); if(method==='GET'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');const [segments,captures]=await Promise.all([localAll('segments'),localAll('captures')]);meeting.segments=segments.filter(x=>x.meetingId===meeting.id).sort((a,b)=>a.timestampMs-b.timestampMs);meeting.captures=captures.filter(x=>x.meetingId===meeting.id);meeting.recordings=[];meeting.audio=null;meeting.audioDetailsLoading=true;meeting.recordingChunks=meeting.status==='live'?await localRecordingChunks(meeting.id):[];return {meeting};}
     m=path.match(/^\/api\/segments\/([^/]+)$/); if(method==='PATCH'&&m){const segment=await localRead('segments',m[1]);if(!segment)throw new Error('找不到這段逐字稿。');const text=String(body.text||'').trim();if(!text)throw new Error('逐字稿內容不可空白。');if(text.length>20000)throw new Error('逐字稿內容不可超過 20,000 字。');Object.assign(segment,{text,speaker:String(body.speaker||'').trim().slice(0,120)||'未標記',updatedAt:new Date().toISOString()});await localPut('segments',segment);return {segment};}
     if(method==='PATCH'&&m){const meeting=await localRead('meetings',m[1]);Object.assign(meeting,body,{updatedAt:new Date().toISOString()});if(body.status==='completed')meeting.endsAt=new Date().toISOString();else if(body.status==='live')meeting.endsAt=null;await localPut('meetings',meeting);return {meeting};}
     m=path.match(/^\/api\/meetings\/([^/]+)\/(segments|captures|audio|finish)$/);
@@ -517,15 +517,51 @@
     const liveTranscriptMarkup=(m.status==='live'||streamPending)?`<div class="transcript-live" aria-live="polite"><div class="transcript-live-head"><strong>即時字幕</strong><span id="live-transcription-status">${escapeHtml(state.liveStatus||'載入模型…')}</span></div><p id="transcript-live-draft">${escapeHtml(state.liveDraft||'等待語音…')}</p></div>`:'';
     const transcriptStatus=state.transcriptionMessage||(m.status==='live'?'即時字幕辨識中。':hasSavedRecording&&!m.segments.length?'錄音已保存，尚未產生逐字稿。':'可錄音、補登逐字稿或記錄結論。');
     const captures = m.captures.map((item)=>captureCard(item,isReview)).join('');
-    // Compact microphone verification lives beside device selection and never starts a recorder.
-    const audioControl=$('.recording-device-control',view);
-    if(audioControl){const button=document.createElement('button');button.type='button';button.className='recording-device-refresh recording-device-test';button.dataset.action='test-audio-input';button.textContent='測試';button.setAttribute('aria-label','測試所選麥克風');button.title='短暫測試，不會保存音訊';button.disabled=recorderActive||recorderPaused;$('.recording-device-row',audioControl)?.append(button);}
-    if (m.agenda) { const agenda = document.createElement('section'); agenda.className = 'meeting-agenda surface-card'; agenda.innerHTML = `<strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p>`; $('.meeting-hero',view).after(agenda); }
+    view.innerHTML = `<div class="page meeting-page">
+      <div class="breadcrumb"><a href="#project/${m.projectId}">${escapeHtml(p?.name||'專案')}</a><span>／</span><a href="#meetings">會議</a></div>
+      <header class="meeting-hero surface-card"><div class="meeting-hero-copy"><span class="status-pill ${m.status==='live'?'is-live':m.status==='review'?'warning':m.status==='completed'?'status-done':'status-planning'}">${recordState}</span><h1>${escapeHtml(m.title)}</h1><p>${dateTime(m.startsAt)}　·　${escapeHtml(p?.name||'')}　·　${m.participants?.length||0} 位參與者</p></div><div class="header-actions">${actions}</div></header>
+      ${m.agenda?`<section class="meeting-agenda surface-card"><strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p></section>`:''}
+      ${isReview&&pending.length?`<div class="meeting-review-banner"><div><strong>還有 ${pending.length} 項內容待確認</strong><p>確認待辦後，工作會加入專案追蹤清單。</p></div></div>`:''}
+      <div class="recording-toolbar ${recorderActive?'is-recording':''}">
+        <div class="recording-left"><span class="recording-pill ${recorderActive?'is-live':recorderPaused?'is-paused':''}"><i class="record-dot"></i>${saveFailed?'錄音尚未保存':interrupted?'錄音已中斷':recorderPaused?'錄音已暫停':recorderActive?'錄音中':canContinue?'等待下一段錄音':m.status==='scheduled'?'尚未錄音':m.status==='review'?'錄音已保存':'錄音已封存'}</span><strong class="record-timer" id="record-timer">${durationText(interrupted?(interruptedChunks.at(-1)?.timestampMs||0):(state.elapsed||recordedDuration))}</strong><span class="transcription-state" id="transcription-state">${saveFailed?'此段錄音未能上傳；重試保存前請勿開始下一段。':recorderPaused?'錄音已暫停；按「繼續錄音」即可接續同一段。':interrupted?`頁面重新載入，錄音已中斷；已保存 ${interruptedCount} 個片段。`:canContinue?'上一段已保存；可開始下一段或結束會議。':transcriptStatus}</span></div>
+        <span class="record-helper">${saveFailed?'重試成功後才可續錄或結束會議。':recorderPaused?'暫停期間不計入錄音時間。':interrupted?'已保存的錄音段與逐字稿仍保留，可進入會後整理。':m.status==='live'?'可暫停、保存一段後續錄，或結束會議。':'逐字稿會依錄音時間排序。'}</span>
+        <div class="recording-device-control"><label for="audio-input-device">麥克風</label><div class="recording-device-row"><select id="audio-input-device" aria-label="選擇錄音麥克風" ${recorderActive||recorderPaused?'disabled':''}>${audioInputOptionsMarkup()}</select><button type="button" class="recording-device-refresh" data-action="refresh-audio-inputs" aria-label="重新掃描麥克風" title="重新掃描麥克風" ${recorderActive||recorderPaused?'disabled':''}>↻</button><button type="button" class="recording-device-refresh recording-device-test" data-action="test-audio-input" aria-label="測試所選麥克風" title="短暫測試，不會保存音訊" ${recorderActive||recorderPaused?'disabled':''}>測試</button></div><small id="audio-input-status" role="status" ${state.audioInputError?'':'hidden'}>${escapeHtml(state.audioInputError||state.audioInputStatus)}</small></div>
+      </div>
+      ${interrupted?`<div class="meeting-review-banner"><div><strong>這場會議的錄音工作階段已中斷</strong><p>${interruptedCount?`${pagesMode?'瀏覽器':'本機'}已保存 ${interruptedCount} 個錄音片段。`:m.recordings?.length?'之前保存的錄音段和逐字稿仍保留。':'沒有已保存的錄音片段；既有逐字稿仍保留。'}</p></div></div>`:''}
+      <div class="privacy-notice"><span class="privacy-icon">ⓘ</span><span>錄音與辨識都在此裝置進行。音訊不會上傳。請定期匯出備份。</span></div>
+      <div class="meeting-columns">
+        <section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">MEETING TRANSCRIPT</p><h2 class="section-title">逐字稿 <span id="transcript-count" class="review-count">${m.segments.length}</span></h2><span class="transcript-speaker-note" id="transcript-speaker-note" ${hasUnassignedSpeaker?'':'hidden'}>發言者尚未區分</span></div><span class="meeting-meta">${m.status==='live'?'錄音中':'會議內容'}</span></div>
+          <div class="transcript-scroll" id="transcript-scroll"><div class="transcript-body">${segmentMarkup||`<div class="transcript-empty"><span>◌</span><strong>目前沒有逐字稿</strong><p>可在下方補登逐字稿。</p></div>`}<div id="transcript-live-results"></div></div>${liveTranscriptMarkup}</div>
+          <div class="transcript-resize-grip" id="transcript-resize-grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="逐字稿高度調整分隔條；向下拖曳可放大，向上拖曳可縮小" aria-valuemin="140" aria-valuemax="650" aria-valuenow="${state.transcriptHeightPx||500}" aria-controls="transcript-scroll" title="向下拖曳放大，向上拖曳縮小"><span aria-hidden="true"></span></div>
+          ${hasSavedRecording&&m.status!=='live'&&!streamPending?`<div class="transcript-ai-actions">${button(state.transcriptionBusy?'cancel-transcription':'transcribe-recordings',state.transcriptionBusy?'取消辨識':m.segments.length?'✦ 追加本機辨識':'✦ 產生逐字稿',!m.segments.length,state.transcriptionBusy?'':'')}<span>${escapeHtml(transcriptStatus)}</span></div>`:''}
+          ${m.status==='completed'?'':`<form class="manual-transcript" data-form="manual-transcript"><textarea name="text" aria-label="補登逐字稿" rows="3" placeholder="貼上或補登一段逐字稿…" required></textarea><small class="manual-transcript-hint">Enter 送出 · Shift+Enter 換行</small><div class="manual-transcript-bottom"><input name="speaker" aria-label="發言者" placeholder="發言者（選填）"><button class="button button-secondary button-small">新增逐字稿</button></div></form>`}
+          ${recordingsMarkup?`<div class="recording-footer recording-list">${recordingsMarkup}</div>`:`<div class="recording-footer"><span>${m.audio?`錄音檔已保存 · ${(m.audio.bytes/1024/1024).toFixed(1)} MB`:m.audioDetailsLoading?'正在載入已保存錄音…':'尚未保存錄音'}</span></div>`}
+        </section>
+        <section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">DECISIONS & ACTIONS</p><h2 class="section-title">會議結論 <span class="review-count">${pending.length} 待確認</span></h2></div></div>
+          ${m.status==='live'||m.status==='scheduled'?`<form class="capture-form" data-form="capture"><label class="capture-type-row"><span>快速記錄</span><select name="type" aria-label="結論類型"><option value="action">待辦</option><option value="decision">決議</option><option value="risk">風險</option></select></label><textarea name="text" rows="3" placeholder="記下待辦、決議或需要留意的事項…" required></textarea><div class="capture-form-bottom"><span class="capture-hint">會後可再檢視、編輯與確認。</span><button class="button button-primary button-small">＋ 加入記錄</button></div></form>`:''}
+          <div class="capture-list">${captures||`<div class="review-empty"><span>✳</span><p>會議中記下的結論會顯示在這裡</p></div>`}</div>
+        </section>
+      </div>
+    </div>`;
     fitTranscriptViewport();
     if(!state.audioInputsLoaded)void refreshAudioInputs();
     const jumpAt = sessionStorage.getItem('meeting-jump-at');
     if (jumpAt !== null) { sessionStorage.removeItem('meeting-jump-at'); const rows = $$('.transcript-segment',view); const target = rows.reduce((best,row)=>Math.abs(Number(row.dataset.timestamp)-Number(jumpAt)) < Math.abs(Number(best?.dataset.timestamp ?? Infinity)-Number(jumpAt)) ? row : best,null); if(target) { target.scrollIntoView({block:'center',behavior:'smooth'}); target.classList.add('is-source-target'); setTimeout(()=>target.classList.remove('is-source-target'),2400); } } else scrollTranscriptToLatest();
     if (recorderActive) startTimer(); else stopTimer();
+  }
+  const audioHydratingMeetings=new Set();
+  async function hydrateMeetingAudio(meetingId) {
+    if(!pagesMode||audioHydratingMeetings.has(meetingId))return;
+    audioHydratingMeetings.add(meetingId);
+    try {
+      const items=(await localAll('audio')).filter(item=>item.meetingId===meetingId||item.id===meetingId).sort((a,b)=>(a.offsetMs||0)-(b.offsetMs||0));
+      if(state.meeting?.id!==meetingId)return;
+      state.meeting.recordings=items.map(item=>({id:item.id,url:audioObjectURL(item.id,item.blob),bytes:item.blob.size,type:item.blob.type,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||''}));
+      state.meeting.audio=state.meeting.recordings.at(-1)||null;state.meeting.audioDetailsLoading=false;
+      if(state.route?.page==='meeting'&&state.route.id===meetingId)renderMeeting(state.route);
+    } catch(error) {
+      if(state.meeting?.id===meetingId){state.meeting.audioDetailsLoading=false;state.meeting.audioDetailsError=error.message;if(state.route?.page==='meeting'&&state.route.id===meetingId)renderMeeting(state.route);}
+    } finally {audioHydratingMeetings.delete(meetingId);}
   }
   async function render() {
     state.route = route();
@@ -534,7 +570,7 @@
     view.innerHTML=`<div class="page"><div class="loading-state"><span class="loading-spinner"></span><span>${state.route.page==='meeting'?'正在開啟會議工作區…':'正在載入工作區…'}</span></div></div>`;
     try {
       if (!state.data) await refresh();
-      if (state.route.page==='meeting') { const result = await api(`/api/meetings/${encodeURIComponent(state.route.id)}`); state.meeting = result.meeting; renderMeeting(state.route); }
+      if (state.route.page==='meeting') { const result = await api(`/api/meetings/${encodeURIComponent(state.route.id)}`); state.meeting = result.meeting; renderMeeting(state.route);void hydrateMeetingAudio(state.meeting.id); }
       else { if(state.meeting?.status!=='live') state.meeting = null; if(state.route.page==='project') renderProject(state.route); else if(state.route.page==='work') renderWork(); else if(state.route.page==='meetings') renderMeetings(); else renderHome(); }
       if(state.meeting?.status==='live' && state.route.page!=='meeting') {
         const banner=document.createElement('div'); banner.className='live-session-banner';
