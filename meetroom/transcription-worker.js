@@ -5,6 +5,137 @@ env.useBrowserCache = true;
 
 let transcriber;
 let traditionalizerPromise;
+const STREAM_WINDOW_MS = 12000;
+const STREAM_OVERLAP_MS = 3000;
+const STREAM_HOP_MS = 5000;
+const STREAM_QUEUE_LIMIT_MS = 60000;
+let liveSession = null;
+
+function streamPost(type, fields = {}) {
+  if (liveSession) self.postMessage({ type, sessionId: liveSession.sessionId, ...fields });
+}
+
+function appendFloat32(left, right) {
+  const result = new Float32Array(left.length + right.length);
+  result.set(left); result.set(right, left.length);
+  return result;
+}
+
+function enqueueStreamAudio(data) {
+  if (!liveSession || data.sessionId !== liveSession.sessionId || liveSession.failed) return;
+  const samples = data.samples instanceof Float32Array ? data.samples : new Float32Array(data.samples);
+  if (!samples.length) return;
+  const queuedMs = (liveSession.queuedSamples + samples.length) * 1000 / 16000;
+  if (queuedMs > STREAM_QUEUE_LIMIT_MS) {
+    liveSession.failed = true;
+    streamPost('stream-error', { message: '本機即時辨識速度落後錄音超過 60 秒，已停止即時辨識；錄音仍會繼續保存，會後可再產生完整逐字稿。' });
+    liveSession.queue.length = 0;
+    liveSession.queuedSamples = 0;
+    return;
+  }
+  liveSession.queue.push({ samples, elapsedMs: Number(data.elapsedMs) || 0 });
+  liveSession.queuedSamples += samples.length;
+  void pumpStreamQueue();
+}
+
+async function pumpStreamQueue() {
+  const session = liveSession;
+  if (!session || session.pumping || session.failed) return;
+  session.pumping = true;
+  try {
+    while (liveSession === session && session.queue.length && !session.failed) {
+      const item = session.queue.shift();
+      session.queuedSamples -= item.samples.length;
+      session.audio = appendFloat32(session.audio, item.samples);
+      session.audioEndMs = item.elapsedMs || Math.round(session.audio.length * 1000 / 16000);
+      const base = Math.max(0, session.audioEndMs - STREAM_WINDOW_MS);
+      const startSample = Math.max(0, Math.floor((base - session.audioBaseMs) * 16));
+      const audio = session.audio.slice(startSample);
+      const windowStartMs = session.audioBaseMs + startSample / 16;
+      while (session.audio.length > STREAM_WINDOW_MS * 16) {
+        // Keep enough trailing audio for the next rolling hypothesis and its overlap.
+        const dropSamples = Math.min(session.audio.length - STREAM_WINDOW_MS * 16, STREAM_HOP_MS * 16);
+        session.audio = session.audio.slice(dropSamples);
+        session.audioBaseMs += dropSamples / 16;
+      }
+      if (session.audioEndMs - session.lastInferenceEndMs < STREAM_HOP_MS || audio.length < 16000 * 3) continue;
+      session.lastInferenceEndMs = session.audioEndMs;
+      await inferStreamWindow(session, audio, windowStartMs, session.audioEndMs, false);
+    }
+  } catch (error) {
+    if (liveSession === session) {
+      session.failed = true;
+      streamPost('stream-error', { message: `即時辨識暫停：${error?.message || '模型推論失敗'}。錄音不受影響；會後仍可重新產生逐字稿。` });
+    }
+  } finally {
+    session.pumping = false;
+  }
+}
+
+async function inferStreamWindow(session, audio, windowStartMs, observedThroughMs, flush) {
+  if (liveSession !== session || session.failed) return;
+  const signal = inspectSpeechSignal(audio, 16000);
+  if (!signal.speechLike) {
+    streamPost('stream-partial', { text: '', observedThroughMs, lagMs: Math.max(0, session.audioEndMs - observedThroughMs) });
+    return;
+  }
+  const model = await getTranscriber();
+  const output = await model(audio, {
+    sampling_rate: 16000, language: 'chinese', task: 'transcribe', return_timestamps: true,
+    chunk_length_s: 30, stride_length_s: 5,
+  });
+  if (liveSession !== session) return;
+  const traditionalize = await getTraditionalizer();
+  const rawText = String(output.text || (output.chunks || []).map((chunk) => chunk.text || '').join('')).trim();
+  streamPost('stream-partial', {
+    text: traditionalize ? traditionalize(rawText) : rawText,
+    observedThroughMs,
+    lagMs: Math.max(0, session.audioEndMs - observedThroughMs),
+  });
+
+  const commitBeforeMs = flush ? observedThroughMs : Math.max(session.baseOffsetMs, observedThroughMs - STREAM_OVERLAP_MS);
+  const timedChunks = output.chunks || [];
+  for (const chunk of timedChunks) {
+    const text = String(chunk.text || '').trim();
+    const startSec = Array.isArray(chunk.timestamp) ? Number(chunk.timestamp[0]) : NaN;
+    const rawEndSec = Array.isArray(chunk.timestamp) ? chunk.timestamp[1] : null;
+    // Whisper uses a null end timestamp for the final chunk in some runtimes.
+    // Anchor that tail to the audio we just observed instead of treating null as 0.
+    const endSec = rawEndSec === null || rawEndSec === undefined
+      ? (observedThroughMs - windowStartMs) / 1000
+      : Number(rawEndSec);
+    const absoluteStart = windowStartMs + startSec * 1000;
+    const absoluteEnd = windowStartMs + endSec * 1000;
+    if (!text || !Number.isFinite(absoluteStart) || !Number.isFinite(absoluteEnd)) continue;
+    if (absoluteEnd > commitBeforeMs || absoluteEnd <= session.committedThroughMs) continue;
+    const timestampMs = Math.max(session.baseOffsetMs, Math.round(absoluteStart));
+    const convertedText = traditionalize ? traditionalize(text) : text;
+    streamPost('stream-segment', { recordingId: session.recordingId, segment: { timestampMs, speaker: '未標記', text: convertedText } });
+    session.committedThroughMs = Math.max(session.committedThroughMs, absoluteEnd);
+  }
+  if (flush && rawText && !timedChunks.length) {
+    const timestampMs = Math.max(session.baseOffsetMs, session.committedThroughMs);
+    const text = traditionalize ? traditionalize(rawText) : rawText;
+    streamPost('stream-segment', { recordingId: session.recordingId, segment: { timestampMs, speaker: '未標記', text } });
+    session.committedThroughMs = observedThroughMs;
+  }
+}
+
+async function stopStreamSession(sessionId) {
+  const session = liveSession;
+  if (!session || session.sessionId !== sessionId) return;
+  while (session.pumping) await new Promise((resolve) => setTimeout(resolve, 40));
+  while (session.queue.length && !session.failed) await pumpStreamQueue();
+  if (!session.failed && session.audio.length >= 4000) {
+    try {
+      await inferStreamWindow(session, session.audio, session.audioBaseMs, session.audioEndMs, true);
+    } catch (error) {
+      streamPost('stream-error', { message: `即時逐字稿最後一段未能完成：${error?.message || '推論失敗'}；錄音已保留，可會後重試。` });
+    }
+  }
+  streamPost('stream-complete');
+  liveSession = null;
+}
 
 function inspectSpeechSignal(audio, sampleRate = 16000) {
   if (!(audio instanceof Float32Array) || audio.length < sampleRate / 4) return { speechLike: false, reason: '音訊太短或格式不正確。' };
@@ -78,6 +209,32 @@ async function getTranscriber() {
 }
 
 self.onmessage = async ({ data }) => {
+  if (data?.type === 'stream-start') {
+    if (liveSession) {
+      const oldId = liveSession.sessionId;
+      liveSession.failed = true;
+      liveSession = null;
+      self.postMessage({ type: 'stream-error', sessionId: oldId, message: '上一段即時辨識尚未結束；已切換到新的錄音辨識。' });
+    }
+    liveSession = {
+      sessionId: data.sessionId,
+      meetingId: data.meetingId,
+      recordingId: data.recordingId,
+      baseOffsetMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      audioBaseMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      audioEndMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      audio: new Float32Array(0),
+      queue: [],
+      queuedSamples: 0,
+      committedThroughMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      lastInferenceEndMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      pumping: false,
+      failed: false,
+    };
+    return;
+  }
+  if (data?.type === 'stream-audio') { enqueueStreamAudio(data); return; }
+  if (data?.type === 'stream-stop') { await stopStreamSession(data.sessionId); return; }
   if (data?.type !== 'transcribe') return;
   try {
     const signal = inspectSpeechSignal(data.audio, 16000);
