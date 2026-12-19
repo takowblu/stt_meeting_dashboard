@@ -196,13 +196,18 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .transcript-resize-grip:hover span, .transcript-resize-grip:focus-visible span { width: 46px; background: #b35c41; }
 .transcript-resize-grip:focus-visible { outline: 2px solid #b35c41; border-radius: 5px; }
 
-/* Let users choose an internal or external recording input. */
-.recording-toolbar { flex-wrap: wrap; }
-.recording-device-control { display: grid; grid-template-columns: auto minmax(180px,1fr) auto; align-items: center; gap: 6px 9px; flex: 1 1 100%; padding-top: 9px; border-top: 1px solid var(--line); }
-.recording-device-control label { color: var(--ink-soft); font-size: 9px; font-weight: 700; }
-.recording-device-row { display: flex; min-width: 0; gap: 6px; }
-.recording-device-row select { min-width: 0; min-height: 32px; flex: 1; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; font: inherit; font-size: 10px; }
-.recording-device-row button { min-height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink-soft); background: #fff; font: inherit; font-size: 9px; cursor: pointer; }
+/* Keep microphone selection available in the recording toolbar without taking a full row. */
+.recording-toolbar { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px 14px; }
+.recording-left { grid-column: 1; grid-row: 1; min-width: 0; }
+.recording-device-control { position: relative; display: flex; align-items: center; gap: 7px; grid-column: 2; grid-row: 1; justify-self: end; }
+.recording-device-control label { color: var(--ink-soft); font-size: 9px; font-weight: 700; white-space: nowrap; }
+.recording-device-row { display: flex; align-items: center; min-width: 0; gap: 5px; }
+.recording-device-row select { width: clamp(155px, 21vw, 245px); min-width: 0; min-height: 31px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; font: inherit; font-size: 9px; }
+.recording-device-row button { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto; padding: 0; border: 1px solid var(--line); border-radius: 7px; color: var(--ink-soft); background: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
+.recording-device-row button:hover:not(:disabled) { border-color: #d5b1a2; color: #a95339; background: #fcf6f2; }
 .recording-device-row button:disabled, .recording-device-row select:disabled { opacity: .6; cursor: not-allowed; }
-.recording-device-control small { grid-column: 2 / -1; color: var(--ink-muted); font-size: 9px; line-height: 1.45; }
-@media (max-width: 650px) { .recording-device-control { grid-template-columns: 1fr; gap: 5px; } .recording-device-control small { grid-column: 1; } .recording-left { flex-wrap: wrap; } .record-helper { max-width: none; } }
+.recording-device-control small { position: absolute; z-index: 2; top: calc(100% + 5px); right: 0; width: min(330px, 80vw); padding: 7px 9px; border: 1px solid #efd4cb; border-radius: 7px; color: #8f4634; background: #fff8f4; box-shadow: 0 5px 18px rgba(61,40,30,.09); font-size: 9px; line-height: 1.45; }
+.recording-device-control small[hidden] { display: none; }
+.record-helper { grid-column: 1 / -1; grid-row: 2; justify-self: end; max-width: 100%; text-align: right; }
+@media (max-width: 800px) { .recording-toolbar { grid-template-columns: minmax(0,1fr); } .recording-left { grid-column: 1; grid-row: 1; flex-wrap: wrap; } .recording-device-control { grid-column: 1; grid-row: 2; justify-self: start; } .record-helper { grid-column: 1; grid-row: 3; justify-self: start; text-align: left; } }
+@media (max-width: 450px) { .recording-device-control { width: 100%; } .recording-device-row { flex: 1; } .recording-device-row select { width: 100%; } }
