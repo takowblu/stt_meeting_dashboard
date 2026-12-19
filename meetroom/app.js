@@ -157,7 +157,7 @@
 
   const pagesMode = location.hostname.endsWith('github.io');
   const browserAudioUrls = new Map();
-  let idbPromise, recordingDbPromise, renderSequence=0, ignoreNextHashChange=false;
+  let idbPromise, recordingDbPromise, ignoreNextHashChange=false;
   function openLocalDB() {
     if (idbPromise) return idbPromise;
     idbPromise = new Promise((resolve,reject)=>{
@@ -528,13 +528,12 @@
     if (recorderActive) startTimer(); else stopTimer();
   }
   async function render() {
-    const renderId=++renderSequence;
     state.route = route();
     $$('.nav-item[data-nav]').forEach((el)=>el.classList.toggle('is-active',el.dataset.nav===state.route.page || (el.dataset.nav==='project' && state.route.page==='project')));
     view.setAttribute('aria-busy','true');
+    view.innerHTML=`<div class="page"><div class="loading-state"><span class="loading-spinner"></span><span>${state.route.page==='meeting'?'正在開啟會議工作區…':'正在載入工作區…'}</span></div></div>`;
     try {
       if (!state.data) await refresh();
-      if(renderId!==renderSequence)return;
       if (state.route.page==='meeting') { const result = await api(`/api/meetings/${encodeURIComponent(state.route.id)}`); state.meeting = result.meeting; renderMeeting(state.route); }
       else { if(state.meeting?.status!=='live') state.meeting = null; if(state.route.page==='project') renderProject(state.route); else if(state.route.page==='work') renderWork(); else if(state.route.page==='meetings') renderMeetings(); else renderHome(); }
       if(state.meeting?.status==='live' && state.route.page!=='meeting') {
@@ -542,8 +541,8 @@
         banner.innerHTML=`<span class="record-dot"></span><strong>會議錄音進行中</strong><span>${escapeHtml(state.meeting.title)}</span><button class="button button-primary button-small" data-action="return-live">返回會議工作區</button>`;
         view.prepend(banner);
       }
-    } catch (error) { if(renderId===renderSequence)view.innerHTML = `<div class="page"><div class="error-state"><span class="error-icon">!</span><h1>工作區暫時無法載入</h1><p>${escapeHtml(error.message)}</p><button class="button button-primary" data-action="retry">重新載入</button></div></div>`; }
-    finally { if(renderId===renderSequence)view.setAttribute('aria-busy','false'); }
+    } catch (error) { view.innerHTML = `<div class="page"><div class="error-state"><span class="error-icon">!</span><h1>工作區暫時無法載入</h1><p>${escapeHtml(error.message)}</p><button class="button button-primary" data-action="retry">重新載入</button></div></div>`; }
+    finally { view.setAttribute('aria-busy','false'); }
   }
   async function navigateTo(hash) {
     const destination=hash.startsWith('#')?hash:`#${hash}`;
