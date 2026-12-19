@@ -174,9 +174,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 /* Transcript height follows the available viewport; use the divider to resize. */
 .transcript-scroll { height: min(500px, 45vh); min-height: 140px; max-height: 650px; overflow-y: auto; resize: none; }
 .transcript-segment { grid-template-columns: 43px minmax(0,1fr); align-items: baseline; }
+.transcript-segment-content { min-width: 0; }
+.transcript-segment-view { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.transcript-segment-view[hidden], .transcript-edit-form[hidden] { display: none !important; }
 .transcript-segment-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-width: 0; }
 .transcript-speaker { display: inline; flex: 0 0 auto; margin: 0; }
 .transcript-text { min-width: 0; flex: 1 1 260px; }
+.transcript-edit-button { flex: 0 0 auto; padding: 1px 3px; border: 0; color: #a2674e; background: transparent; font-size: 9px; cursor: pointer; opacity: .72; }
+.transcript-edit-button:hover, .transcript-edit-button:focus-visible { opacity: 1; text-decoration: underline; }
+.transcript-edit-form { display: grid; gap: 6px; padding-top: 5px; }
+.transcript-edit-form textarea { width: 100%; min-height: 54px; resize: vertical; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; font: inherit; font-size: 10px; line-height: 1.6; }
+.transcript-edit-actions { display: flex; align-items: center; gap: 7px; }
+.transcript-edit-actions input { min-width: 0; min-height: 30px; flex: 1; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: 10px; }
+.transcript-edit-actions .button { min-height: 30px; }
+.manual-transcript-hint { margin-top: -4px; color: var(--ink-muted); font-size: 9px; }
 .transcript-speaker-note { display: block; margin-top: 4px; color: var(--ink-muted); font-size: 9px; }
 .transcript-speaker-note[hidden] { display: none; }
 .transcript-resize-grip { height: 26px; margin: -1px 0 5px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--ink-muted); font-size: 9px; cursor: ns-resize; touch-action: none; user-select: none; outline-offset: 1px; }
