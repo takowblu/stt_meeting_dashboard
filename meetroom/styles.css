@@ -160,3 +160,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .first-run-guide ol { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 24px; padding-left:20px; margin:6px 0; }
 .first-run-guide p { margin:7px 0 0; color:var(--ink-muted); font-size:10px; }
 @media (max-width:650px) { .first-run-guide ol { grid-template-columns:1fr; gap:2px; } .first-run-guide { padding:14px 16px; } }
+
+/* Keep live transcription guidance quiet so the spoken words stay primary. */
+.transcript-live { margin: 8px 0 12px; padding: 9px 12px; border: 0; border-left: 2px solid #bfd7cc; border-radius: 0 8px 8px 0; background: #f7faf8; }
+.transcript-live-head { align-items: center; }
+.transcript-live-head span { padding: 2px 7px; border-radius: 99px; color: #718078; background: #e9f0ec; }
+.transcript-live p { min-height: 0; margin-top: 5px; font-size: 10px; line-height: 1.65; }
+.transcript-support-note { padding: 7px 14px; border-color: #eee7dc; color: #817665; background: #faf8f4; font-size: 9px; line-height: 1.5; }
+.privacy-notice { align-items: center; padding: 7px 11px; margin-bottom: 12px; font-size: 9px; line-height: 1.4; }

@@ -8,7 +8,6 @@ let traditionalizerPromise;
 const STREAM_WINDOW_MS = 12000;
 const STREAM_OVERLAP_MS = 3000;
 const STREAM_HOP_MS = 5000;
-const STREAM_QUEUE_LIMIT_MS = 60000;
 let liveSession = null;
 
 function streamPost(type, fields = {}) {
@@ -25,17 +24,16 @@ function enqueueStreamAudio(data) {
   if (!liveSession || data.sessionId !== liveSession.sessionId || liveSession.failed) return;
   const samples = data.samples instanceof Float32Array ? data.samples : new Float32Array(data.samples);
   if (!samples.length) return;
-  const queuedMs = (liveSession.queuedSamples + samples.length) * 1000 / 16000;
-  if (queuedMs > STREAM_QUEUE_LIMIT_MS) {
-    liveSession.failed = true;
-    streamPost('stream-error', { message: '本機即時辨識速度落後錄音超過 60 秒，已停止即時辨識；錄音仍會繼續保存，會後可再產生完整逐字稿。' });
-    liveSession.queue.length = 0;
-    liveSession.queuedSamples = 0;
-    return;
+  const session = liveSession;
+  session.audio = appendFloat32(session.audio, samples);
+  session.audioEndMs = Number(data.elapsedMs) || session.audioBaseMs + session.audio.length * 1000 / 16000;
+  if (session.audio.length > STREAM_WINDOW_MS * 16) {
+    const dropSamples = session.audio.length - STREAM_WINDOW_MS * 16;
+    session.audio = session.audio.slice(dropSamples);
+    session.audioBaseMs += dropSamples / 16;
+    if (session.audioBaseMs > session.committedThroughMs + STREAM_OVERLAP_MS) session.coverageGap = true;
   }
-  liveSession.queue.push({ samples, elapsedMs: Number(data.elapsedMs) || 0 });
-  liveSession.queuedSamples += samples.length;
-  void pumpStreamQueue();
+  if (session.audioEndMs - session.lastInferenceEndMs >= STREAM_HOP_MS) void pumpStreamQueue();
 }
 
 async function pumpStreamQueue() {
@@ -43,24 +41,14 @@ async function pumpStreamQueue() {
   if (!session || session.pumping || session.failed) return;
   session.pumping = true;
   try {
-    while (liveSession === session && session.queue.length && !session.failed) {
-      const item = session.queue.shift();
-      session.queuedSamples -= item.samples.length;
-      session.audio = appendFloat32(session.audio, item.samples);
-      session.audioEndMs = item.elapsedMs || Math.round(session.audio.length * 1000 / 16000);
-      const base = Math.max(0, session.audioEndMs - STREAM_WINDOW_MS);
-      const startSample = Math.max(0, Math.floor((base - session.audioBaseMs) * 16));
-      const audio = session.audio.slice(startSample);
-      const windowStartMs = session.audioBaseMs + startSample / 16;
-      while (session.audio.length > STREAM_WINDOW_MS * 16) {
-        // Keep enough trailing audio for the next rolling hypothesis and its overlap.
-        const dropSamples = Math.min(session.audio.length - STREAM_WINDOW_MS * 16, STREAM_HOP_MS * 16);
-        session.audio = session.audio.slice(dropSamples);
-        session.audioBaseMs += dropSamples / 16;
-      }
-      if (session.audioEndMs - session.lastInferenceEndMs < STREAM_HOP_MS || audio.length < 16000 * 3) continue;
-      session.lastInferenceEndMs = session.audioEndMs;
-      await inferStreamWindow(session, audio, windowStartMs, session.audioEndMs, false);
+    while (liveSession === session && !session.failed) {
+      const observedThroughMs = session.audioEndMs;
+      if (observedThroughMs - session.lastInferenceEndMs < STREAM_HOP_MS || session.audio.length < 16000 * 3) break;
+      const audio = session.audio.slice();
+      const windowStartMs = session.audioBaseMs;
+      session.lastInferenceEndMs = observedThroughMs;
+      streamPost('stream-progress', { observedThroughMs });
+      await inferStreamWindow(session, audio, windowStartMs, observedThroughMs, false);
     }
   } catch (error) {
     if (liveSession === session) {
@@ -69,6 +57,11 @@ async function pumpStreamQueue() {
     }
   } finally {
     session.pumping = false;
+    // Audio may arrive between the loop's final check and this flag reset.
+    // Recheck so that edge timing cannot leave the stream idle until the next hop.
+    if (liveSession === session && !session.failed && session.audioEndMs - session.lastInferenceEndMs >= STREAM_HOP_MS) {
+      void pumpStreamQueue();
+    }
   }
 }
 
@@ -125,7 +118,6 @@ async function stopStreamSession(sessionId) {
   const session = liveSession;
   if (!session || session.sessionId !== sessionId) return;
   while (session.pumping) await new Promise((resolve) => setTimeout(resolve, 40));
-  while (session.queue.length && !session.failed) await pumpStreamQueue();
   if (!session.failed && session.audio.length >= 4000) {
     try {
       await inferStreamWindow(session, session.audio, session.audioBaseMs, session.audioEndMs, true);
@@ -133,7 +125,7 @@ async function stopStreamSession(sessionId) {
       streamPost('stream-error', { message: `即時逐字稿最後一段未能完成：${error?.message || '推論失敗'}；錄音已保留，可會後重試。` });
     }
   }
-  streamPost('stream-complete');
+  streamPost('stream-complete', { coverageGap: session.coverageGap });
   liveSession = null;
 }
 
@@ -224,10 +216,9 @@ self.onmessage = async ({ data }) => {
       audioBaseMs: Math.max(0, Number(data.baseOffsetMs) || 0),
       audioEndMs: Math.max(0, Number(data.baseOffsetMs) || 0),
       audio: new Float32Array(0),
-      queue: [],
-      queuedSamples: 0,
       committedThroughMs: Math.max(0, Number(data.baseOffsetMs) || 0),
       lastInferenceEndMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      coverageGap: false,
       pumping: false,
       failed: false,
     };
