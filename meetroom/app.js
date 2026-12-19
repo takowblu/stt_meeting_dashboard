@@ -157,7 +157,7 @@
 
   const pagesMode = location.hostname.endsWith('github.io');
   const browserAudioUrls = new Map();
-  let idbPromise, recordingDbPromise;
+  let idbPromise, recordingDbPromise, renderSequence=0, ignoreNextHashChange=false;
   function openLocalDB() {
     if (idbPromise) return idbPromise;
     idbPromise = new Promise((resolve,reject)=>{
@@ -528,11 +528,13 @@
     if (recorderActive) startTimer(); else stopTimer();
   }
   async function render() {
+    const renderId=++renderSequence;
     state.route = route();
     $$('.nav-item[data-nav]').forEach((el)=>el.classList.toggle('is-active',el.dataset.nav===state.route.page || (el.dataset.nav==='project' && state.route.page==='project')));
     view.setAttribute('aria-busy','true');
     try {
       if (!state.data) await refresh();
+      if(renderId!==renderSequence)return;
       if (state.route.page==='meeting') { const result = await api(`/api/meetings/${encodeURIComponent(state.route.id)}`); state.meeting = result.meeting; renderMeeting(state.route); }
       else { if(state.meeting?.status!=='live') state.meeting = null; if(state.route.page==='project') renderProject(state.route); else if(state.route.page==='work') renderWork(); else if(state.route.page==='meetings') renderMeetings(); else renderHome(); }
       if(state.meeting?.status==='live' && state.route.page!=='meeting') {
@@ -540,8 +542,13 @@
         banner.innerHTML=`<span class="record-dot"></span><strong>會議錄音進行中</strong><span>${escapeHtml(state.meeting.title)}</span><button class="button button-primary button-small" data-action="return-live">返回會議工作區</button>`;
         view.prepend(banner);
       }
-    } catch (error) { view.innerHTML = `<div class="page"><div class="error-state"><span class="error-icon">!</span><h1>工作區暫時無法載入</h1><p>${escapeHtml(error.message)}</p><button class="button button-primary" data-action="retry">重新載入</button></div></div>`; }
-    finally { view.setAttribute('aria-busy','false'); }
+    } catch (error) { if(renderId===renderSequence)view.innerHTML = `<div class="page"><div class="error-state"><span class="error-icon">!</span><h1>工作區暫時無法載入</h1><p>${escapeHtml(error.message)}</p><button class="button button-primary" data-action="retry">重新載入</button></div></div>`; }
+    finally { if(renderId===renderSequence)view.setAttribute('aria-busy','false'); }
+  }
+  async function navigateTo(hash) {
+    const destination=hash.startsWith('#')?hash:`#${hash}`;
+    if(location.hash!==destination){ignoreNextHashChange=true;location.hash=destination;}
+    await render();
   }
   function openModal(title, subtitle, content, submitLabel = '儲存', kind = '') {
     modalRoot.innerHTML = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><div><h2 id="modal-title">${title}</h2><p>${subtitle}</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="關閉">×</button></header><form data-form="modal" data-modal-kind="${kind}"><div class="modal-body">${content}</div><footer class="modal-footer"><button type="button" class="button button-secondary" data-action="close-modal">取消</button><button type="submit" class="button button-primary">${submitLabel}</button></footer></form></section></div>`;
@@ -831,7 +838,7 @@
     if(action==='transcribe-recordings') { await transcribeMeetingRecordings(); return; }
     if(action==='cancel-transcription') { state.transcriptionWorker?.terminate();state.transcriptionWorker=null;state.decodedTranscriptionAudio=null;state.transcriptionBusy=false;state.transcriptionMessage='';await render();toast('已取消逐字稿辨識。');return; }
     if(action==='toggle-menu') { $('.sidebar').classList.toggle('is-open'); return; }
-    if(action==='return-live') { location.hash=`#meeting/${state.meeting.id}`; return; }
+    if(action==='return-live') { await navigateTo(`#meeting/${state.meeting.id}`); return; }
     if(action==='close-modal') { if(target.classList.contains('modal-backdrop') && target!==target.closest('.modal-card') || target.classList.contains('modal-close') || target.closest('[data-action="close-modal"]')) modalRoot.innerHTML=''; return; }
     if(action==='new-project') return newProjectModal();
     if(action==='edit-project') return editProjectModal(project(id)||project(state.route?.id));
@@ -839,8 +846,8 @@
     if(action==='set-task-filter') { const scope=target.dataset.scope, filter=target.dataset.filter; if(['all','todo','in_progress','done'].includes(filter)&&['work','projectWork'].includes(scope)){state.filters[scope]=filter;await render();} return; }
     if(action==='new-meeting') return newMeetingModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
     if(action==='new-task') return newTaskModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
-    if(action==='open-project') { location.hash=`#project/${id}`; return; }
-    if(action==='open-meeting') { if(target.dataset.at) sessionStorage.setItem('meeting-jump-at',target.dataset.at); location.hash=`#meeting/${id}`; return; }
+    if(action==='open-project') { await navigateTo(`#project/${id}`); return; }
+    if(action==='open-meeting') { if(target.dataset.at) sessionStorage.setItem('meeting-jump-at',target.dataset.at); await navigateTo(`#meeting/${id}`); return; }
     if(action==='edit-transcript-segment') { const row=target.closest('.transcript-segment');if(!row)return;$('.transcript-segment-view',row).hidden=true;const form=$('.transcript-edit-form',row);form.hidden=false;$('textarea[name="text"]',form)?.focus();return; }
     if(action==='cancel-transcript-edit') { const row=target.closest('.transcript-segment');if(!row)return;$('.transcript-edit-form',row).hidden=true;$('.transcript-segment-view',row).hidden=false;return; }
     if(action==='start-recording') { await beginMeeting(); return; }
@@ -897,6 +904,6 @@
       if(form.dataset.form==='edit-transcript-segment') { await api(`/api/segments/${encodeURIComponent(form.dataset.id)}`,{method:'PATCH',body:json({text:data.text,speaker:data.speaker})}); state.data=null; await render(); toast('逐字稿修正已儲存'); return; }
     } catch(error) { toast(error.message,true); }
   });
-  window.addEventListener('hashchange',()=>{ state.data=null; render(); });
+  window.addEventListener('hashchange',()=>{ if(ignoreNextHashChange){ignoreNextHashChange=false;return;} void render(); });
   render();
 })();
