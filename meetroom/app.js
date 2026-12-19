@@ -267,9 +267,10 @@
     if(method==='POST'&&path==='/api/meetings'){const meeting={id:uuid(),projectId:body.projectId,title:body.title,agenda:body.agenda||'',participants:body.participants||[],status:'scheduled',startsAt:new Date().toISOString(),createdAt:new Date().toISOString()};await localPut('meetings',meeting);return {meeting};}
     let m=path.match(/^\/api\/projects\/([^/]+)$/); if(method==='PATCH'&&m){const project=await localRead('projects',m[1]);if(!project)throw new Error('找不到這個專案。');Object.assign(project,body,{updatedAt:new Date().toISOString()});await localPut('projects',project);return {project};}
     if(method==='DELETE'&&m)return localDeleteProject(m[1]);
-    m=path.match(/^\/api\/meetings\/([^/]+)$/); if(method==='GET'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');const [segments,captures]=await Promise.all([localAll('segments'),localAll('captures')]);meeting.segments=segments.filter(x=>x.meetingId===meeting.id).sort((a,b)=>a.timestampMs-b.timestampMs);meeting.captures=captures.filter(x=>x.meetingId===meeting.id);meeting.recordings=[];meeting.audio=null;meeting.audioDetailsLoading=true;meeting.recordingChunks=meeting.status==='live'?await localRecordingChunks(meeting.id):[];return {meeting};}
+    m=path.match(/^\/api\/meetings\/([^/]+)$/);
+    if(method==='GET'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');const [segments,captures]=await Promise.all([localAll('segments'),localAll('captures')]);meeting.segments=segments.filter(x=>x.meetingId===meeting.id).sort((a,b)=>a.timestampMs-b.timestampMs);meeting.captures=captures.filter(x=>x.meetingId===meeting.id);meeting.recordings=[];meeting.audio=null;meeting.audioDetailsLoading=true;meeting.recordingChunks=meeting.status==='live'?await localRecordingChunks(meeting.id):[];return {meeting};}
+    if(method==='PATCH'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');Object.assign(meeting,body,{updatedAt:new Date().toISOString()});if(body.status==='completed'||body.status==='review')meeting.endsAt=new Date().toISOString();else if(body.status==='live')meeting.endsAt=null;await localPut('meetings',meeting);return {meeting};}
     m=path.match(/^\/api\/segments\/([^/]+)$/); if(method==='PATCH'&&m){const segment=await localRead('segments',m[1]);if(!segment)throw new Error('找不到這段逐字稿。');const text=String(body.text||'').trim();if(!text)throw new Error('逐字稿內容不可空白。');if(text.length>20000)throw new Error('逐字稿內容不可超過 20,000 字。');Object.assign(segment,{text,speaker:String(body.speaker||'').trim().slice(0,120)||'未標記',updatedAt:new Date().toISOString()});await localPut('segments',segment);return {segment};}
-    if(method==='PATCH'&&m){const meeting=await localRead('meetings',m[1]);Object.assign(meeting,body,{updatedAt:new Date().toISOString()});if(body.status==='completed')meeting.endsAt=new Date().toISOString();else if(body.status==='live')meeting.endsAt=null;await localPut('meetings',meeting);return {meeting};}
     m=path.match(/^\/api\/meetings\/([^/]+)\/(segments|captures|audio|finish)$/);
     if(m){const [,meetingId,kind]=m;
       if(kind==='segments'&&method==='POST'){const segment={id:uuid(),meetingId,...body,createdAt:new Date().toISOString()};await localPut('segments',segment);return {segment};}
@@ -502,6 +503,7 @@
   function renderMeeting(r) {
     const m = state.meeting;
     if (!m) { view.innerHTML = `<div class="page"><div class="loading-state"><span class="loading-spinner"></span><span>正在載入會議…</span></div></div>`; return; }
+    if(!state.audioInputDeviceId){const savedDevice=loadAudioInputDevice();if(savedDevice){state.audioInputDeviceId=savedDevice;state.audioInputLabel=loadAudioInputLabel();}}
     const p = project(m.projectId), isReview = m.status==='review' || m.status==='completed', pending = m.captures.filter((c)=>c.status==='pending');
     if(state.transcriptionMeetingId!==m.id){state.transcriptionMeetingId=m.id;state.transcriptionMessage='';}
     const hasSavedRecording=!!(m.recordings?.length||m.audio);
@@ -744,12 +746,14 @@
   }
   async function startRecordingSession() {
     const m=state.meeting; if(!m)return false;
+    let preferredInputId=state.audioInputDeviceId,preferredInputLabel=state.audioInputLabel;
     const previousStatus=m.status;let reopenedMeeting=false;
     state.chunks=[];state.chunkSequence=0;state.chunkPersist=Promise.resolve();state.chunkSaveError=null;state.sessionOffset=state.elapsed;state.runOffset=state.elapsed;
     try {
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此瀏覽器不支援錄音');
       if(pagesMode) await clearLocalRecordingChunks(m.id);
       state.stream = await openSelectedAudioInput();
+      preferredInputId=state.audioInputDeviceId||preferredInputId;preferredInputLabel=state.audioInputLabel||preferredInputLabel;
       state.audioInputError='';void refreshAudioInputs();
       const type = ['audio/webm;codecs=opus','audio/webm','audio/mp4'].find((t)=>window.MediaRecorder && MediaRecorder.isTypeSupported(t));
       state.recorder = new MediaRecorder(state.stream, type ? {mimeType:type} : undefined);
@@ -766,6 +770,7 @@
       if(reopenedMeeting) { try { await api(`/api/meetings/${m.id}`,{method:'PATCH',body:json({status:previousStatus})});m.status=previousStatus; } catch {} }
       stopStreamTracks(); state.recorder=null;
       state.startedAt=0;state.canContinueRecording=m.status==='live';
+      if(preferredInputId){state.audioInputDeviceId=preferredInputId;state.audioInputLabel=preferredInputLabel;try{localStorage.setItem('meetroom:audio-input-device',preferredInputId);if(preferredInputLabel)localStorage.setItem('meetroom:audio-input-label',preferredInputLabel);}catch{}}
       const selectedDevice=state.audioInputDeviceId;
       const unavailableSelected=!!selectedDevice&&(error.name==='NotFoundError'||error.name==='OverconstrainedError');
       if(unavailableSelected){state.audioInputError='所選麥克風目前不可用，已保留您的裝置選擇。請確認外接設備已連接，再按「重新掃描麥克風」。';}
