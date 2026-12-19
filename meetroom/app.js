@@ -118,7 +118,7 @@
     let m=path.match(/^\/api\/projects\/([^/]+)$/); if(method==='PATCH'&&m){const project=await localRead('projects',m[1]);if(!project)throw new Error('找不到這個專案。');Object.assign(project,body,{updatedAt:new Date().toISOString()});await localPut('projects',project);return {project};}
     if(method==='DELETE'&&m)return localDeleteProject(m[1]);
     m=path.match(/^\/api\/meetings\/([^/]+)$/); if(method==='GET'&&m){const meeting=await localRead('meetings',m[1]);if(!meeting)throw new Error('找不到這場會議。');meeting.segments=(await localAll('segments')).filter(x=>x.meetingId===meeting.id).sort((a,b)=>a.timestampMs-b.timestampMs);meeting.captures=(await localAll('captures')).filter(x=>x.meetingId===meeting.id);const audioItems=(await localAll('audio')).filter(x=>x.meetingId===meeting.id||x.id===meeting.id).sort((a,b)=>(a.offsetMs||0)-(b.offsetMs||0));meeting.recordings=audioItems.map(item=>({id:item.id,url:audioObjectURL(item.id,item.blob),bytes:item.blob.size,type:item.blob.type,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||''}));meeting.audio=meeting.recordings.length?meeting.recordings[meeting.recordings.length-1]:null;meeting.recordingChunks=meeting.status==='live'?await localRecordingChunks(meeting.id):[];return {meeting};}
-    if(method==='PATCH'&&m){const meeting=await localRead('meetings',m[1]);Object.assign(meeting,body,{updatedAt:new Date().toISOString()});if(body.status==='completed')meeting.endsAt=new Date().toISOString();await localPut('meetings',meeting);return {meeting};}
+    if(method==='PATCH'&&m){const meeting=await localRead('meetings',m[1]);Object.assign(meeting,body,{updatedAt:new Date().toISOString()});if(body.status==='completed')meeting.endsAt=new Date().toISOString();else if(body.status==='live')meeting.endsAt=null;await localPut('meetings',meeting);return {meeting};}
     m=path.match(/^\/api\/meetings\/([^/]+)\/(segments|captures|audio|finish)$/);
     if(m){const [,meetingId,kind]=m;
       if(kind==='segments'&&method==='POST'){const segment={id:uuid(),meetingId,...body,createdAt:new Date().toISOString()};await localPut('segments',segment);return {segment};}
@@ -355,7 +355,7 @@
     if(state.transcriptionMeetingId!==m.id){state.transcriptionMeetingId=m.id;state.transcriptionMessage='';}
     const hasSavedRecording=!!(m.recordings?.length||m.audio);
     const recorderPaused=m.status==='live'&&state.recorder?.state==='paused', recorderActive=m.status==='live'&&state.recorder?.state==='recording', saveFailed=m.status==='live'&&!!state.pendingAudio, canContinue=m.status==='live'&&!state.recorder&&!state.pendingAudio&&state.canContinueRecording, interrupted=m.status==='live'&&!state.recorder&&!state.pendingAudio&&!canContinue, interruptedChunks=m.recordingChunks||[], interruptedCount=pagesMode?interruptedChunks.length:Number(m.audioRecovery?.chunks||0);
-    const actions = m.status==='scheduled' ? button('start-recording','● 開始錄音',true)+button('finish-text-meeting','以文字記錄完成') : m.status==='live' ? saveFailed ? button('retry-save-recording','重試保存此段',true)+button('finish-meeting','保存後結束會議') : interrupted ? button('recover-recording',interruptedCount?'保存已錄片段並進入整理':'錄音中斷，進入會後整理',true) : recorderPaused ? button('resume-recording','▶ 繼續錄音',true)+button('finish-meeting','保存片段並結束會議') : recorderActive ? button('pause-recording','Ⅱ 暫停錄音')+button('save-recording-segment','保存此段，稍後續錄')+button('finish-meeting','結束會議並保存') : canContinue ? button('continue-recording','● 開始下一段錄音',true)+button('finish-meeting','結束會議') : '' : m.status==='review' ? button('complete-meeting','完成整理',true, pending.length?'disabled':'') : '';
+    const actions = m.status==='scheduled' ? button('start-recording','● 開始錄音',true)+button('finish-text-meeting','以文字記錄完成') : m.status==='live' ? saveFailed ? button('retry-save-recording','重試保存此段',true)+button('finish-meeting','保存後結束會議') : interrupted ? button('recover-recording',interruptedCount?'保存已錄片段並進入整理':'錄音中斷，進入會後整理',true) : recorderPaused ? button('resume-recording','▶ 繼續錄音',true)+button('finish-meeting','保存片段並結束會議') : recorderActive ? button('pause-recording','Ⅱ 暫停錄音')+button('save-recording-segment','保存此段，稍後續錄')+button('finish-meeting','結束會議並保存') : canContinue ? button('continue-recording','● 開始下一段錄音',true)+button('finish-meeting','結束會議') : '' : m.status==='review' ? button('start-recording','＋ 新增錄音',true)+button('complete-meeting','完成整理',false,pending.length?'disabled':'') : m.status==='completed' ? button('start-recording','＋ 新增錄音',true) : '';
     const recordState = saveFailed ? '錄音尚未保存' : recorderPaused ? '錄音已暫停' : interrupted ? '錄音已中斷' : recorderActive ? '錄音進行中' : canContinue ? '等待下一段錄音' : m.status==='live' ? '會議進行中' : m.status==='review' ? '會後整理' : m.status==='completed' ? '已完成' : '準備開始';
     const segmentMarkup = m.segments.map((seg)=>`<article class="transcript-segment" data-timestamp="${seg.timestampMs}"><span class="transcript-time">${durationText(seg.timestampMs)}</span><div><strong class="transcript-speaker">${escapeHtml(seg.speaker)}</strong><p class="transcript-text">${escapeHtml(seg.text)}</p></div></article>`).join('');
     const recordingsMarkup = (m.recordings||[]).map((item,index)=>`<div class="recording-item"><span>錄音 ${index+1} · ${durationText(item.durationMs||0)} · ${(item.bytes/1024/1024).toFixed(1)} MB</span><a class="text-link" href="${item.url}" target="_blank" rel="noreferrer">播放 ↗</a></div>`).join('');
@@ -435,6 +435,7 @@
   }
   async function startRecordingSession() {
     const m=state.meeting; if(!m)return false;
+    const previousStatus=m.status;let reopenedMeeting=false;
     state.chunks=[];state.chunkSequence=0;state.chunkPersist=Promise.resolve();state.chunkSaveError=null;state.sessionOffset=state.elapsed;state.runOffset=state.elapsed;
     try {
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此瀏覽器不支援錄音');
@@ -442,12 +443,14 @@
       state.stream = await navigator.mediaDevices.getUserMedia({audio:true});
       const type = ['audio/webm;codecs=opus','audio/webm','audio/mp4'].find((t)=>window.MediaRecorder && MediaRecorder.isTypeSupported(t));
       state.recorder = new MediaRecorder(state.stream, type ? {mimeType:type} : undefined);
+      if(previousStatus!=='live') { await api(`/api/meetings/${m.id}`,{method:'PATCH',body:json({status:'live'})});m.status='live';m.endsAt=null;reopenedMeeting=true; }
       state.unexpectedEndHandled=false;
       state.stream.getAudioTracks().forEach((track)=>track.addEventListener('ended',()=>handleUnexpectedRecordingEnd(state.recorder,'麥克風連線中斷'),{once:true}));
       state.recorder.ondataavailable = (event)=>{ if(event.data?.size) { const sequence=state.chunkSequence++, timestampMs=currentOffset(); state.chunks.push(event.data); if(!state.chunkSaveError)state.chunkPersist=state.chunkPersist.then(()=>persistRecordingChunk(m.id,event.data,sequence,timestampMs,state.sessionOffset)).catch((error)=>{state.chunkSaveError=error;const label=$('#transcription-state');if(label)label.textContent=`錄音片段未能繼續保存：${error.message} 請立即保存目前片段。`;toast(`錄音片段保存失敗：${error.message}。請立即結束並保存目前片段。`,true);try{state.recorder?.stop();}catch{}state.stream?.getTracks().forEach((track)=>track.stop());state.stream=null;stopTimer();}); } };
       state.recorder.onerror=()=>handleUnexpectedRecordingEnd(state.recorder,'錄音程序意外中止');
       state.recorder.start(1000); state.canContinueRecording=false; state.startedAt=Date.now(); startTimer();
     } catch (error) {
+      if(reopenedMeeting) { try { await api(`/api/meetings/${m.id}`,{method:'PATCH',body:json({status:previousStatus})});m.status=previousStatus; } catch {} }
       stopStreamTracks(); state.recorder=null;
       state.startedAt=0;state.canContinueRecording=m.status==='live';
       const message=error.message==='此瀏覽器不支援錄音'?'此瀏覽器不支援錄音。可貼上逐字稿、記錄結論，或換用支援錄音的瀏覽器。':error.name==='NotAllowedError'||error.name==='SecurityError'?'麥克風權限未開啟，或此頁面不在安全連線中。請允許麥克風後再試，也可手動補登。':error.name==='NotFoundError'?'找不到可用的麥克風，請連接麥克風後再試，或手動補登。':error.name==='NotReadableError'?'麥克風目前無法讀取，可能正被其他程式使用；請關閉其他程式後再試。':'無法啟動麥克風。請檢查權限、裝置與瀏覽器支援後再試。';
@@ -459,7 +462,7 @@
   }
   async function beginMeeting() {
     const m=state.meeting;if(!m)return;
-    if(m.status!=='live'){state.elapsed=0;state.startedAt=0;}
+    if(m.status!=='live'){state.elapsed=Math.max(0,...(m.recordings||[]).map((recording)=>(Number(recording.offsetMs)||0)+(Number(recording.durationMs)||0)));state.startedAt=0;}
     await startRecordingSession();
   }
   async function saveRecordingSegment() {
@@ -563,7 +566,7 @@
     if(action==='finish-meeting') { await finishMeeting(); return; }
     if(action==='finish-text-meeting') { await api(`/api/meetings/${state.meeting.id}/finish`,{method:'POST',body:json({})});state.data=null;state.meeting=null;await render();toast('已進入會後整理；此會議以手動逐字稿與結論記錄。');return; }
     if(action==='recover-recording') { await recoverInterruptedRecording(); return; }
-    if(action==='complete-meeting') { await api(`/api/meetings/${state.meeting.id}`,{method:'PATCH',body:json({status:'completed'})}); state.data=null; await render(); toast('會議整理完成'); return; }
+    if(action==='complete-meeting') { await api(`/api/meetings/${state.meeting.id}`,{method:'PATCH',body:json({status:'completed'})}); state.data=null; await render(); toast('會議整理完成；之後仍可補錄音訊。'); return; }
     if(action==='confirm-capture') { const item=state.meeting.captures.find((c)=>c.id===id); const result=await api(`/api/captures/${id}/confirm`,{method:'POST',body:json({assignee:item.assignee,dueDate:item.dueDate})}); if(result.task) toast('待辦已加入專案工作'); state.data=null; await render(); return; }
     if(action==='reject-capture') { await api(`/api/captures/${id}/reject`,{method:'POST',body:json({})}); state.data=null; await render(); toast('已略過這項建議'); return; }
     if(action==='edit-capture') { const item=state.meeting.captures.find((c)=>c.id===id); return editCaptureModal(item); }
