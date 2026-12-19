@@ -177,7 +177,7 @@
     if(!state.transcriptionBusy||state.meeting?.id!==meetingId)return;
     state.transcriptionMessage='準備本機語音模型…';renderMeeting(state.route);
     let worker;
-    try { worker=new Worker('./transcription-worker.js?v=20261219-base3',{type:'module'}); } catch(error) { state.transcriptionBusy=false;state.transcriptionMessage='';toast(`無法啟動本機辨識：${error.message||'瀏覽器不支援背景工作程序。'}`,true);await render();return; }
+    try { worker=new Worker('./transcription-worker.js?v=20261219-base4',{type:'module'}); } catch(error) { state.transcriptionBusy=false;state.transcriptionMessage='';toast(`無法啟動本機辨識：${error.message||'瀏覽器不支援背景工作程序。'}`,true);await render();return; }
     state.transcriptionWorker=worker;
     worker.onmessage=async(event)=>{
       const message=event.data;
