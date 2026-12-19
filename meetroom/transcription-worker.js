@@ -48,17 +48,32 @@ async function getTraditionalizer() {
 
 async function getTranscriber() {
   if (transcriber) return transcriber;
-  self.postMessage({ type: 'progress', message: '首次使用：正在下載並載入本機語音模型…' });
-  transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-base', {
-    dtype: 'q8',
+  self.postMessage({ type: 'progress', message: '首次使用：正在下載並載入 Whisper Large Turbo 本機模型。模型檔約 760 MB（q4），載入時記憶體需求可能更高…' });
+  let lastProgressAt = 0;
+  const options = {
+    dtype: 'q4',
     progress_callback: (progress) => {
       if (progress.status === 'progress' && Number.isFinite(progress.progress)) {
-        self.postMessage({ type: 'progress', message: `正在下載語音模型 ${Math.round(progress.progress)}%…` });
+        const now = Date.now();
+        if (now - lastProgressAt >= 800) {
+          lastProgressAt = now;
+          self.postMessage({ type: 'progress', message: '正在下載並載入大型語音模型；初次載入需一些時間…' });
+        }
       } else if (progress.status === 'done') {
         self.postMessage({ type: 'progress', message: '語音模型載入完成，準備本機辨識…' });
       }
     },
-  });
+  };
+  if (self.navigator?.gpu) {
+    try {
+      self.postMessage({ type: 'progress', message: '偵測到 WebGPU，正在啟動 GPU 語音模型…' });
+      transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-large-v3-turbo', { ...options, device: 'webgpu' });
+      return transcriber;
+    } catch (error) {
+      self.postMessage({ type: 'progress', message: 'WebGPU 無法啟動，改用 WASM 本機推論；模型可能需要更多記憶體與時間…' });
+    }
+  }
+  transcriber = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-large-v3-turbo', options);
   return transcriber;
 }
 
@@ -103,6 +118,7 @@ self.onmessage = async ({ data }) => {
       traditionalizationApplied,
     });
   } catch (error) {
-    self.postMessage({ type: 'error', message: error?.message || '模型載入或音訊辨識失敗。' });
+    const detail = error?.message || '未知錯誤';
+    self.postMessage({ type: 'error', message: `本機大型模型無法載入或完成辨識：${detail}。請確認網路可連線至 jsDelivr 與 Hugging Face、瀏覽器有足夠可用記憶體；若仍失敗，請重新載入後再試。` });
   }
 };
