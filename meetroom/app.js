@@ -20,6 +20,8 @@
     try {
       const devices=(await navigator.mediaDevices.enumerateDevices()).filter((device)=>device.kind==='audioinput'&&device.deviceId&&device.deviceId!=='default');
       state.audioInputDevices=devices;
+      const selectedDevice=devices.find((device)=>device.deviceId===state.audioInputDeviceId);
+      if(selectedDevice&&selectedDevice.label){state.audioInputLabel=selectedDevice.label;try{localStorage.setItem('meetroom:audio-input-label',selectedDevice.label);}catch{}}
       if(state.audioInputDeviceId&&!devices.some((device)=>device.deviceId===state.audioInputDeviceId)){
         const reconnected=state.audioInputLabel&&devices.find((device)=>device.label===state.audioInputLabel);
         if(reconnected){state.audioInputDeviceId=reconnected.deviceId;try{localStorage.setItem('meetroom:audio-input-device',reconnected.deviceId);}catch{}state.audioInputStatus=`已重新連結「${reconnected.label}」。`;}
