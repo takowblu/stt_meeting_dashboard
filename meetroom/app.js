@@ -157,15 +157,31 @@
 
   const pagesMode = location.hostname.endsWith('github.io');
   const browserAudioUrls = new Map();
-  let idbPromise;
+  let idbPromise, recordingDbPromise;
   function openLocalDB() {
     if (idbPromise) return idbPromise;
     idbPromise = new Promise((resolve,reject)=>{
-      const request=indexedDB.open('meetroom-local-v1',2);
-      request.onupgradeneeded=()=>{ const db=request.result; for(const name of ['projects','meetings','segments','captures','tasks','audio']) if(!db.objectStoreNames.contains(name)) db.createObjectStore(name,{keyPath:'id'}); if(!db.objectStoreNames.contains('recordingChunks')) { const chunks=db.createObjectStore('recordingChunks',{keyPath:'id'}); chunks.createIndex('meetingId','meetingId',{unique:false}); } };
-      request.onsuccess=()=>{ navigator.storage?.persist?.().catch(()=>{}); resolve(request.result); }; request.onerror=()=>reject(request.error);
-    });
+      // Opening without a version avoids blocking behind older tabs that still
+      // hold the previous database version. Chunk storage has its own DB below.
+      const request=indexedDB.open('meetroom-local-v1');
+      request.onupgradeneeded=()=>{ const db=request.result; for(const name of ['projects','meetings','segments','captures','tasks','audio']) if(!db.objectStoreNames.contains(name)) db.createObjectStore(name,{keyPath:'id'}); };
+      request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>db.close();navigator.storage?.persist?.().catch(()=>{});resolve(db);};
+      request.onerror=()=>{idbPromise=null;reject(request.error||new Error('無法開啟瀏覽器資料庫。'));};
+      request.onblocked=()=>{idbPromise=null;reject(new Error('瀏覽器資料庫正被其他分頁更新。請關閉舊版會議分頁後重新載入。'));};
+    }).catch(error=>{idbPromise=null;throw error;});
     return idbPromise;
+  }
+  async function openRecordingDB() {
+    const local=await openLocalDB();if(local.objectStoreNames.contains('recordingChunks'))return local;
+    if(recordingDbPromise)return recordingDbPromise;
+    recordingDbPromise=new Promise((resolve,reject)=>{
+      const request=indexedDB.open('meetroom-recording-chunks-v1',1);
+      request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('recordingChunks')){const store=db.createObjectStore('recordingChunks',{keyPath:'id'});store.createIndex('meetingId','meetingId',{unique:false});}};
+      request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>db.close();resolve(db);};
+      request.onerror=()=>{recordingDbPromise=null;reject(request.error||new Error('無法開啟錄音暫存資料庫。'));};
+      request.onblocked=()=>{recordingDbPromise=null;reject(new Error('錄音暫存資料庫正在更新，請重新載入頁面。'));};
+    }).catch(error=>{recordingDbPromise=null;throw error;});
+    return recordingDbPromise;
   }
   async function storeAll(name,mode='readonly',work) {
     const db=await openLocalDB();
@@ -176,21 +192,23 @@
   }
   async function localRead(name,key) { const db=await openLocalDB(); return new Promise((resolve,reject)=>{const r=db.transaction(name).objectStore(name).get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}); }
   async function localAll(name) { const db=await openLocalDB(); return new Promise((resolve,reject)=>{const r=db.transaction(name).objectStore(name).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}); }
-  async function localRecordingChunks(meetingId) { const db=await openLocalDB(); return new Promise((resolve,reject)=>{const r=db.transaction('recordingChunks').objectStore('recordingChunks').index('meetingId').getAll(meetingId);r.onsuccess=()=>resolve(r.result.sort((a,b)=>a.sequence-b.sequence));r.onerror=()=>reject(r.error);}); }
-  async function clearLocalRecordingChunks(meetingId) { const chunks=await localRecordingChunks(meetingId); if(!chunks.length)return; const db=await openLocalDB(); await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite'),store=tx.objectStore('recordingChunks');chunks.forEach((item)=>store.delete(item.id));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('無法清理暫存錄音片段。'));}); }
+  async function localAllRecordingChunks() { const db=await openRecordingDB();return new Promise((resolve,reject)=>{const r=db.transaction('recordingChunks').objectStore('recordingChunks').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}); }
+  async function localRecordingChunks(meetingId) { return (await localAllRecordingChunks()).filter(item=>item.meetingId===meetingId).sort((a,b)=>a.sequence-b.sequence); }
+  async function clearLocalRecordingChunks(meetingId) { const chunks=await localRecordingChunks(meetingId);if(!chunks.length)return;const db=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite'),store=tx.objectStore('recordingChunks');chunks.forEach(item=>store.delete(item.id));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('無法清理暫存錄音片段。'));}); }
   async function localDeleteProject(projectId) {
     const project=await localRead('projects',projectId);if(!project)throw new Error('找不到這個專案。');
     const meetings=(await localAll('meetings')).filter((item)=>item.projectId===projectId),meetingIds=new Set(meetings.map((item)=>item.id));
-    const [segments,captures,tasks,audio,chunks]=await Promise.all([localAll('segments'),localAll('captures'),localAll('tasks'),localAll('audio'),localAll('recordingChunks')]);
+    const [segments,captures,tasks,audio,chunks]=await Promise.all([localAll('segments'),localAll('captures'),localAll('tasks'),localAll('audio'),localAllRecordingChunks()]);
     const related={segments:segments.filter((item)=>meetingIds.has(item.meetingId)),captures:captures.filter((item)=>meetingIds.has(item.meetingId)),tasks:tasks.filter((item)=>item.projectId===projectId),audio:audio.filter((item)=>meetingIds.has(item.meetingId)||meetingIds.has(item.id)),recordingChunks:chunks.filter((item)=>meetingIds.has(item.meetingId))};
-    const db=await openLocalDB(),stores=['projects','meetings','segments','captures','tasks','audio','recordingChunks'];
-    await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.objectStore('projects').delete(projectId);for(const item of meetings)tx.objectStore('meetings').delete(item.id);for(const name of ['segments','captures','tasks','audio','recordingChunks'])for(const item of related[name])tx.objectStore(name).delete(item.id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('刪除專案資料失敗。'));tx.onabort=()=>reject(tx.error||new Error('刪除專案資料已中止。'));});
+    const db=await openLocalDB(),stores=['projects','meetings','segments','captures','tasks','audio'];
+    await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.objectStore('projects').delete(projectId);for(const item of meetings)tx.objectStore('meetings').delete(item.id);for(const name of ['segments','captures','tasks','audio'])for(const item of related[name])tx.objectStore(name).delete(item.id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('刪除專案資料失敗。'));tx.onabort=()=>reject(tx.error||new Error('刪除專案資料已中止。'));});
+    const chunkDb=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=chunkDb.transaction('recordingChunks','readwrite');for(const item of related.recordingChunks)tx.objectStore('recordingChunks').delete(item.id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});
     for(const item of related.audio)replaceAudioObjectURL(item.id);for(const meeting of meetings){try{localStorage.removeItem(transcriptionMarkerKey(meeting.id));}catch{}}
     return {deleted:true,projectId};
   }
   async function persistRecordingChunk(meetingId,blob,sequence,timestampMs,sessionOffsetMs=0) {
     if(!pagesMode) return api(`/api/meetings/${meetingId}/audio-chunks`,{method:'POST',headers:{'content-type':blob.type||'application/octet-stream','x-audio-chunk-index':String(sequence),'x-recording-offset-ms':String(sessionOffsetMs),'x-recording-timestamp-ms':String(timestampMs)},body:blob});
-    const db=await openLocalDB();
+    const db=await openRecordingDB();
     await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite');tx.objectStore('recordingChunks').put({id:`${meetingId}:${sequence}`,meetingId,sequence,timestampMs,sessionOffsetMs,blob});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('錄音片段保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足，錄音片段未能保存。請結束錄音並匯出備份。');throw error;});
   }
   const localPut=async(name,value)=>{ const db=await openLocalDB(); return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).put(value);tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('資料保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足。請先匯出備份或移除不需要的錄音後再試。');throw error;}); };
@@ -389,7 +407,7 @@
       const names=['projects','meetings','segments','captures','tasks'];
       const data={};for(const name of names)data[name]=await localAll(name);
       const audio=await localAll('audio');
-      const recordingChunks=await localAll('recordingChunks');
+      const recordingChunks=await localAllRecordingChunks();
       const audioBytes=audio.reduce((sum,item)=>sum+(item.blob?.size||0),0)+recordingChunks.reduce((sum,item)=>sum+(item.blob?.size||0),0);
       if(audioBytes>80*1024*1024&&!confirm(`這份備份包含 ${(audioBytes/1024/1024).toFixed(0)} MB 錄音。JSON 編碼會暫時額外占用數倍記憶體，較舊裝置可能匯出失敗；請先確保瀏覽器有足夠空間。仍要匯出嗎？`))return;
       const payload={format:'meetroom-backup',version:1,exportedAt:new Date().toISOString(),data,audio:await Promise.all(audio.map(async item=>({id:item.id,meetingId:item.meetingId,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||'',type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)}))),recordingChunks:await Promise.all(recordingChunks.map(async item=>({...item,blob:undefined,type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)})))};
@@ -408,14 +426,14 @@
     if(!confirm('還原會取代此瀏覽器裡現有的專案、會議、逐字稿、工作與錄音。建議先匯出目前備份。確定要取代嗎？'))return;
     const audio=payload.audio.map(item=>({id:item.id,meetingId:item.meetingId,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||'',blob:decodeBase64Blob(item.base64,item.type)}));
     const recordingChunks=(Array.isArray(payload.recordingChunks)?payload.recordingChunks:[]).map(item=>({id:item.id,meetingId:item.meetingId,sequence:item.sequence,timestampMs:item.timestampMs,sessionOffsetMs:item.sessionOffsetMs||0,blob:decodeBase64Blob(item.base64,item.type)}));
-    const db=await openLocalDB(),stores=[...names,'audio','recordingChunks'];
+    const db=await openLocalDB(),stores=[...names,'audio'];
     await new Promise((resolve,reject)=>{
       const tx=db.transaction(stores,'readwrite');
       for(const name of names){const store=tx.objectStore(name);store.clear();for(const item of payload.data[name])store.put(item);}
       const audioStore=tx.objectStore('audio');audioStore.clear();for(const item of audio)audioStore.put(item);
-      const chunkStore=tx.objectStore('recordingChunks');chunkStore.clear();for(const item of recordingChunks)chunkStore.put(item);
       tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('無法還原備份。'));tx.onabort=()=>reject(tx.error||new Error('還原已中止。'));
     });
+    const chunkDb=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=chunkDb.transaction('recordingChunks','readwrite'),store=tx.objectStore('recordingChunks');store.clear();for(const item of recordingChunks)store.put(item);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('無法還原錄音片段。'));tx.onabort=()=>reject(tx.error||new Error('還原錄音片段已中止。'));});
     for(const url of browserAudioUrls.values())URL.revokeObjectURL(url);browserAudioUrls.clear();state.data=null;state.meeting=null;await render();toast('備份已還原。');
   }
   const json = (value) => JSON.stringify(value);
