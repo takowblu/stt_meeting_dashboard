@@ -154,3 +154,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .privacy-notice { color: var(--ink-soft); background: #f1ede7; }
 .privacy-notice strong { color: var(--ink); }
 .privacy-icon { color: #b35c41; }
+
+.first-run-guide { padding: 18px 22px; margin: -10px 0 22px; color: var(--ink-soft); font-size: 11px; line-height: 1.7; }
+.first-run-guide strong { display:block; margin-bottom:5px; color:var(--ink); font-size:13px; }
+.first-run-guide ol { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 24px; padding-left:20px; margin:6px 0; }
+.first-run-guide p { margin:7px 0 0; color:var(--ink-muted); font-size:10px; }
+@media (max-width:650px) { .first-run-guide ol { grid-template-columns:1fr; gap:2px; } .first-run-guide { padding:14px 16px; } }

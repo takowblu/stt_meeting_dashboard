@@ -49,6 +49,10 @@ self.onmessage = async ({ data }) => {
     });
     self.postMessage({ type: 'progress', message: '正在整理繁體中文逐字稿…' });
     const traditionalize = await getTraditionalizer();
+    const traditionalizationApplied = typeof traditionalize === 'function';
+    if (!traditionalizationApplied) {
+      self.postMessage({ type: 'progress', message: '繁簡轉換模組未能載入；以下保留模型原始文字，請檢查繁體字。' });
+    }
     const timedChunks = (output.chunks || []).flatMap((chunk) => {
       const rawText = String(chunk.text || '').trim();
       const text = traditionalize ? traditionalize(rawText) : rawText;
@@ -60,7 +64,10 @@ self.onmessage = async ({ data }) => {
     const rawFallbackText = String(output.text || '').trim();
     const fallbackText = traditionalize ? traditionalize(rawFallbackText) : rawFallbackText;
     const chunks = timedChunks.length ? timedChunks : fallbackText ? [{ start: 0, text: fallbackText }] : [];
-    self.postMessage({ type: 'result', chunks, offsetMs: data.offsetMs, index: data.index, total: data.total });
+    self.postMessage({
+      type: 'result', chunks, offsetMs: data.offsetMs, index: data.index, total: data.total,
+      traditionalizationApplied,
+    });
   } catch (error) {
     self.postMessage({ type: 'error', message: error?.message || '模型載入或音訊辨識失敗。' });
   }
