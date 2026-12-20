@@ -508,6 +508,7 @@
   function renderMeeting(r) {
     const m = state.meeting;
     if (!m) { view.innerHTML = `<div class="page"><div class="loading-state"><span class="loading-spinner"></span><span>正在載入會議…</span></div></div>`; return; }
+    if(m.status!=='live'){state.elapsed=Math.max(0,...(m.recordings||[]).map((recording)=>(Number(recording.offsetMs)||0)+(Number(recording.durationMs)||0)));state.startedAt=0;}
     if(!state.audioInputDeviceId){const savedDevice=loadAudioInputDevice();if(savedDevice){state.audioInputDeviceId=savedDevice;state.audioInputLabel=loadAudioInputLabel();}}
     const p = project(m.projectId), isReview = m.status==='review' || m.status==='completed', pending = m.captures.filter((c)=>c.status==='pending');
     if(state.transcriptionMeetingId!==m.id){state.transcriptionMeetingId=m.id;state.transcriptionMessage='';}
