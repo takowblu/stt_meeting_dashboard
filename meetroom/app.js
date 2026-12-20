@@ -233,6 +233,38 @@
   }
   const localPut=async(name,value)=>{ const db=await openLocalDB(); return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).put(value);tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('資料保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足。請先匯出備份或移除不需要的錄音後再試。');throw error;}); };
   const localDelete=async(name,key)=>{const db=await openLocalDB();return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).delete(key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});};
+  async function updateLocalCapture(captureId,body) {
+    const db=await openLocalDB();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(['captures','meetings','projects','tasks'],'readwrite');
+      let result,abortReason;
+      const abort=(message)=>{abortReason=new Error(message);try{tx.abort();}catch{reject(abortReason);}};
+      const captures=tx.objectStore('captures'),meetings=tx.objectStore('meetings'),projects=tx.objectStore('projects'),tasks=tx.objectStore('tasks');
+      const request=captures.get(captureId);
+      request.onsuccess=()=>{
+        const capture=request.result;if(!capture){abort('找不到這項會議結論。');return;}
+        const meetingRequest=meetings.get(capture.meetingId);
+        meetingRequest.onsuccess=()=>{
+          const meeting=meetingRequest.result;if(!meeting){abort('找不到來源會議。');return;}
+          const projectRequest=projects.get(meeting.projectId);
+          projectRequest.onsuccess=()=>{
+            const parentProject=projectRequest.result;
+            if(!parentProject||['completed','archived'].includes(parentProject.status)){abort('專案已封存，會議結論不能再修改。');return;}
+            const text=body.text===undefined?capture.text:String(body.text||'').trim();
+            if(!text||text.length>5000){abort('結論內容不可空白，且不可超過 5,000 字。');return;}
+            const assignee=body.assignee===undefined?capture.assignee:(String(body.assignee||'').trim().slice(0,120)||null);
+            const dueDate=body.dueDate===undefined?capture.dueDate:(body.dueDate||null);
+            const stamp=new Date().toISOString();
+            Object.assign(capture,{text,assignee,dueDate,updatedAt:stamp});captures.put(capture);result=capture;
+            if(capture.taskId){const taskRequest=tasks.get(capture.taskId);taskRequest.onsuccess=()=>{const task=taskRequest.result;if(task){Object.assign(task,{title:text,assignee,dueDate,updatedAt:stamp});tasks.put(task);}};}
+          };
+        };
+      };
+      tx.oncomplete=()=>resolve({capture:result});
+      tx.onabort=()=>reject(abortReason||tx.error||new Error('會議結論更新失敗。'));
+      tx.onerror=()=>reject(tx.error||new Error('會議結論更新失敗。'));
+    });
+  }
   async function confirmLocalCapture(captureId,body) {
     const db=await openLocalDB();
     return new Promise((resolve,reject)=>{
@@ -298,7 +330,7 @@
       if(kind==='audio'&&method==='POST'){const blob=options.body,headers=options.headers||{},id=headers['x-recording-id']||uuid(),offsetMs=Number(headers['x-recording-offset-ms'])||0,durationMs=Number(headers['x-recording-duration-ms'])||0,existing=await localRead('audio',id);if(existing&&existing.meetingId!==meetingId)throw new Error('Recording id is already in use.');const item=existing||{id,meetingId,blob,offsetMs,durationMs,createdAt:new Date().toISOString()};if(!existing)await localPut('audio',item);await clearLocalRecordingChunks(meetingId);return {recording:{id,url:audioObjectURL(id,item.blob),bytes:item.blob.size,type:item.blob.type,offsetMs,durationMs,createdAt:item.createdAt}};}
       if(kind==='finish'&&method==='POST'){const meeting=await localRead('meetings',meetingId);Object.assign(meeting,{status:'review',endsAt:new Date().toISOString()});await localPut('meetings',meeting);return {meeting};}
     }
-    m=path.match(/^\/api\/captures\/([^/]+)(?:\/(confirm|reject))?$/);if(m){let capture=await localRead('captures',m[1]);if(!capture)throw new Error('找不到這項會議結論。');if(method==='PATCH'){Object.assign(capture,body);await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='reject'){capture.status='rejected';await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='confirm')return confirmLocalCapture(m[1],body);}
+    m=path.match(/^\/api\/captures\/([^/]+)(?:\/(confirm|reject))?$/);if(m){let capture=await localRead('captures',m[1]);if(!capture)throw new Error('找不到這項會議結論。');if(method==='PATCH')return updateLocalCapture(m[1],body);if(method==='POST'&&m[2]==='reject'){capture.status='rejected';await localPut('captures',capture);return {capture};}if(method==='POST'&&m[2]==='confirm')return confirmLocalCapture(m[1],body);}
     m=path.match(/^\/api\/tasks(?:\/([^/]+))?$/);if(m){if(method==='POST'){const task={id:uuid(),...body,status:'todo'};await localPut('tasks',task);return {task};}if(method==='PATCH'){const task=await localRead('tasks',m[1]);Object.assign(task,body);await localPut('tasks',task);return {task};}}
     throw new Error('這項操作目前無法完成。');
   }
@@ -493,7 +525,12 @@
     const type = item.type === 'action' ? '待辦' : item.type === 'decision' ? '決議' : '風險';
     const status = item.status === 'confirmed' ? '已確認' : item.status === 'rejected' ? '已略過' : '待確認';
     const hasTask = item.taskId || state.data.tasks.some((task) => task.sourceCaptureId === item.id);
-    return `<article class="capture-card ${item.status==='confirmed'?'capture-confirmed':''}"><div class="capture-card-top"><span class="capture-kind ${item.type}">${type}</span><span class="capture-meta">${durationText(item.timestampMs || 0)} · ${escapeHtml(item.speaker || '未標記')}</span><span class="capture-label">${status}</span></div><p class="capture-text">${escapeHtml(item.text)}</p>${item.status==='pending' && review ? `<div class="capture-actions"><button class="button button-primary button-small" data-action="confirm-capture" data-id="${item.id}">確認${item.type==='action'?'並加入工作':'內容'}</button><button class="button button-quiet button-small" data-action="edit-capture" data-id="${item.id}">編輯</button><button class="button button-quiet button-small" data-action="reject-capture" data-id="${item.id}">略過</button></div>` : `<div class="capture-hint">${hasTask?'<span>↗ 已加入專案工作</span>':item.assignee?`負責人：${escapeHtml(item.assignee)}`:'會議內容'}${item.dueDate?`　·　${dateText(item.dueDate)}`:''}</div>`}</article>`;
+    const canEdit=!['completed','archived'].includes(project(state.meeting?.projectId)?.status);
+    const actions=[];
+    if(item.status==='pending'&&review){actions.push(`<button class="button button-primary button-small" data-action="confirm-capture" data-id="${item.id}">確認${item.type==='action'?'並加入工作':'內容'}</button>`,`<button class="button button-quiet button-small" data-action="reject-capture" data-id="${item.id}">略過</button>`);}
+    if(canEdit)actions.push(`<button class="button button-quiet button-small" data-action="edit-capture" data-id="${item.id}">編輯</button>`);
+    const details=`<div class="capture-hint">${hasTask?'<span>↗ 已加入專案工作</span>':item.assignee?`負責人：${escapeHtml(item.assignee)}`:'會議內容'}${item.dueDate?`　·　${dateText(item.dueDate)}`:''}</div>`;
+    return `<article class="capture-card ${item.status==='confirmed'?'capture-confirmed':''}"><div class="capture-card-top"><span class="capture-kind ${item.type}">${type}</span><span class="capture-meta">${durationText(item.timestampMs || 0)} · ${escapeHtml(item.speaker || '未標記')}</span><span class="capture-label">${status}</span></div><p class="capture-text">${escapeHtml(item.text)}</p>${actions.length?`<div class="capture-actions">${actions.join('')}</div>`:details}</article>`;
   }
   function renderHome() {
     const data = state.data, openTasks = data.tasks.filter((task) => task.status !== 'done'), pending = data.captures.filter((item) => item.status === 'pending'), recent = [...data.meetings].sort((a,b) => new Date(b.startsAt)-new Date(a.startsAt)).slice(0,4);
@@ -640,7 +677,7 @@
     openModal('編輯工作','更新負責人、期限或追蹤狀態。',`<label class="field"><span>工作名稱</span><input name="title" maxlength="300" required value="${escapeHtml(task.title)}"></label><div class="field-row"><label class="field"><span>負責人</span><input name="assignee" value="${escapeHtml(task.assignee || '')}" placeholder="尚未指派"></label><label class="field"><span>期限</span><input name="dueDate" type="date" value="${escapeHtml(task.dueDate || '')}"></label></div><label class="field"><span>工作狀態</span><select name="status"><option value="todo" ${task.status==='todo'?'selected':''}>待處理</option><option value="in_progress" ${task.status==='in_progress'?'selected':''}>進行中</option><option value="done" ${task.status==='done'?'selected':''}>已完成</option></select></label><input type="hidden" name="taskId" value="${task.id}">`,'儲存修改','task-edit');
   }
   function editCaptureModal(item) {
-    openModal('檢視並編輯結論','確認前可以修正內容與補上追蹤資訊。',`<label class="field"><span>內容</span><textarea name="text" required>${escapeHtml(item.text)}</textarea></label><div class="field-row"><label class="field"><span>負責人</span><input name="assignee" value="${escapeHtml(item.assignee || '')}" placeholder="尚未指派"></label><label class="field"><span>期限</span><input name="dueDate" type="date" value="${escapeHtml(item.dueDate || '')}"></label></div><input type="hidden" name="captureId" value="${item.id}">`,'儲存修改','capture');
+    openModal('編輯會議結論','專案封存前可修改內容與追蹤資訊。',`<label class="field"><span>內容</span><textarea name="text" required>${escapeHtml(item.text)}</textarea></label><div class="field-row"><label class="field"><span>負責人</span><input name="assignee" value="${escapeHtml(item.assignee || '')}" placeholder="尚未指派"></label><label class="field"><span>期限</span><input name="dueDate" type="date" value="${escapeHtml(item.dueDate || '')}"></label></div><input type="hidden" name="captureId" value="${item.id}">`,'儲存修改','capture');
   }
   function startTimer() {
     if (!state.startedAt) state.startedAt = Date.now();
