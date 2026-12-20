@@ -226,3 +226,29 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 @media (max-width: 800px) { .recording-toolbar { grid-template-columns: minmax(0,1fr); } .recording-left { grid-column: 1; grid-row: 1; flex-wrap: wrap; } .recording-device-control { grid-column: 1; grid-row: 2; justify-self: start; } .record-helper { grid-column: 1; grid-row: 3; justify-self: start; text-align: left; } }
 @media (max-width: 450px) { .recording-device-control { width: 100%; } .recording-device-row { flex: 1; } .recording-device-row select { width: 100%; } }
 @media (max-width: 520px) { .manual-transcript-timecode { grid-template-columns: auto minmax(82px,100px); } .manual-transcript-timecode small { grid-column: 1 / -1; } }
+
+/* Keep the project workspace comfortable in half-screen desktop windows. */
+@media (min-width: 651px) and (max-width: 880px) {
+  .sidebar { width: 184px; padding-right: 12px; padding-left: 12px; }
+  .main-content { margin-left: 184px; padding-right: 18px; padding-left: 18px; }
+  .page { padding-top: 28px; }
+  .page-header { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .page-header > div:first-child { min-width: 0; }
+  .page-header .header-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .project-summary { gap: 12px; padding: 16px; }
+  .summary-number { min-width: 70px; padding-left: 12px; }
+  .meeting-row { gap: 9px; padding-right: 12px; padding-left: 12px; }
+  .meeting-row-main { min-width: 0; flex: 1 1 auto; }
+  .meeting-row-main strong { display: block; overflow: hidden; font-size: 11px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+  .meeting-row-main small { display: block; margin-top: 3px; overflow-wrap: anywhere; color: var(--ink-muted); font-size: 9px; line-height: 1.4; }
+  .meeting-list-full .meeting-row { grid-template-columns: 42px minmax(0,1fr) auto; gap: 8px; }
+  .meeting-list-full .meeting-row .meeting-time,
+  .meeting-list-full .meeting-row .meeting-status { display: none; }
+}
+@media (min-width: 651px) and (max-width: 760px) {
+  .project-summary { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
+  .summary-main { display: flex; grid-column: 1 / -1; align-items: flex-start; gap: 12px; }
+  .summary-main > div { min-width: 0; }
+  .summary-main p { font-size: 10px; line-height: 1.5; }
+  .summary-number { min-width: 0; padding: 10px 0 0; border-top: 1px solid var(--line); border-left: 0; }
+}
