@@ -7,19 +7,22 @@
   const loadTranscriptHeight = () => { try { const value=Number(localStorage.getItem('meetroom:transcript-height')); return Number.isFinite(value)&&value>=100&&value<=650?value:0; } catch { return 0; } };
   const loadAudioInputDevice = () => { try { return localStorage.getItem('meetroom:audio-input-device')||''; } catch { return ''; } };
   const loadAudioInputLabel = () => { try { return localStorage.getItem('meetroom:audio-input-label')||''; } catch { return ''; } };
-  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' } };
+  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' } };
 
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
-  function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;const recording=state.recorder?.state==='recording'||state.recorder?.state==='paused',actual=state.audioInputSwitching?'正在保存目前片段並切換麥克風…':recording&&state.activeAudioInputLabel?`錄音實際使用：「${state.activeAudioInputLabel}」。`:'';status.textContent=state.audioInputError||actual||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&!actual&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
+  function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
   function audioInputOptionsMarkup() {
     const unavailable=state.audioInputDeviceId&&!state.audioInputDevices.some((device)=>device.deviceId===state.audioInputDeviceId)?`<optgroup label="未連線（無法選擇）"><option value="${escapeHtml(state.audioInputDeviceId)}" disabled>${escapeHtml(state.audioInputLabel||'所選麥克風')}（未連線）</option></optgroup>`:'';
-    return `<option value="">系統預設麥克風</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}${state.defaultAudioInputGroupId&&device.groupId===state.defaultAudioInputGroupId?'（目前系統預設）':''}</option>`).join('')}${unavailable}`;
+    const defaultTarget=(!state.audioInputDeviceId&&state.activeAudioInputLabel)||state.defaultAudioInputLabel;
+    const defaultLabel=defaultTarget?`系統預設麥克風（目前：${String(defaultTarget).replace(/^(?:default|系統預設麥克風?)\s*[-:：—–]\s*/i,'')}）`:'系統預設麥克風';
+    return `<option value="">${escapeHtml(defaultLabel)}</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}${state.defaultAudioInputGroupId&&device.groupId===state.defaultAudioInputGroupId?'（目前系統預設）':''}</option>`).join('')}${unavailable}`;
   }
   async function refreshAudioInputs() {
     if(!navigator.mediaDevices?.enumerateDevices){state.audioInputStatus='此瀏覽器無法列出麥克風，請使用系統預設裝置。';state.audioInputsLoaded=true;updateAudioInputStatus();return;}
     try {
       const enumerated=await navigator.mediaDevices.enumerateDevices();
-      state.defaultAudioInputGroupId=enumerated.find((device)=>device.kind==='audioinput'&&device.deviceId==='default')?.groupId||'';
+      const defaultDevice=enumerated.find((device)=>device.kind==='audioinput'&&device.deviceId==='default');
+      state.defaultAudioInputGroupId=defaultDevice?.groupId||'';state.defaultAudioInputLabel=defaultDevice?.label||'';
       const devices=enumerated.filter((device)=>device.kind==='audioinput'&&device.deviceId&&device.deviceId!=='default');
       state.audioInputDevices=devices;
       const selectedDevice=devices.find((device)=>device.deviceId===state.audioInputDeviceId);
@@ -768,7 +771,7 @@
       const actualDeviceId=activeTrack.getSettings?.().deviceId;
       if(state.audioInputDeviceId&&actualDeviceId&&actualDeviceId!==state.audioInputDeviceId)throw new Error('瀏覽器開啟的裝置與選擇不符，已停止錄音。請重新選擇麥克風後再試。');
       state.activeAudioInputLabel=activeTrack.label||state.audioInputLabel||(state.audioInputDeviceId?'所選麥克風':'系統預設麥克風');
-      state.audioInputStatus=`錄音實際使用：「${state.activeAudioInputLabel}」。`;
+      state.audioInputStatus='可選擇系統預設、內建或外接麥克風。';
       preferredInputId=state.audioInputDeviceId||preferredInputId;preferredInputLabel=state.audioInputLabel||preferredInputLabel;
       state.audioInputError='';void refreshAudioInputs();
       const type = ['audio/webm;codecs=opus','audio/webm','audio/mp4'].find((t)=>window.MediaRecorder && MediaRecorder.isTypeSupported(t));
