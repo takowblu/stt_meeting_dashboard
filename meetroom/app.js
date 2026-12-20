@@ -12,10 +12,10 @@
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
   function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
   function audioInputOptionsMarkup() {
-    const unavailable=state.audioInputDeviceId&&!state.audioInputDevices.some((device)=>device.deviceId===state.audioInputDeviceId)?`<optgroup label="未連線（無法選擇）"><option value="${escapeHtml(state.audioInputDeviceId)}" disabled>${escapeHtml(state.audioInputLabel||'所選麥克風')}（未連線）</option></optgroup>`:'';
+    const unavailable=state.audioInputDeviceId&&!state.audioInputDevices.some((device)=>device.deviceId===state.audioInputDeviceId)?`<optgroup label="未連線（無法選擇）"><option value="${escapeHtml(state.audioInputDeviceId)}" disabled selected>${escapeHtml(state.audioInputLabel||'所選麥克風')}（未連線）</option></optgroup>`:'';
     const defaultTarget=(!state.audioInputDeviceId&&state.activeAudioInputLabel)||state.defaultAudioInputLabel;
     const defaultLabel=defaultTarget?`系統預設麥克風（目前：${String(defaultTarget).replace(/^(?:default|系統預設麥克風?)\s*[-:：—–]\s*/i,'')}）`:'系統預設麥克風';
-    return `<option value="">${escapeHtml(defaultLabel)}</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}${state.defaultAudioInputGroupId&&device.groupId===state.defaultAudioInputGroupId?'（目前系統預設）':''}</option>`).join('')}${unavailable}`;
+    return `<option value="" ${state.audioInputDeviceId?'':'selected'}>${escapeHtml(defaultLabel)}</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}" ${device.deviceId===state.audioInputDeviceId?'selected':''}>${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}${state.defaultAudioInputGroupId&&device.groupId===state.defaultAudioInputGroupId?'（目前系統預設）':''}</option>`).join('')}${unavailable}`;
   }
   async function refreshAudioInputs() {
     if(!navigator.mediaDevices?.enumerateDevices){state.audioInputStatus='此瀏覽器無法列出麥克風，請使用系統預設裝置。';state.audioInputsLoaded=true;updateAudioInputStatus();return;}
@@ -568,6 +568,7 @@
     </div>`;
     updateAudioInputStatus();
     fitTranscriptViewport();
+    const audioSelect=$('#audio-input-device');if(audioSelect)audioSelect.value=state.audioInputDeviceId;
     if(!state.audioInputsLoaded)void refreshAudioInputs();
     const jumpAt = sessionStorage.getItem('meeting-jump-at');
     if (jumpAt !== null) { sessionStorage.removeItem('meeting-jump-at'); const rows = $$('.transcript-segment',view); const target = rows.reduce((best,row)=>Math.abs(Number(row.dataset.timestamp)-Number(jumpAt)) < Math.abs(Number(best?.dataset.timestamp ?? Infinity)-Number(jumpAt)) ? row : best,null); if(target) { target.scrollIntoView({block:'center',behavior:'smooth'}); target.classList.add('is-source-target'); setTimeout(()=>target.classList.remove('is-source-target'),2400); } } else scrollTranscriptToLatest();
