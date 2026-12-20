@@ -212,6 +212,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .recording-device-row .recording-device-test { width: 40px; font-size: 10px; }
 .recording-device-row button:disabled, .recording-device-row select:disabled { opacity: .6; cursor: not-allowed; }
 .recording-device-control small { position: absolute; z-index: 2; top: calc(100% + 5px); right: 0; width: min(330px, 80vw); padding: 7px 9px; border: 1px solid #efd4cb; border-radius: 7px; color: #8f4634; background: #fff8f4; box-shadow: 0 5px 18px rgba(61,40,30,.09); font-size: 9px; line-height: 1.45; }
+.recording-device-control small[data-kind="info"] { border-color: #d7e5dc; color: #547265; background: #f6faf7; }
 .recording-device-control small[hidden] { display: none; }
 .record-helper { grid-column: 1 / -1; grid-row: 2; justify-self: end; max-width: 100%; text-align: right; }
 @media (max-width: 800px) { .recording-toolbar { grid-template-columns: minmax(0,1fr); } .recording-left { grid-column: 1; grid-row: 1; flex-wrap: wrap; } .recording-device-control { grid-column: 1; grid-row: 2; justify-self: start; } .record-helper { grid-column: 1; grid-row: 3; justify-self: start; text-align: left; } }

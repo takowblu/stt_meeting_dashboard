@@ -7,18 +7,20 @@
   const loadTranscriptHeight = () => { try { const value=Number(localStorage.getItem('meetroom:transcript-height')); return Number.isFinite(value)&&value>=100&&value<=650?value:0; } catch { return 0; } };
   const loadAudioInputDevice = () => { try { return localStorage.getItem('meetroom:audio-input-device')||''; } catch { return ''; } };
   const loadAudioInputLabel = () => { try { return localStorage.getItem('meetroom:audio-input-label')||''; } catch { return ''; } };
-  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' } };
+  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' } };
 
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
-  function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
+  function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;const recording=state.recorder?.state==='recording'||state.recorder?.state==='paused',actual=recording&&state.activeAudioInputLabel?`錄音實際使用：「${state.activeAudioInputLabel}」。`:'';status.textContent=state.audioInputError||actual||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&!actual&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
   function audioInputOptionsMarkup() {
     const unavailable=state.audioInputDeviceId&&!state.audioInputDevices.some((device)=>device.deviceId===state.audioInputDeviceId)?`<optgroup label="未連線（無法選擇）"><option value="${escapeHtml(state.audioInputDeviceId)}" disabled>${escapeHtml(state.audioInputLabel||'所選麥克風')}（未連線）</option></optgroup>`:'';
-    return `<option value="">系統預設麥克風</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}</option>`).join('')}${unavailable}`;
+    return `<option value="">系統預設麥克風</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}${state.defaultAudioInputGroupId&&device.groupId===state.defaultAudioInputGroupId?'（目前系統預設）':''}</option>`).join('')}${unavailable}`;
   }
   async function refreshAudioInputs() {
     if(!navigator.mediaDevices?.enumerateDevices){state.audioInputStatus='此瀏覽器無法列出麥克風，請使用系統預設裝置。';state.audioInputsLoaded=true;updateAudioInputStatus();return;}
     try {
-      const devices=(await navigator.mediaDevices.enumerateDevices()).filter((device)=>device.kind==='audioinput'&&device.deviceId&&device.deviceId!=='default');
+      const enumerated=await navigator.mediaDevices.enumerateDevices();
+      state.defaultAudioInputGroupId=enumerated.find((device)=>device.kind==='audioinput'&&device.deviceId==='default')?.groupId||'';
+      const devices=enumerated.filter((device)=>device.kind==='audioinput'&&device.deviceId&&device.deviceId!=='default');
       state.audioInputDevices=devices;
       const selectedDevice=devices.find((device)=>device.deviceId===state.audioInputDeviceId);
       if(selectedDevice&&selectedDevice.label){state.audioInputLabel=selectedDevice.label;try{localStorage.setItem('meetroom:audio-input-label',selectedDevice.label);}catch{}}
@@ -533,7 +535,7 @@
       <div class="recording-toolbar ${recorderActive?'is-recording':''}">
         <div class="recording-left"><span class="recording-pill ${recorderActive?'is-live':recorderPaused?'is-paused':''}"><i class="record-dot"></i>${saveFailed?'錄音尚未保存':interrupted?'錄音已中斷':recorderPaused?'錄音已暫停':recorderActive?'錄音中':canContinue?'等待下一段錄音':m.status==='scheduled'?'尚未錄音':m.status==='review'?'錄音已保存':'錄音已封存'}</span><strong class="record-timer" id="record-timer">${durationText(interrupted?(interruptedChunks.at(-1)?.timestampMs||0):(state.elapsed||recordedDuration))}</strong><span class="transcription-state" id="transcription-state">${saveFailed?'此段錄音未能上傳；重試保存前請勿開始下一段。':recorderPaused?'錄音已暫停；按「繼續錄音」即可接續同一段。':interrupted?`頁面重新載入，錄音已中斷；已保存 ${interruptedCount} 個片段。`:canContinue?'上一段已保存；可開始下一段或結束會議。':transcriptStatus}</span></div>
         <span class="record-helper">${saveFailed?'重試成功後才可續錄或結束會議。':recorderPaused?'暫停期間不計入錄音時間。':interrupted?'已保存的錄音段與逐字稿仍保留，可進入會後整理。':m.status==='live'?'可暫停、保存一段後續錄，或結束會議。':'逐字稿會依錄音時間排序。'}</span>
-        <div class="recording-device-control"><label for="audio-input-device">麥克風</label><div class="recording-device-row"><select id="audio-input-device" aria-label="選擇錄音麥克風" ${recorderActive||recorderPaused?'disabled':''}>${audioInputOptionsMarkup()}</select><button type="button" class="recording-device-refresh" data-action="refresh-audio-inputs" aria-label="重新掃描麥克風" title="重新掃描麥克風" ${recorderActive||recorderPaused?'disabled':''}>↻</button><button type="button" class="recording-device-refresh recording-device-test" data-action="test-audio-input" aria-label="測試所選麥克風" title="短暫測試，不會保存音訊" ${recorderActive||recorderPaused?'disabled':''}>測試</button></div><small id="audio-input-status" role="status" ${state.audioInputError?'':'hidden'}>${escapeHtml(state.audioInputError||state.audioInputStatus)}</small></div>
+        <div class="recording-device-control"><label for="audio-input-device">麥克風</label><div class="recording-device-row"><select id="audio-input-device" aria-label="選擇錄音麥克風" ${recorderActive||recorderPaused?'disabled':''}>${audioInputOptionsMarkup()}</select><button type="button" class="recording-device-refresh" data-action="refresh-audio-inputs" aria-label="重新掃描麥克風" title="重新掃描麥克風" ${recorderActive||recorderPaused?'disabled':''}>↻</button><button type="button" class="recording-device-refresh recording-device-test" data-action="test-audio-input" aria-label="測試所選麥克風" title="短暫測試，不會保存音訊" ${recorderActive||recorderPaused?'disabled':''}>測試</button></div><small id="audio-input-status" data-kind="${state.audioInputError?'error':'info'}" role="status" ${state.audioInputError||(recorderActive||recorderPaused)&&state.activeAudioInputLabel?'':'hidden'}>${escapeHtml(state.audioInputError?state.audioInputError:(recorderActive||recorderPaused)&&state.activeAudioInputLabel?`錄音實際使用：「${state.activeAudioInputLabel}」。`:state.audioInputStatus)}</small></div>
       </div>
       ${interrupted?`<div class="meeting-review-banner"><div><strong>這場會議的錄音工作階段已中斷</strong><p>${interruptedCount?`${pagesMode?'瀏覽器':'本機'}已保存 ${interruptedCount} 個錄音片段。`:m.recordings?.length?'之前保存的錄音段和逐字稿仍保留。':'沒有已保存的錄音片段；既有逐字稿仍保留。'}</p></div></div>`:''}
       <div class="privacy-notice"><span class="privacy-icon">ⓘ</span><span>錄音與辨識都在此裝置進行。音訊不會上傳。請定期匯出備份。</span></div>
@@ -551,6 +553,7 @@
         </section>
       </div>
     </div>`;
+    updateAudioInputStatus();
     fitTranscriptViewport();
     if(!state.audioInputsLoaded)void refreshAudioInputs();
     const jumpAt = sessionStorage.getItem('meeting-jump-at');
@@ -630,7 +633,7 @@
     clearInterval(state.timer); state.timer = setInterval(()=>{ state.elapsed=currentOffset(); const timer=$('#record-timer'); if(timer) timer.textContent=durationText(state.elapsed); },500);
   }
   function stopTimer() { clearInterval(state.timer); state.timer = null; }
-  function stopStreamTracks(stream=state.stream) { if(!stream)return;state.stoppingTracks=true;stream.getTracks().forEach((track)=>track.stop());if(state.stream===stream)state.stream=null;queueMicrotask(()=>{state.stoppingTracks=false;}); }
+  function stopStreamTracks(stream=state.stream) { if(!stream)return;state.stoppingTracks=true;stream.getTracks().forEach((track)=>track.stop());if(state.stream===stream){state.stream=null;state.activeAudioInputLabel='';if(state.audioInputStatus.startsWith('錄音實際使用'))state.audioInputStatus='可選擇系統預設、內建或外接麥克風。';}queueMicrotask(()=>{state.stoppingTracks=false;}); }
   function updateLiveTranscriptStatus() {
     const draft=$('#transcript-live-draft'),status=$('#live-transcription-status');
     if(draft)draft.textContent=state.liveDraft||'等待語音…';
@@ -747,6 +750,7 @@
     await stopLiveAudioCapture(true);stopStreamTracks();
     await state.chunkPersist.catch(()=>{});
     state.recorder=null;state.canContinueRecording=false;
+    state.audioInputStatus='麥克風連線中斷。';
     if(state.meeting?.status==='live')renderMeeting(state.route);
     toast(`${message}。已盡力保存目前錄音片段，可按「保存已錄片段並進入整理」恢復。`,true);
   }
@@ -759,6 +763,12 @@
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此瀏覽器不支援錄音');
       if(pagesMode) await clearLocalRecordingChunks(m.id);
       state.stream = await openSelectedAudioInput();
+      const activeTrack=state.stream.getAudioTracks()[0];
+      if(!activeTrack)throw new Error('麥克風已開啟，但沒有可用的音訊軌。');
+      const actualDeviceId=activeTrack.getSettings?.().deviceId;
+      if(state.audioInputDeviceId&&actualDeviceId&&actualDeviceId!==state.audioInputDeviceId)throw new Error('瀏覽器開啟的裝置與選擇不符，已停止錄音。請重新選擇麥克風後再試。');
+      state.activeAudioInputLabel=activeTrack.label||state.audioInputLabel||(state.audioInputDeviceId?'所選麥克風':'系統預設麥克風');
+      state.audioInputStatus=`錄音實際使用：「${state.activeAudioInputLabel}」。`;
       preferredInputId=state.audioInputDeviceId||preferredInputId;preferredInputLabel=state.audioInputLabel||preferredInputLabel;
       state.audioInputError='';void refreshAudioInputs();
       const type = ['audio/webm;codecs=opus','audio/webm','audio/mp4'].find((t)=>window.MediaRecorder && MediaRecorder.isTypeSupported(t));
@@ -774,7 +784,7 @@
     } catch (error) {
       await stopLiveAudioCapture(true);state.sessionRecordingId=null;
       if(reopenedMeeting) { try { await api(`/api/meetings/${m.id}`,{method:'PATCH',body:json({status:previousStatus})});m.status=previousStatus; } catch {} }
-      stopStreamTracks(); state.recorder=null;
+      stopStreamTracks(); state.recorder=null;state.activeAudioInputLabel='';
       state.startedAt=0;state.canContinueRecording=m.status==='live';
       if(preferredInputId){state.audioInputDeviceId=preferredInputId;state.audioInputLabel=preferredInputLabel;try{localStorage.setItem('meetroom:audio-input-device',preferredInputId);if(preferredInputLabel)localStorage.setItem('meetroom:audio-input-label',preferredInputLabel);}catch{}}
       const selectedDevice=state.audioInputDeviceId;
