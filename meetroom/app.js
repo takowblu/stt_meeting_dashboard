@@ -12,8 +12,8 @@
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
   function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
   function audioInputOptionsMarkup() {
-    const unavailable=state.audioInputDeviceId&&!state.audioInputDevices.some((device)=>device.deviceId===state.audioInputDeviceId)?`<option value="${escapeHtml(state.audioInputDeviceId)}">${escapeHtml(state.audioInputLabel||'所選麥克風')}（未連線）</option>`:'';
-    return `<option value="">系統預設麥克風</option>${unavailable}${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}</option>`).join('')}`;
+    const unavailable=state.audioInputDeviceId&&!state.audioInputDevices.some((device)=>device.deviceId===state.audioInputDeviceId)?`<optgroup label="未連線（無法選擇）"><option value="${escapeHtml(state.audioInputDeviceId)}" disabled>${escapeHtml(state.audioInputLabel||'所選麥克風')}（未連線）</option></optgroup>`:'';
+    return `<option value="">系統預設麥克風</option>${state.audioInputDevices.map((device,index)=>`<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label||`麥克風 ${index+1}（名稱授權後顯示）`)}</option>`).join('')}${unavailable}`;
   }
   async function refreshAudioInputs() {
     if(!navigator.mediaDevices?.enumerateDevices){state.audioInputStatus='此瀏覽器無法列出麥克風，請使用系統預設裝置。';state.audioInputsLoaded=true;updateAudioInputStatus();return;}
@@ -25,7 +25,7 @@
       if(state.audioInputDeviceId&&!devices.some((device)=>device.deviceId===state.audioInputDeviceId)){
         const reconnected=state.audioInputLabel&&devices.find((device)=>device.label===state.audioInputLabel);
         if(reconnected){state.audioInputDeviceId=reconnected.deviceId;try{localStorage.setItem('meetroom:audio-input-device',reconnected.deviceId);}catch{}state.audioInputStatus=`已重新連結「${reconnected.label}」。`;}
-        else state.audioInputStatus=`找不到先前選擇的「${state.audioInputLabel||'麥克風'}」；選擇仍保留，請確認連線後重新掃描。`;
+        else state.audioInputStatus=`「${state.audioInputLabel||'所選麥克風'}」未連線，已停用此選項。請連接裝置後重新掃描，或改選其他麥克風。`;
       } else state.audioInputStatus=devices.length?'可選擇系統預設、內建或外接麥克風。':'瀏覽器尚未列出其他麥克風；可先嘗試系統預設，連接外接設備後再重新掃描。';
       state.audioInputsLoaded=true;
       const select=$('#audio-input-device');if(select){select.innerHTML=audioInputOptionsMarkup();select.value=state.audioInputDeviceId;}
