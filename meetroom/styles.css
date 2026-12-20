@@ -267,6 +267,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   overflow-wrap: anywhere;
 }
 .table-head > div { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 5px; }
+.table-empty { display: grid; grid-column: 1 / -1; justify-items: center; gap: 7px; padding: 26px 16px; color: var(--ink-muted); text-align: center; }
+.table-empty .empty-illustration { width: 34px; height: 34px; }
+.table-empty strong { color: var(--ink-soft); font-size: 10px; }
+.table-empty p { margin: 0 0 3px; font-size: 9px; }
 .table-sort { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; }
 .table-sort:hover,.table-sort.is-active { color: var(--teal-900); }
 .table-sort span { color: #a3aaa6; font-size: 11px; }
