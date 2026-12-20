@@ -161,6 +161,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .hero-action:hover { background: #fffaf6; }
 .sidebar-help { border-color: var(--line); background: #f8f3eb; }
 .sidebar-help .help-orbit { color: #9e4f37; background: #f4e1d8; }
+.sidebar-help-copy { flex: 1; min-width: 0; }
+#backup-actions { display: grid; gap: 6px; margin-top: 9px; }
+#backup-actions .button { justify-content: flex-start; width: 100%; min-height: 33px; padding: 5px 8px; white-space: normal; text-align: left; line-height: 1.25; }
+.project-page .header-actions .button, .meeting-page .header-actions .button { white-space: nowrap; }
 .meeting-agenda,.recording-item,.table-head { background: #faf7f2; }
 .filter-chip.is-active { border-color: #e1b9a9; background: #f8efe7; }
 .transcript-ai-actions { color: var(--ink-soft); }
