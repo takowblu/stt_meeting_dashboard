@@ -118,6 +118,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .manual-transcript-timecode input { min-height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: white; font: inherit; font-variant-numeric: tabular-nums; }
 .manual-transcript-timecode small { font-size: 9px; }
 .recording-list { display: grid; gap: 7px; }
+.recording-collection { display: block; padding: 0; }
+.recording-collection summary { display: flex; align-items: center; gap: 10px; padding: 12px 18px; color: var(--ink-soft); cursor: pointer; list-style: none; }
+.recording-collection summary::-webkit-details-marker { display: none; }
+.recording-collection summary strong { color: var(--ink); font-size: 10px; }
+.recording-collection summary span { color: var(--ink-muted); font-size: 9px; }
+.recording-collection summary::after { content: "展開 ＋"; margin-left: auto; color: #a95339; font-size: 9px; font-weight: 700; }
+.recording-collection[open] summary::after { content: "收合 −"; }
+.recording-collection .recording-list { padding: 0 18px 14px; }
 .recording-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfb; color: #65716c; font-size: 9px; }
 .recording-actions { display: inline-flex; align-items: center; gap: 12px; flex: 0 0 auto; }
 .recording-actions a { white-space: nowrap; }
