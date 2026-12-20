@@ -113,6 +113,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .manual-transcript textarea { width: 100%; min-height: 78px; resize: vertical; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; color: #46544f; background: white; font: inherit; font-size: 10px; line-height: 1.6; }
 .manual-transcript-bottom { display: flex; gap: 8px; }
 .manual-transcript-bottom input { min-width: 0; }
+.manual-transcript-timecode { display: grid; grid-template-columns: auto minmax(88px,120px) 1fr; align-items: center; gap: 8px; color: var(--ink-muted); font-size: 10px; }
+.manual-transcript-timecode label { font-weight: 600; }
+.manual-transcript-timecode input { min-height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: white; font: inherit; font-variant-numeric: tabular-nums; }
+.manual-transcript-timecode small { font-size: 9px; }
 .recording-list { display: grid; gap: 7px; }
 .recording-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfb; color: #65716c; font-size: 9px; }
 .recording-actions { display: inline-flex; align-items: center; gap: 12px; flex: 0 0 auto; }
@@ -212,3 +216,4 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .record-helper { grid-column: 1 / -1; grid-row: 2; justify-self: end; max-width: 100%; text-align: right; }
 @media (max-width: 800px) { .recording-toolbar { grid-template-columns: minmax(0,1fr); } .recording-left { grid-column: 1; grid-row: 1; flex-wrap: wrap; } .recording-device-control { grid-column: 1; grid-row: 2; justify-self: start; } .record-helper { grid-column: 1; grid-row: 3; justify-self: start; text-align: left; } }
 @media (max-width: 450px) { .recording-device-control { width: 100%; } .recording-device-row { flex: 1; } .recording-device-row select { width: 100%; } }
+@media (max-width: 520px) { .manual-transcript-timecode { grid-template-columns: auto minmax(82px,100px); } .manual-transcript-timecode small { grid-column: 1 / -1; } }

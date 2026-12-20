@@ -72,6 +72,11 @@
   const dateText = (value) => value ? new Intl.DateTimeFormat('zh-TW', { month:'short', day:'numeric' }).format(new Date(value)) : '未設定';
   const dateTime = (value) => value ? new Intl.DateTimeFormat('zh-TW', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }).format(new Date(value)) : '尚未安排';
   const durationText = (ms) => `${String(Math.floor(ms / 60000)).padStart(2,'0')}:${String(Math.floor(ms / 1000) % 60).padStart(2,'0')}`;
+  const parseTranscriptTimecode = (value) => {
+    const match=String(value||'').trim().match(/^(\d{1,6}):([0-5]\d)$/);
+    if(!match)throw new Error('請以分:秒輸入時間碼，例如 03:25。');
+    return (Number(match[1])*60+Number(match[2]))*1000;
+  };
   const audioExtension = (type) => ({'audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'m4a','audio/mpeg':'mp3','audio/wav':'wav','audio/x-wav':'wav'}[String(type||'').split(';')[0].toLowerCase()]||'audio');
   const safeFileName = (value) => String(value||'會議錄音').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').trim().slice(0,100)||'會議錄音';
   function isUnassignedSpeaker(value) { return !String(value||'').trim() || ['未標記','未標示','未分辨','未知發言者'].includes(String(value).trim()); }
@@ -536,7 +541,7 @@
           <div class="transcript-scroll" id="transcript-scroll"><div class="transcript-body">${segmentMarkup||`<div class="transcript-empty"><span>◌</span><strong>目前沒有逐字稿</strong><p>可在下方補登逐字稿。</p></div>`}<div id="transcript-live-results"></div></div>${liveTranscriptMarkup}</div>
           <div class="transcript-resize-grip" id="transcript-resize-grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="逐字稿高度調整分隔條；向下拖曳可放大，向上拖曳可縮小" aria-valuemin="140" aria-valuemax="650" aria-valuenow="${state.transcriptHeightPx||500}" aria-controls="transcript-scroll" title="向下拖曳放大，向上拖曳縮小"><span aria-hidden="true"></span></div>
           ${hasSavedRecording&&m.status!=='live'&&!streamPending?`<div class="transcript-ai-actions">${button(state.transcriptionBusy?'cancel-transcription':'transcribe-recordings',state.transcriptionBusy?'取消辨識':m.segments.length?'✦ 追加本機辨識':'✦ 產生逐字稿',!m.segments.length,state.transcriptionBusy?'':'')}<span>${escapeHtml(transcriptStatus)}</span></div>`:''}
-          ${m.status==='completed'?'':`<form class="manual-transcript" data-form="manual-transcript"><textarea name="text" aria-label="補登逐字稿" rows="3" placeholder="貼上或補登一段逐字稿…" required></textarea><small class="manual-transcript-hint">Enter 送出 · Shift+Enter 換行</small><div class="manual-transcript-bottom"><input name="speaker" aria-label="發言者" placeholder="發言者（選填）"><button class="button button-secondary button-small">新增逐字稿</button></div></form>`}
+          ${m.status==='completed'?'':`<form class="manual-transcript" data-form="manual-transcript"><textarea name="text" aria-label="補登逐字稿" rows="3" placeholder="貼上或補登一段逐字稿…" required></textarea><div class="manual-transcript-timecode"><label for="manual-transcript-timecode">時間碼（分:秒）</label><input id="manual-transcript-timecode" name="timecode" type="text" inputmode="numeric" pattern="[0-9]{1,6}:[0-5][0-9]" maxlength="9" value="${durationText(currentOffset())}" aria-describedby="manual-transcript-timecode-hint" required><small id="manual-transcript-timecode-hint">預設目前會議時間，可手動調整；例如 03:25</small></div><small class="manual-transcript-hint">Enter 送出 · Shift+Enter 換行</small><div class="manual-transcript-bottom"><input name="speaker" aria-label="發言者" placeholder="發言者（選填）"><button class="button button-secondary button-small">新增逐字稿</button></div></form>`}
           ${recordingsMarkup?`<div class="recording-footer recording-list">${recordingsMarkup}</div>`:`<div class="recording-footer"><span>${m.audio?`錄音檔已保存 · ${(m.audio.bytes/1024/1024).toFixed(1)} MB`:m.audioDetailsLoading?'正在載入已保存錄音…':'尚未保存錄音'}</span></div>`}
         </section>
         <section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">DECISIONS & ACTIONS</p><h2 class="section-title">會議結論 <span class="review-count">${pending.length} 待確認</span></h2></div></div>
@@ -940,7 +945,7 @@
         if(kind==='capture') { await api(`/api/captures/${data.captureId}`,{method:'PATCH',body:json({text:data.text,assignee:data.assignee,dueDate:data.dueDate || null})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('結論已更新'); return; }
       }
       if(form.dataset.form==='capture') { await api(`/api/meetings/${state.meeting.id}/captures`,{method:'POST',body:json({type:data.type,text:data.text,timestampMs:currentOffset()})}); form.reset(); state.data=null; await render(); toast('已加入會議結論'); return; }
-      if(form.dataset.form==='manual-transcript') { await api(`/api/meetings/${state.meeting.id}/segments`,{method:'POST',body:json({timestampMs:currentOffset(),speaker:data.speaker || '未標記',text:data.text})}); form.reset(); state.data=null; await render(); toast('逐字稿已新增'); return; }
+      if(form.dataset.form==='manual-transcript') { const timestampMs=parseTranscriptTimecode(data.timecode);await api(`/api/meetings/${state.meeting.id}/segments`,{method:'POST',body:json({timestampMs,speaker:data.speaker || '未標記',text:data.text})}); form.reset(); state.data=null; await render(); toast('逐字稿已新增'); return; }
       if(form.dataset.form==='edit-transcript-segment') { await api(`/api/segments/${encodeURIComponent(form.dataset.id)}`,{method:'PATCH',body:json({text:data.text,speaker:data.speaker})}); state.data=null; await render(); toast('逐字稿修正已儲存'); return; }
     } catch(error) { toast(error.message,true); }
   });
