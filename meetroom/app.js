@@ -946,7 +946,7 @@
         if(kind==='capture') { await api(`/api/captures/${data.captureId}`,{method:'PATCH',body:json({text:data.text,assignee:data.assignee,dueDate:data.dueDate || null})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('結論已更新'); return; }
       }
       if(form.dataset.form==='capture') { await api(`/api/meetings/${state.meeting.id}/captures`,{method:'POST',body:json({type:data.type,text:data.text,timestampMs:currentOffset()})}); form.reset(); state.data=null; await render(); toast('已加入會議結論'); return; }
-      if(form.dataset.form==='manual-transcript') { const timestampMs=parseTranscriptTimecode(data.timecode);await api(`/api/meetings/${state.meeting.id}/segments`,{method:'POST',body:json({timestampMs,speaker:data.speaker || '未標記',text:data.text})}); form.reset(); state.data=null; await render(); toast('逐字稿已新增'); return; }
+      if(form.dataset.form==='manual-transcript') { const timestampMs=parseTranscriptTimecode(data.timecode),pageScrollY=window.scrollY,pageScrollX=window.scrollX;await api(`/api/meetings/${state.meeting.id}/segments`,{method:'POST',body:json({timestampMs,speaker:data.speaker || '未標記',text:data.text})}); form.reset(); state.data=null; await render();window.scrollTo(pageScrollX,pageScrollY);requestAnimationFrame(()=>window.scrollTo(pageScrollX,pageScrollY));toast('逐字稿已新增'); return; }
       if(form.dataset.form==='edit-transcript-segment') { await api(`/api/segments/${encodeURIComponent(form.dataset.id)}`,{method:'PATCH',body:json({text:data.text,speaker:data.speaker})}); state.data=null; await render(); toast('逐字稿修正已儲存'); return; }
     } catch(error) { toast(error.message,true); }
   });
