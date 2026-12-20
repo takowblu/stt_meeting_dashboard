@@ -283,8 +283,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .summary-number { min-width: 0; padding: 10px 0 0; border-top: 1px solid var(--line); border-left: 0; }
 }
 @media (max-width: 880px) {
-  .table-head,.table-row { grid-template-columns: minmax(130px,1.4fr) minmax(78px,.85fr) minmax(72px,.75fr) minmax(92px,.95fr) 74px; column-gap: 8px; padding-right: 11px; padding-left: 11px; }
+  .table-head,.table-row { grid-template-columns: minmax(96px,1fr) repeat(3,minmax(90px,112px)) 74px; column-gap: 7px; padding-right: 10px; padding-left: 10px; }
   .table-head > div:nth-child(5),.table-row > *:nth-child(5) { display: none; }
+  .table-head > div { gap: 4px; }
+  .table-filter select { padding-right: 16px; padding-left: 5px; font-size: 8px; }
 }
 @media (max-width: 650px) {
   .task-table { overflow-x: auto; }
