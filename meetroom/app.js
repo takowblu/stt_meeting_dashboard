@@ -445,32 +445,50 @@
     };
     await processRecording(0);
   }
-  function blobBase64(blob) {
-    return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(reader.error||new Error('無法讀取錄音備份。'));reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.readAsDataURL(blob);});
+  function chooseExportAudio() {
+    return new Promise((resolve)=>{
+      modalRoot.innerHTML=`<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="export-audio-title"><header class="modal-head"><div><h2 id="export-audio-title">匯出錄音</h2><p>錄音會另存為 ZIP，不會塞進 JSON。</p></div><button class="modal-close" type="button" data-export-choice="cancel" aria-label="關閉">×</button></header><div class="modal-body"><p class="modal-message">需要攜帶錄音時，請選擇「包含錄音」。匯出會下載 JSON 資料和一份錄音 ZIP。</p></div><footer class="modal-footer"><button type="button" class="button button-secondary" data-export-choice="cancel">取消</button><button type="button" class="button button-secondary" data-export-choice="no">只匯出資料</button><button type="button" class="button button-primary" data-export-choice="yes">包含錄音 ZIP</button></footer></section></div>`;
+      const finish=(value)=>{modalRoot.removeEventListener('click',onClick);modalRoot.innerHTML='';resolve(value);};
+      const onClick=(event)=>{const choice=event.target.closest('[data-export-choice]')?.dataset.exportChoice;if(choice==='yes')finish(true);else if(choice==='no')finish(false);else if(choice==='cancel'||event.target.classList.contains('modal-backdrop'))finish(null);};
+      modalRoot.addEventListener('click',onClick);
+    });
   }
-  function decodeBase64Blob(value,type='application/octet-stream') {
-    const binary=atob(value), bytes=new Uint8Array(binary.length);
-    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-    return new Blob([bytes],{type});
+  function zipCrc32(bytes) { let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0; }
+  function zipU16(view,offset,value){view.setUint16(offset,value,true);} function zipU32(view,offset,value){view.setUint32(offset,value>>>0,true);}
+  async function makeZip(files) {
+    const encoder=new TextEncoder(),parts=[],central=[];let offset=0;
+    for(const file of files){const name=encoder.encode(file.name),bytes=new Uint8Array(await file.blob.arrayBuffer()),crc=zipCrc32(bytes),local=new Uint8Array(30+name.length),lv=new DataView(local.buffer);
+      zipU32(lv,0,0x04034b50);zipU16(lv,4,20);zipU16(lv,6,0x0800);zipU16(lv,8,0);zipU32(lv,14,crc);zipU32(lv,18,bytes.length);zipU32(lv,22,bytes.length);zipU16(lv,26,name.length);local.set(name,30);parts.push(local,bytes);
+      const entry=new Uint8Array(46+name.length),cv=new DataView(entry.buffer);zipU32(cv,0,0x02014b50);zipU16(cv,4,20);zipU16(cv,6,20);zipU16(cv,8,0x0800);zipU16(cv,10,0);zipU32(cv,16,crc);zipU32(cv,20,bytes.length);zipU32(cv,24,bytes.length);zipU16(cv,28,name.length);zipU32(cv,42,offset);entry.set(name,46);central.push(entry);offset+=local.length+bytes.length;
+    }
+    const centralSize=central.reduce((sum,item)=>sum+item.length,0),end=new Uint8Array(22),ev=new DataView(end.buffer);zipU32(ev,0,0x06054b50);zipU16(ev,8,files.length);zipU16(ev,10,files.length);zipU32(ev,12,centralSize);zipU32(ev,16,offset);return new Blob([...parts,...central,end],{type:'application/zip'});
+  }
+  function downloadBlob(blob,filename){const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+  async function recordingZipFiles(audio,chunks){const files=[],manifest={format:'meetroom-recordings',version:1,recordings:[],chunks:[]};
+    for(let i=0;i<audio.length;i++){const item=audio[i],ext=audioExtension(item.blob?.type),name=`recordings/${safeFileName(item.meetingId)}-${String(i+1).padStart(3,'0')}.${ext}`;files.push({name,blob:item.blob});manifest.recordings.push({file:name,id:item.id,meetingId:item.meetingId,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||'',type:item.blob?.type||'application/octet-stream'});}
+    for(const item of chunks){const ext=audioExtension(item.blob?.type),name=`chunks/${safeFileName(item.meetingId)}-${String(item.sequence).padStart(6,'0')}.${ext}`;files.push({name,blob:item.blob});manifest.chunks.push({file:name,id:item.id,meetingId:item.meetingId,sequence:item.sequence,timestampMs:item.timestampMs,sessionOffsetMs:item.sessionOffsetMs||0,type:item.blob?.type||'application/octet-stream'});}
+    files.unshift({name:'manifest.json',blob:new Blob([JSON.stringify(manifest,null,2)],{type:'application/json'})});return {files,manifest};
   }
   async function exportBackup() {
     if(!pagesMode){toast('本機版資料位於 data/ 資料夾。',true);return;}
     try {
+      const includeAudio=await chooseExportAudio();if(includeAudio===null)return;
       await state.chunkPersist;
       const names=['projects','meetings','segments','captures','tasks'];
       const data={};for(const name of names)data[name]=await localAll(name);
       const audio=await localAll('audio');
       const recordingChunks=await localAllRecordingChunks();
-      const audioBytes=audio.reduce((sum,item)=>sum+(item.blob?.size||0),0)+recordingChunks.reduce((sum,item)=>sum+(item.blob?.size||0),0);
-      if(audioBytes>80*1024*1024&&!confirm(`這份備份包含 ${(audioBytes/1024/1024).toFixed(0)} MB 錄音。JSON 編碼會暫時額外占用數倍記憶體，較舊裝置可能匯出失敗；請先確保瀏覽器有足夠空間。仍要匯出嗎？`))return;
-      const payload={format:'meetroom-backup',version:1,exportedAt:new Date().toISOString(),data,audio:await Promise.all(audio.map(async item=>({id:item.id,meetingId:item.meetingId,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||'',type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)}))),recordingChunks:await Promise.all(recordingChunks.map(async item=>({...item,blob:undefined,type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)})))};
-      const file=new Blob([JSON.stringify(payload)],{type:'application/json'}),url=URL.createObjectURL(file),link=document.createElement('a');
-      link.href=url;link.download=`meetroom-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);toast('備份已下載，請存放在安全位置。');
+      const date=new Date().toISOString().slice(0,10),archive=includeAudio?await recordingZipFiles(audio,recordingChunks):null;
+      const payload={format:'meetroom-backup',version:1,exportedAt:new Date().toISOString(),data,audio:[],recordingChunks:[],recordingArchive:archive?.manifest||null};
+      downloadBlob(new Blob([JSON.stringify(payload)],{type:'application/json'}),`meetroom-backup-${date}.json`);
+      if(archive)downloadBlob(await makeZip(archive.files),`meetroom-recordings-${date}.zip`);
+      toast(includeAudio?'備份資料與錄音 ZIP 已下載。':'備份資料已下載（未包含錄音）。');
     } catch(error){toast(`備份失敗：${error.message}`,true);}
   }
   async function exportScopedData(kind,id) {
     if(!pagesMode){toast('單項匯出目前只支援 GitHub Pages 版。',true);return;}
     try {
+      const includeAudio=await chooseExportAudio();if(includeAudio===null)return;
       await state.chunkPersist;
       const [projects,meetings,segments,captures,tasks,audio,recordingChunks]=await Promise.all([localAll('projects'),localAll('meetings'),localAll('segments'),localAll('captures'),localAll('tasks'),localAll('audio'),localAllRecordingChunks()]);
       const project=kind==='project'?projects.find((item)=>item.id===id):projects.find((item)=>item.id===meetings.find((item)=>item.id===id)?.projectId);
@@ -482,11 +500,10 @@
       const scoped={segments:segments.filter((item)=>meetingIds.has(item.meetingId)),captures:captures.filter((item)=>meetingIds.has(item.meetingId)),tasks:tasks.filter((item)=>kind==='meeting'?item.meetingId===id:item.projectId===id)};
       const scopedAudio=audio.filter((item)=>meetingIds.has(item.meetingId)||meetingIds.has(item.id));
       const scopedChunks=recordingChunks.filter((item)=>meetingIds.has(item.meetingId));
-      const audioBytes=scopedAudio.reduce((sum,item)=>sum+(item.blob?.size||0),0)+scopedChunks.reduce((sum,item)=>sum+(item.blob?.size||0),0);
-      if(audioBytes>80*1024*1024&&!confirm(`這份匯出包含 ${(audioBytes/1024/1024).toFixed(0)} MB 錄音，JSON 編碼會暫時額外占用數倍記憶體。仍要匯出嗎？`))return;
-      const payload={format:'meetroom-export',version:1,exportType:kind,exportedAt:new Date().toISOString(),project:project||null,meeting:selectedMeeting||null,data:{meetings:scopedMeetings,...scoped},audio:await Promise.all(scopedAudio.map(async(item)=>({id:item.id,meetingId:item.meetingId,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||'',type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)}))),recordingChunks:await Promise.all(scopedChunks.map(async(item)=>({id:item.id,meetingId:item.meetingId,sequence:item.sequence,timestampMs:item.timestampMs,sessionOffsetMs:item.sessionOffsetMs||0,type:item.blob?.type||'application/octet-stream',base64:await blobBase64(item.blob)})))};
-      const title=kind==='project'?project.name:selectedMeeting.title, date=new Date().toISOString().slice(0,10),file=new Blob([JSON.stringify(payload)],{type:'application/json'}),url=URL.createObjectURL(file),link=document.createElement('a');
-      link.href=url;link.download=`meetroom-${kind==='project'?'project':'meeting'}-${safeFileName(title)}-${date}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);toast(`${kind==='project'?'專案':'會議'}資料已匯出。`);
+      const archive=includeAudio?await recordingZipFiles(scopedAudio,scopedChunks):null;
+      const payload={format:'meetroom-export',version:1,exportType:kind,exportedAt:new Date().toISOString(),project:project||null,meeting:selectedMeeting||null,data:{meetings:scopedMeetings,...scoped},audio:[],recordingChunks:[],recordingArchive:archive?.manifest||null};
+      const title=kind==='project'?project.name:selectedMeeting.title,date=new Date().toISOString().slice(0,10),stem=`meetroom-${kind==='project'?'project':'meeting'}-${safeFileName(title)}-${date}`;
+      downloadBlob(new Blob([JSON.stringify(payload)],{type:'application/json'}),`${stem}.json`);if(archive)downloadBlob(await makeZip(archive.files),`${stem}-錄音.zip`);toast(includeAudio?`${kind==='project'?'專案':'會議'}資料與錄音 ZIP 已匯出。`:`${kind==='project'?'專案':'會議'}資料已匯出（未包含錄音）。`);
     } catch(error){toast(`匯出失敗：${error.message}`,true);}
   }
   const exportMeeting=(id)=>exportScopedData('meeting',id);
@@ -498,10 +515,11 @@
     if(payload?.format!=='meetroom-backup'||payload.version!==1||!payload.data)throw new Error('這不是支援的會議工作台備份檔。');
     const names=['projects','meetings','segments','captures','tasks'];
     for(const name of names)if(!Array.isArray(payload.data[name]))throw new Error(`備份缺少 ${name} 資料。`);
-    if(!Array.isArray(payload.audio))throw new Error('備份缺少錄音資料清單。');
-    if(!confirm('還原會取代此瀏覽器裡現有的專案、會議、逐字稿、工作與錄音。建議先匯出目前備份。確定要取代嗎？'))return;
-    const audio=payload.audio.map(item=>({id:item.id,meetingId:item.meetingId,offsetMs:item.offsetMs||0,durationMs:item.durationMs||0,createdAt:item.createdAt||'',blob:decodeBase64Blob(item.base64,item.type)}));
-    const recordingChunks=(Array.isArray(payload.recordingChunks)?payload.recordingChunks:[]).map(item=>({id:item.id,meetingId:item.meetingId,sequence:item.sequence,timestampMs:item.timestampMs,sessionOffsetMs:item.sessionOffsetMs||0,blob:decodeBase64Blob(item.base64,item.type)}));
+    if((Array.isArray(payload.audio)&&payload.audio.length)||(Array.isArray(payload.recordingChunks)&&payload.recordingChunks.length))throw new Error('此備份含舊式內嵌錄音格式，無法以目前的 ZIP 匯出格式還原。');
+    if(payload.recordingArchive)throw new Error('這份資料附有獨立錄音 ZIP；目前還原功能尚不支援匯入 ZIP，原有資料未變更。');
+    if(!confirm('還原會取代此瀏覽器裡現有的專案、會議、逐字稿、工作與錄音。這份 JSON 不含錄音，還原後錄音會清空；請先確認另有保存錄音 ZIP。確定要取代嗎？'))return;
+    const audio=[];
+    const recordingChunks=[];
     const db=await openLocalDB(),stores=[...names,'audio'];
     await new Promise((resolve,reject)=>{
       const tx=db.transaction(stores,'readwrite');
